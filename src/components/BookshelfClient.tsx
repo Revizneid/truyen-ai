@@ -10,15 +10,18 @@ interface BookshelfClientProps {
   novels: Novel[];
 }
 
-export function BookshelfClient({ novels }: BookshelfClientProps) {
+export function BookshelfClient({ novels: initialNovels }: BookshelfClientProps) {
   const [tab, setTab] = useState<"reading" | "saved">("reading");
   const {
+    novels: storeNovels,
     hydrated,
     progressMap,
     deleteProgress,
     bookmarks,
     toggleNovelBookmark,
   } = useReader();
+
+  const novels = hydrated ? storeNovels : initialNovels;
 
   const readingItems = useMemo(() => {
     if (!hydrated) return [];

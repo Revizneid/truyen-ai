@@ -15,15 +15,19 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import type { Chapter, ContentWidth, Novel, ThemeMode } from "@/types/novel";
-import { countWords, estimateReadingMinutes } from "@/lib/novels";
+import type { ContentWidth, Novel, ThemeMode } from "@/types/novel";
+import {
+  countWords,
+  estimateReadingMinutes,
+  getAdjacentChapters,
+  getChapter,
+} from "@/lib/novels";
 import { useReader } from "@/components/ThemeProvider";
 
 interface ChapterReaderClientProps {
-  novel: Novel;
-  chapter: Chapter;
-  prevChapter?: Chapter;
-  nextChapter?: Chapter;
+  slug: string;
+  chapterNumber: number;
+  initialNovel?: Novel;
 }
 
 const WIDTH_CLASS: Record<ContentWidth, string> = {
@@ -33,13 +37,13 @@ const WIDTH_CLASS: Record<ContentWidth, string> = {
 };
 
 export function ChapterReaderClient({
-  novel,
-  chapter,
-  prevChapter,
-  nextChapter,
+  slug,
+  chapterNumber,
+  initialNovel,
 }: ChapterReaderClientProps) {
   const router = useRouter();
   const {
+    novels,
     settings,
     updateSettings,
     bookmarks,
@@ -48,6 +52,14 @@ export function ChapterReaderClient({
     hydrated,
   } = useReader();
 
+  const novel = hydrated
+    ? novels.find((n) => n.slug === slug)
+    : initialNovel;
+  const chapter = novel ? getChapter(novel, chapterNumber) : undefined;
+  const { prev: prevChapter, next: nextChapter } = novel
+    ? getAdjacentChapters(novel, chapterNumber)
+    : { prev: undefined, next: undefined };
+
   const [scrollPercent, setScrollPercent] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
@@ -55,8 +67,11 @@ export function ChapterReaderClient({
 
   const lastSavedRef = useRef<number>(0);
 
-  const isBookmarked = hydrated && bookmarks.includes(novel.slug);
-  const wordCount = useMemo(() => countWords(chapter.content), [chapter.content]);
+  const isBookmarked = hydrated && bookmarks.includes(slug);
+  const wordCount = useMemo(
+    () => (chapter ? countWords(chapter.content) : 0),
+    [chapter]
+  );
   const readMinutes = useMemo(
     () => estimateReadingMinutes(wordCount),
     [wordCount]
@@ -64,12 +79,14 @@ export function ChapterReaderClient({
 
   // Record initial chapter visit
   useEffect(() => {
+    if (!novel || !chapter) return;
     recordProgress(novel.slug, chapter.number, 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [novel.slug, chapter.number]);
+  }, [slug, chapterNumber, Boolean(novel), Boolean(chapter)]);
 
   // Track scroll progress
   useEffect(() => {
+    if (!novel || !chapter) return;
     const onScroll = () => {
       const docHeight =
         document.documentElement.scrollHeight - window.innerHeight;
@@ -89,7 +106,7 @@ export function ChapterReaderClient({
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [novel.slug, chapter.number]);
+  }, [slug, chapterNumber, Boolean(novel), Boolean(chapter)]);
 
   // Keyboard shortcuts: Left/Right for prev/next chapter, Escape to close overlays
   useEffect(() => {
@@ -107,14 +124,41 @@ export function ChapterReaderClient({
         return;
       }
       if (e.key === "ArrowLeft" && prevChapter) {
-        router.push(`/truyen/${novel.slug}/${prevChapter.number}`);
+        router.push(`/truyen/${slug}/${prevChapter.number}`);
       } else if (e.key === "ArrowRight" && nextChapter) {
-        router.push(`/truyen/${novel.slug}/${nextChapter.number}`);
+        router.push(`/truyen/${slug}/${nextChapter.number}`);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [novel.slug, prevChapter, nextChapter, router]);
+  }, [slug, prevChapter, nextChapter, router]);
+
+  if (!hydrated && (!novel || !chapter)) {
+    return (
+      <div className="min-h-screen bg-page text-ink flex items-center justify-center text-xs text-muted">
+        Đang tải nội dung chương...
+      </div>
+    );
+  }
+
+  if (!novel || !chapter) {
+    return (
+      <div className="min-h-screen bg-page text-ink flex flex-col items-center justify-center px-4 text-center">
+        <p className="font-mono text-xs uppercase tracking-widest text-muted">
+          404
+        </p>
+        <h1 className="mt-2 font-serif text-2xl font-semibold text-ink">
+          Không tìm thấy chương này
+        </h1>
+        <Link
+          href={novel ? `/truyen/${novel.slug}` : "/"}
+          className="mt-6 rounded-md bg-accent px-4 py-2 text-xs font-medium text-accent-contrast"
+        >
+          {novel ? "Về trang truyện" : "Về thư viện"}
+        </Link>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-page text-ink">

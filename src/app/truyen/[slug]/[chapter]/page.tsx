@@ -1,11 +1,6 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
 import { NOVELS } from "@/data/novels";
-import {
-  getAdjacentChapters,
-  getChapter,
-  getNovelBySlug,
-} from "@/lib/novels";
+import { getChapter, getNovelBySlug } from "@/lib/novels";
 import { ChapterReaderClient } from "@/components/ChapterReaderClient";
 
 export function generateStaticParams() {
@@ -26,7 +21,7 @@ export async function generateMetadata({
   const chapter = novel ? getChapter(novel, chapterNumber) : undefined;
 
   if (!novel || !chapter) {
-    return { title: "Không tìm thấy chương" };
+    return { title: "Đọc truyện" };
   }
 
   return {
@@ -42,23 +37,11 @@ export default async function ChapterReaderPage({
   const novel = getNovelBySlug(NOVELS, slug);
   const chapterNumber = Number(chapterParam);
 
-  if (!novel || !Number.isInteger(chapterNumber)) {
-    notFound();
-  }
-
-  const chapter = getChapter(novel, chapterNumber);
-  if (!chapter) {
-    notFound();
-  }
-
-  const { prev, next } = getAdjacentChapters(novel, chapterNumber);
-
   return (
     <ChapterReaderClient
-      novel={novel}
-      chapter={chapter}
-      prevChapter={prev}
-      nextChapter={next}
+      slug={slug}
+      chapterNumber={Number.isInteger(chapterNumber) ? chapterNumber : 1}
+      initialNovel={novel}
     />
   );
 }

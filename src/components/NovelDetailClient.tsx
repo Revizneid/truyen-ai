@@ -15,27 +15,67 @@ import { countWords, estimateReadingMinutes } from "@/lib/novels";
 import { useReader } from "@/components/ThemeProvider";
 
 interface NovelDetailClientProps {
-  novel: Novel;
+  slug: string;
+  initialNovel?: Novel;
 }
 
-export function NovelDetailClient({ novel }: NovelDetailClientProps) {
+export function NovelDetailClient({
+  slug,
+  initialNovel,
+}: NovelDetailClientProps) {
   const [descending, setDescending] = useState(false);
-  const { bookmarks, toggleNovelBookmark, progressMap, hydrated } = useReader();
+  const { novels, bookmarks, toggleNovelBookmark, progressMap, hydrated } =
+    useReader();
 
-  const isBookmarked = hydrated && bookmarks.includes(novel.slug);
-  const progress = hydrated ? progressMap[novel.slug] : undefined;
+  const novel = hydrated
+    ? novels.find((n) => n.slug === slug)
+    : initialNovel;
+
+  const isBookmarked = hydrated && bookmarks.includes(slug);
+  const progress = hydrated ? progressMap[slug] : undefined;
 
   const sortedChapters = useMemo(() => {
+    if (!novel) return [];
     const list = [...novel.chapters].sort((a, b) => a.number - b.number);
     return descending ? list.reverse() : list;
-  }, [novel.chapters, descending]);
+  }, [novel, descending]);
 
-  const totalWords = useMemo(
-    () => novel.chapters.reduce((sum, ch) => sum + countWords(ch.content), 0),
-    [novel.chapters]
-  );
+  const totalWords = useMemo(() => {
+    if (!novel) return 0;
+    return novel.chapters.reduce((sum, ch) => sum + countWords(ch.content), 0);
+  }, [novel]);
 
-  const firstChapter = novel.chapters[0]?.number ?? 1;
+  if (!hydrated && !novel) {
+    return (
+      <div className="mx-auto w-full max-w-3xl px-4 py-16 text-center text-xs text-muted">
+        Đang tải thông tin truyện...
+      </div>
+    );
+  }
+
+  if (!novel) {
+    return (
+      <div className="mx-auto w-full max-w-3xl px-4 py-16 text-center">
+        <p className="font-mono text-xs uppercase tracking-widest text-muted">
+          404
+        </p>
+        <h1 className="mt-2 font-serif text-2xl font-semibold text-ink">
+          Không tìm thấy tác phẩm
+        </h1>
+        <p className="mt-2 text-xs text-muted">
+          Truyện này chưa có trong thư viện hoặc đã bị xóa.
+        </p>
+        <Link
+          href="/"
+          className="mt-6 inline-block rounded-md bg-accent px-4 py-2 text-xs font-medium text-accent-contrast"
+        >
+          Về thư viện
+        </Link>
+      </div>
+    );
+  }
+
+  const firstChapter = sortedChapters[0]?.number ?? 1;
   const resumeChapter = progress?.chapterNumber ?? firstChapter;
 
   return (

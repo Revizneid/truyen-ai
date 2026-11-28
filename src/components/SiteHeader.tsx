@@ -56,6 +56,16 @@ export function SiteHeader() {
               </span>
             )}
           </Link>
+          <Link
+            href="/admin"
+            className={`rounded-md px-2.5 py-1.5 transition-colors ${
+              pathname === "/admin"
+                ? "text-ink font-medium"
+                : "text-muted hover:text-ink"
+            }`}
+          >
+            Quản trị
+          </Link>
 
           <button
             type="button"

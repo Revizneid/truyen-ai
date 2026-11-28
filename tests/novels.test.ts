@@ -5,10 +5,15 @@ import {
   countWords,
   estimateReadingMinutes,
   filterNovels,
+  formatParagraphs,
+  generateMonogram,
   getAdjacentChapters,
   getChapter,
   getNovelBySlug,
+  mergeCatalog,
   normalizeVietnamese,
+  parseParagraphs,
+  slugifyTitle,
 } from "../src/lib/novels.ts";
 
 describe("normalizeVietnamese", () => {
@@ -80,6 +85,49 @@ describe("word count & dataset integrity", () => {
         assert.ok(ch.content.length > 0);
       });
     }
+  });
+});
+
+describe("admin catalog helpers", () => {
+  it("generates clean Vietnamese slugs and monograms", () => {
+    assert.equal(slugifyTitle("Gió Qua Đồi Thông"), "gio-qua-doi-thong");
+    assert.equal(generateMonogram("Gió Qua Đồi Thông"), "GQ");
+    assert.equal(generateMonogram("Kiếm"), "KI");
+  });
+
+  it("parses and formats chapter paragraphs", () => {
+    const paragraphs = parseParagraphs("Đoạn một.\n\nĐoạn hai.\nĐoạn ba.");
+    assert.deepEqual(paragraphs, ["Đoạn một.", "Đoạn hai.", "Đoạn ba."]);
+    assert.equal(
+      formatParagraphs(paragraphs),
+      "Đoạn một.\n\nĐoạn hai.\n\nĐoạn ba."
+    );
+  });
+
+  it("merges custom, edited, and deleted novels cleanly", () => {
+    const customNew = {
+      ...NOVELS[0],
+      slug: "truyen-moi-tao",
+      title: "Truyện Mới Tạo",
+    };
+    const editedBase = {
+      ...NOVELS[0],
+      title: "Vô Ngôn Kiếm Phổ (Bản Sửa)",
+    };
+    const merged = mergeCatalog(
+      NOVELS,
+      [customNew, editedBase],
+      [NOVELS[1].slug]
+    );
+    assert.equal(merged[0].slug, "truyen-moi-tao");
+    assert.equal(
+      merged.find((n) => n.slug === NOVELS[0].slug)?.title,
+      "Vô Ngôn Kiếm Phổ (Bản Sửa)"
+    );
+    assert.equal(
+      merged.find((n) => n.slug === NOVELS[1].slug),
+      undefined
+    );
   });
 });
 

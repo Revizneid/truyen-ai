@@ -1,8 +1,10 @@
-import type { ReaderSettings, ReadingProgress } from "@/types/novel";
+import type { Novel, ReaderSettings, ReadingProgress } from "@/types/novel";
 
 const SETTINGS_KEY = "mocvan_reader_settings_v1";
 const PROGRESS_KEY = "mocvan_reading_progress_v1";
 const BOOKMARKS_KEY = "mocvan_bookmarks_v1";
+const ADMIN_CUSTOM_NOVELS_KEY = "mocvan_admin_custom_novels_v1";
+const ADMIN_DELETED_SLUGS_KEY = "mocvan_admin_deleted_slugs_v1";
 
 export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   theme: "light",
@@ -108,5 +110,55 @@ export function toggleBookmark(slug: string): string[] {
     // Ignore
   }
   return next;
+}
+
+export function loadAdminStore(): {
+  customNovels: Novel[];
+  deletedSlugs: string[];
+} {
+  if (!isBrowser()) return { customNovels: [], deletedSlugs: [] };
+  try {
+    const rawNovels = window.localStorage.getItem(ADMIN_CUSTOM_NOVELS_KEY);
+    const rawDeleted = window.localStorage.getItem(ADMIN_DELETED_SLUGS_KEY);
+    const customNovels = rawNovels ? (JSON.parse(rawNovels) as Novel[]) : [];
+    const deletedSlugs = rawDeleted
+      ? (JSON.parse(rawDeleted) as string[])
+      : [];
+    return {
+      customNovels: Array.isArray(customNovels) ? customNovels : [],
+      deletedSlugs: Array.isArray(deletedSlugs) ? deletedSlugs : [],
+    };
+  } catch {
+    return { customNovels: [], deletedSlugs: [] };
+  }
+}
+
+export function saveAdminStore(
+  customNovels: Novel[],
+  deletedSlugs: string[]
+): void {
+  if (!isBrowser()) return;
+  try {
+    window.localStorage.setItem(
+      ADMIN_CUSTOM_NOVELS_KEY,
+      JSON.stringify(customNovels)
+    );
+    window.localStorage.setItem(
+      ADMIN_DELETED_SLUGS_KEY,
+      JSON.stringify(deletedSlugs)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearAdminStore(): void {
+  if (!isBrowser()) return;
+  try {
+    window.localStorage.removeItem(ADMIN_CUSTOM_NOVELS_KEY);
+    window.localStorage.removeItem(ADMIN_DELETED_SLUGS_KEY);
+  } catch {
+    // Ignore
+  }
 }
 

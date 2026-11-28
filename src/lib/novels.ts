@@ -79,8 +79,7 @@ export function estimateReadingMinutes(wordCount: number, wpm = 220): number {
   return Math.max(1, Math.ceil(wordCount / wpm));
 }
 
-export const ALL_GENRES: Array<Genre | "Tất cả"> = [
-  "Tất cả",
+export const GENRE_OPTIONS: Genre[] = [
   "Kiếm Hiệp",
   "Tiên Hiệp",
   "Đô Thị",
@@ -88,4 +87,66 @@ export const ALL_GENRES: Array<Genre | "Tất cả"> = [
   "Khoa Huyễn",
   "Huyền Huyễn",
 ];
+
+export const ALL_GENRES: Array<Genre | "Tất cả"> = ["Tất cả", ...GENRE_OPTIONS];
+
+export const ACCENT_TONES: string[] = [
+  "#44403C",
+  "#57534E",
+  "#3F4A3C",
+  "#334155",
+  "#1E293B",
+  "#4B5563",
+  "#5C4033",
+  "#2F3E46",
+];
+
+export function slugifyTitle(title: string): string {
+  return normalizeVietnamese(title)
+    .replace(/[^a-z0-9\s-]/g, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+export function generateMonogram(title: string): string {
+  const words = normalizeVietnamese(title)
+    .toUpperCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return "MV";
+  if (words.length === 1) return words[0].slice(0, 2);
+  return `${words[0][0]}${words[1][0]}`;
+}
+
+export function parseParagraphs(rawText: string): string[] {
+  return rawText
+    .split(/\n\s*\n|\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+export function formatParagraphs(paragraphs: string[]): string {
+  return paragraphs.join("\n\n");
+}
+
+export function mergeCatalog(
+  baseNovels: Novel[],
+  customNovels: Novel[],
+  deletedSlugs: string[]
+): Novel[] {
+  const deletedSet = new Set(deletedSlugs);
+  const customMap = new Map(customNovels.map((n) => [n.slug, n]));
+  const baseSlugs = new Set(baseNovels.map((n) => n.slug));
+
+  const newCustomNovels = customNovels.filter(
+    (n) => !baseSlugs.has(n.slug) && !deletedSet.has(n.slug)
+  );
+
+  const mergedBase = baseNovels
+    .filter((n) => !deletedSet.has(n.slug))
+    .map((n) => customMap.get(n.slug) ?? n);
+
+  return [...newCustomNovels, ...mergedBase];
+}
 

@@ -14,6 +14,9 @@ export function SiteFooter() {
           <Link href="/tu-sach" className="hover:text-ink transition-colors">
             Tủ sách
           </Link>
+          <Link href="/admin" className="hover:text-ink transition-colors">
+            Quản trị
+          </Link>
           <span className="font-mono text-[11px]">MVP v1.0</span>
         </div>
       </div>

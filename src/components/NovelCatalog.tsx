@@ -23,13 +23,21 @@ interface NovelCatalogProps {
   novels: Novel[];
 }
 
-export function NovelCatalog({ novels }: NovelCatalogProps) {
+export function NovelCatalog({ novels: initialNovels }: NovelCatalogProps) {
   const [query, setQuery] = useState("");
   const [genre, setGenre] = useState<Genre | "Tất cả">("Tất cả");
   const [status, setStatus] = useState<NovelStatus | "Tất cả">("Tất cả");
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const { bookmarks, toggleNovelBookmark, progressMap, hydrated } = useReader();
+  const {
+    novels: storeNovels,
+    bookmarks,
+    toggleNovelBookmark,
+    progressMap,
+    hydrated,
+  } = useReader();
+
+  const novels = hydrated ? storeNovels : initialNovels;
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
