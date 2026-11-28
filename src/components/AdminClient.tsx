@@ -2,17 +2,21 @@
 
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   BookOpen,
   Check,
+  Database,
   Download,
   ExternalLink,
   FileText,
+  LogOut,
   Pencil,
   Plus,
   RotateCcw,
   Search,
+  ShieldAlert,
   Trash2,
   Upload,
   X,
@@ -31,9 +35,20 @@ import {
 } from "@/lib/novels";
 import { useReader } from "@/components/ThemeProvider";
 
-export function AdminClient() {
+interface AdminClientProps {
+  initialNovels: Novel[];
+  dbConnected: boolean;
+  authEnabled: boolean;
+}
+
+export function AdminClient({
+  initialNovels,
+  dbConnected,
+  authEnabled,
+}: AdminClientProps) {
+  const router = useRouter();
   const {
-    novels,
+    novels: localNovels,
     customSlugs,
     hydrated,
     upsertNovel,
@@ -43,6 +58,11 @@ export function AdminClient() {
     importNovels,
     resetCatalog,
   } = useReader();
+
+  const [dbNovels, setDbNovels] = useState<Novel[]>(initialNovels);
+  const [busy, setBusy] = useState(false);
+
+  const novels = dbConnected ? dbNovels : localNovels;
 
   const [query, setQuery] = useState("");
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
@@ -135,8 +155,12 @@ export function AdminClient() {
         showNotice("Không tìm thấy truyện hợp lệ trong file.");
         return;
       }
-      importNovels(valid);
-      showNotice(`Đã nhập ${valid.length} truyện từ JSON.`);
+      if (dbConnected) {
+        await handleReplaceCatalog(valid, `Đã nhập ${valid.length} truyện vào PostgreSQL.`);
+      } else {
+        importNovels(valid);
+        showNotice(`Đã nhập ${valid.length} truyện từ JSON.`);
+      }
     } catch {
       showNotice("Không thể đọc file JSON.");
     } finally {
@@ -144,7 +168,201 @@ export function AdminClient() {
     }
   };
 
-  if (!hydrated) {
+  const handleReplaceCatalog = async (nextNovels: Novel[], successMsg: string) => {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/novels", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ novels: nextNovels }),
+      });
+      if (!res.ok) {
+        showNotice("Lỗi khi cập nhật cơ sở dữ liệu.");
+        return;
+      }
+      setDbNovels(nextNovels);
+      router.refresh();
+      showNotice(successMsg);
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveNovel = async (saved: Novel) => {
+    if (!dbConnected) {
+      upsertNovel(saved);
+      setNovelModalOpen(false);
+      showNotice(
+        editingNovel
+          ? `Đã cập nhật "${saved.title}".`
+          : `Đã thêm truyện "${saved.title}".`
+      );
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/novels", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(saved),
+      });
+      if (!res.ok) {
+        showNotice("Không thể lưu truyện lên PostgreSQL.");
+        return;
+      }
+      setDbNovels((prev) => {
+        const exists = prev.some((n) => n.slug === saved.slug);
+        return exists
+          ? prev.map((n) => (n.slug === saved.slug ? saved : n))
+          : [saved, ...prev];
+      });
+      setNovelModalOpen(false);
+      router.refresh();
+      showNotice(
+        editingNovel
+          ? `Đã cập nhật "${saved.title}".`
+          : `Đã thêm truyện "${saved.title}".`
+      );
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveNovel = async (novel: Novel) => {
+    if (!dbConnected) {
+      deleteNovel(novel.slug);
+      setConfirmDeleteSlug(null);
+      showNotice(`Đã xóa "${novel.title}".`);
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/admin/novels/${encodeURIComponent(novel.slug)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        showNotice("Không thể xóa truyện trên PostgreSQL.");
+        return;
+      }
+      setDbNovels((prev) => prev.filter((n) => n.slug !== novel.slug));
+      setConfirmDeleteSlug(null);
+      router.refresh();
+      showNotice(`Đã xóa "${novel.title}".`);
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveChapter = async (
+    slug: string,
+    chapter: Chapter,
+    originalNumber?: number
+  ) => {
+    if (!dbConnected) {
+      upsertChapter(slug, chapter, originalNumber);
+      setChapterModalOpen(false);
+      showNotice(
+        editingChapter
+          ? `Đã cập nhật Chương ${chapter.number}.`
+          : `Đã thêm Chương ${chapter.number}.`
+      );
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await fetch(
+        `/api/admin/novels/${encodeURIComponent(slug)}/chapters`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chapter, originalNumber }),
+        }
+      );
+      if (!res.ok) {
+        showNotice("Không thể lưu chương lên PostgreSQL.");
+        return;
+      }
+      setDbNovels((prev) =>
+        prev.map((n) => {
+          if (n.slug !== slug) return n;
+          const targetNum = originalNumber ?? chapter.number;
+          const filtered = n.chapters.filter(
+            (c) => c.number !== targetNum && c.number !== chapter.number
+          );
+          return {
+            ...n,
+            chapters: [...filtered, chapter].sort((a, b) => a.number - b.number),
+          };
+        })
+      );
+      setChapterModalOpen(false);
+      router.refresh();
+      showNotice(
+        editingChapter
+          ? `Đã cập nhật Chương ${chapter.number}.`
+          : `Đã thêm Chương ${chapter.number}.`
+      );
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveChapter = async (slug: string, chapterNumber: number) => {
+    if (!dbConnected) {
+      deleteChapter(slug, chapterNumber);
+      setConfirmDeleteChapter(null);
+      showNotice(`Đã xóa chương ${chapterNumber}.`);
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await fetch(
+        `/api/admin/novels/${encodeURIComponent(slug)}/chapters/${chapterNumber}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) {
+        showNotice("Không thể xóa chương trên PostgreSQL.");
+        return;
+      }
+      setDbNovels((prev) =>
+        prev.map((n) =>
+          n.slug === slug
+            ? {
+                ...n,
+                chapters: n.chapters.filter((c) => c.number !== chapterNumber),
+              }
+            : n
+        )
+      );
+      setConfirmDeleteChapter(null);
+      router.refresh();
+      showNotice(`Đã xóa chương ${chapterNumber}.`);
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch("/api/admin/auth/logout", { method: "POST" });
+    router.push("/admin/login");
+    router.refresh();
+  };
+
+  if (!dbConnected && !hydrated) {
     return (
       <div className="mx-auto w-full max-w-4xl px-4 py-16 text-center text-xs text-muted">
         Đang tải trang quản trị...
@@ -164,9 +382,23 @@ export function AdminClient() {
             Quản lý truyện & chương
           </h1>
           <p className="mt-1.5 text-xs text-muted sm:text-sm">
-            Thêm, chỉnh sửa truyện và biên tập chương trực tiếp. Dữ liệu được
-            lưu cục bộ trên trình duyệt và hỗ trợ xuất/nhập JSON.
+            Thêm, chỉnh sửa truyện và biên tập chương trực tiếp.
           </p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-2.5 py-0.5 text-ink">
+              <Database className="h-3 w-3" />
+              {dbConnected
+                ? "PostgreSQL đã kết nối"
+                : "Chế độ Local (chưa có DATABASE_URL)"}
+            </span>
+            {!authEnabled && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-hairline bg-surface px-2.5 py-0.5 text-muted">
+                <ShieldAlert className="h-3 w-3" />
+                Chưa đặt ADMIN_PASSWORD
+              </span>
+            )}
+            {busy && <span className="text-muted">Đang đồng bộ...</span>}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -208,11 +440,18 @@ export function AdminClient() {
               <span className="text-ink">Khôi phục?</span>
               <button
                 type="button"
-                onClick={() => {
-                  resetCatalog();
+                onClick={async () => {
+                  if (dbConnected) {
+                    await handleReplaceCatalog(
+                      BASE_NOVELS,
+                      "Đã khôi phục thư viện mặc định trên PostgreSQL."
+                    );
+                  } else {
+                    resetCatalog();
+                    showNotice("Đã khôi phục thư viện mặc định.");
+                  }
                   setSelectedSlug(null);
                   setConfirmReset(false);
-                  showNotice("Đã khôi phục thư viện mặc định.");
                 }}
                 className="rounded bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-contrast cursor-pointer"
               >
@@ -226,6 +465,18 @@ export function AdminClient() {
                 Hủy
               </button>
             </div>
+          )}
+
+          {authEnabled && (
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="Đăng xuất"
+              className="inline-flex items-center gap-1.5 rounded-md border border-hairline px-3 py-1.5 text-xs text-muted transition-colors hover:bg-surface hover:text-ink cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Thoát</span>
+            </button>
           )}
         </div>
       </header>
@@ -377,11 +628,9 @@ export function AdminClient() {
                           <div className="inline-flex items-center gap-1 rounded-md border border-ink bg-surface px-2 py-1 text-xs">
                             <button
                               type="button"
-                              onClick={() => {
-                                deleteChapter(selectedNovel.slug, ch.number);
-                                setConfirmDeleteChapter(null);
-                                showNotice(`Đã xóa chương ${ch.number}.`);
-                              }}
+                              onClick={() =>
+                                handleRemoveChapter(selectedNovel.slug, ch.number)
+                              }
                               className="rounded bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-contrast cursor-pointer"
                             >
                               Xóa
@@ -519,11 +768,7 @@ export function AdminClient() {
                         <div className="inline-flex items-center gap-1 rounded-md border border-ink bg-surface px-2 py-1 text-xs">
                           <button
                             type="button"
-                            onClick={() => {
-                              deleteNovel(novel.slug);
-                              setConfirmDeleteSlug(null);
-                              showNotice(`Đã xóa "${novel.title}".`);
-                            }}
+                            onClick={() => handleRemoveNovel(novel)}
                             className="rounded bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-contrast cursor-pointer"
                           >
                             Xóa
@@ -552,15 +797,7 @@ export function AdminClient() {
           initialNovel={editingNovel}
           existingSlugs={new Set(novels.map((n) => n.slug))}
           onClose={() => setNovelModalOpen(false)}
-          onSave={(saved) => {
-            upsertNovel(saved);
-            setNovelModalOpen(false);
-            showNotice(
-              editingNovel
-                ? `Đã cập nhật "${saved.title}".`
-                : `Đã thêm truyện "${saved.title}".`
-            );
-          }}
+          onSave={handleSaveNovel}
         />
       )}
 
@@ -570,15 +807,9 @@ export function AdminClient() {
           novel={selectedNovel}
           initialChapter={editingChapter}
           onClose={() => setChapterModalOpen(false)}
-          onSave={(chapter, originalNumber) => {
-            upsertChapter(selectedNovel.slug, chapter, originalNumber);
-            setChapterModalOpen(false);
-            showNotice(
-              editingChapter
-                ? `Đã cập nhật Chương ${chapter.number}.`
-                : `Đã thêm Chương ${chapter.number}.`
-            );
-          }}
+          onSave={(chapter, originalNumber) =>
+            handleSaveChapter(selectedNovel.slug, chapter, originalNumber)
+          }
         />
       )}
     </div>

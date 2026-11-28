@@ -28,6 +28,7 @@ interface ChapterReaderClientProps {
   slug: string;
   chapterNumber: number;
   initialNovel?: Novel;
+  dbConnected?: boolean;
 }
 
 const WIDTH_CLASS: Record<ContentWidth, string> = {
@@ -40,6 +41,7 @@ export function ChapterReaderClient({
   slug,
   chapterNumber,
   initialNovel,
+  dbConnected = false,
 }: ChapterReaderClientProps) {
   const router = useRouter();
   const {
@@ -52,9 +54,11 @@ export function ChapterReaderClient({
     hydrated,
   } = useReader();
 
-  const novel = hydrated
-    ? novels.find((n) => n.slug === slug)
-    : initialNovel;
+  const novel = dbConnected
+    ? initialNovel
+    : hydrated
+      ? novels.find((n) => n.slug === slug)
+      : initialNovel;
   const chapter = novel ? getChapter(novel, chapterNumber) : undefined;
   const { prev: prevChapter, next: nextChapter } = novel
     ? getAdjacentChapters(novel, chapterNumber)

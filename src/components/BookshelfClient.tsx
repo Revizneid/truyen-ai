@@ -8,9 +8,13 @@ import { useReader } from "@/components/ThemeProvider";
 
 interface BookshelfClientProps {
   novels: Novel[];
+  dbConnected?: boolean;
 }
 
-export function BookshelfClient({ novels: initialNovels }: BookshelfClientProps) {
+export function BookshelfClient({
+  novels: initialNovels,
+  dbConnected = false,
+}: BookshelfClientProps) {
   const [tab, setTab] = useState<"reading" | "saved">("reading");
   const {
     novels: storeNovels,
@@ -21,7 +25,7 @@ export function BookshelfClient({ novels: initialNovels }: BookshelfClientProps)
     toggleNovelBookmark,
   } = useReader();
 
-  const novels = hydrated ? storeNovels : initialNovels;
+  const novels = dbConnected ? initialNovels : hydrated ? storeNovels : initialNovels;
 
   const readingItems = useMemo(() => {
     if (!hydrated) return [];

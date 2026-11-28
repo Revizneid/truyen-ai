@@ -21,9 +21,13 @@ import { useReader } from "@/components/ThemeProvider";
 
 interface NovelCatalogProps {
   novels: Novel[];
+  dbConnected?: boolean;
 }
 
-export function NovelCatalog({ novels: initialNovels }: NovelCatalogProps) {
+export function NovelCatalog({
+  novels: initialNovels,
+  dbConnected = false,
+}: NovelCatalogProps) {
   const [query, setQuery] = useState("");
   const [genre, setGenre] = useState<Genre | "Tất cả">("Tất cả");
   const [status, setStatus] = useState<NovelStatus | "Tất cả">("Tất cả");
@@ -37,7 +41,7 @@ export function NovelCatalog({ novels: initialNovels }: NovelCatalogProps) {
     hydrated,
   } = useReader();
 
-  const novels = hydrated ? storeNovels : initialNovels;
+  const novels = dbConnected ? initialNovels : hydrated ? storeNovels : initialNovels;
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

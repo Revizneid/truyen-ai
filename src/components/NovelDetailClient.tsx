@@ -17,19 +17,23 @@ import { useReader } from "@/components/ThemeProvider";
 interface NovelDetailClientProps {
   slug: string;
   initialNovel?: Novel;
+  dbConnected?: boolean;
 }
 
 export function NovelDetailClient({
   slug,
   initialNovel,
+  dbConnected = false,
 }: NovelDetailClientProps) {
   const [descending, setDescending] = useState(false);
   const { novels, bookmarks, toggleNovelBookmark, progressMap, hydrated } =
     useReader();
 
-  const novel = hydrated
-    ? novels.find((n) => n.slug === slug)
-    : initialNovel;
+  const novel = dbConnected
+    ? initialNovel
+    : hydrated
+      ? novels.find((n) => n.slug === slug)
+      : initialNovel;
 
   const isBookmarked = hydrated && bookmarks.includes(slug);
   const progress = hydrated ? progressMap[slug] : undefined;
