@@ -1,26 +1,65 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+:root,
+html[data-theme="light"] {
+  --bg-page: #faf9f6;
+  --bg-surface: #f4f2ec;
+  --bg-elevated: #ffffff;
+  --text-ink: #1c1917;
+  --text-muted: #78716c;
+  --border-hairline: #e7e5e0;
+  --accent: #292524;
+  --accent-contrast: #faf9f6;
+}
+
+html[data-theme="sepia"] {
+  --bg-page: #f4ecd8;
+  --bg-surface: #ebe1c8;
+  --bg-elevated: #f8f2e4;
+  --text-ink: #3e3223;
+  --text-muted: #7a6a53;
+  --border-hairline: #dfd3b8;
+  --accent: #4a3b28;
+  --accent-contrast: #f4ecd8;
+}
+
+html[data-theme="dark"] {
+  --bg-page: #141413;
+  --bg-surface: #1c1c1a;
+  --bg-elevated: #222220;
+  --text-ink: #e7e5e4;
+  --text-muted: #a8a29e;
+  --border-hairline: #2e2d2a;
+  --accent: #e7e5e4;
+  --accent-contrast: #141413;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-page: var(--bg-page);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-ink: var(--text-ink);
+  --color-muted: var(--text-muted);
+  --color-hairline: var(--border-hairline);
+  --color-accent: var(--accent);
+  --color-accent-contrast: var(--accent-contrast);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-lora), ui-serif, Georgia, serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  scroll-behavior: smooth;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--bg-page);
+  color: var(--text-ink);
+  font-family: var(--font-sans);
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+::selection {
+  background-color: var(--accent);
+  color: var(--accent-contrast);
 }

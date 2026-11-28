@@ -1,0 +1,182 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  ArrowUpDown,
+  Bookmark,
+  BookmarkCheck,
+  BookOpen,
+  Clock,
+} from "lucide-react";
+import type { Novel } from "@/types/novel";
+import { countWords, estimateReadingMinutes } from "@/lib/novels";
+import { useReader } from "@/components/ThemeProvider";
+
+interface NovelDetailClientProps {
+  novel: Novel;
+}
+
+export function NovelDetailClient({ novel }: NovelDetailClientProps) {
+  const [descending, setDescending] = useState(false);
+  const { bookmarks, toggleNovelBookmark, progressMap, hydrated } = useReader();
+
+  const isBookmarked = hydrated && bookmarks.includes(novel.slug);
+  const progress = hydrated ? progressMap[novel.slug] : undefined;
+
+  const sortedChapters = useMemo(() => {
+    const list = [...novel.chapters].sort((a, b) => a.number - b.number);
+    return descending ? list.reverse() : list;
+  }, [novel.chapters, descending]);
+
+  const totalWords = useMemo(
+    () => novel.chapters.reduce((sum, ch) => sum + countWords(ch.content), 0),
+    [novel.chapters]
+  );
+
+  const firstChapter = novel.chapters[0]?.number ?? 1;
+  const resumeChapter = progress?.chapterNumber ?? firstChapter;
+
+  return (
+    <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6 sm:py-12">
+      <Link
+        href="/"
+        className="mb-8 inline-flex items-center gap-1.5 text-xs text-muted transition-colors hover:text-ink"
+      >
+        <ArrowLeft className="h-3.5 w-3.5" />
+        <span>Quay lại thư viện</span>
+      </Link>
+
+      {/* Book Header */}
+      <header className="border-b border-hairline pb-8">
+        <div className="flex flex-col gap-6 sm:flex-row sm:items-start">
+          <div
+            className="flex h-28 w-20 shrink-0 items-center justify-center rounded-sm border border-hairline font-serif text-xl font-semibold tracking-widest text-white/95 shadow-xs"
+            style={{ backgroundColor: novel.accentTone }}
+            aria-hidden="true"
+          >
+            {novel.monogram}
+          </div>
+
+          <div className="flex-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+              <span className="rounded-full border border-hairline bg-surface px-2.5 py-0.5 text-ink">
+                {novel.genre}
+              </span>
+              <span>•</span>
+              <span>{novel.status}</span>
+              <span>•</span>
+              <span>{novel.year}</span>
+            </div>
+
+            <h1 className="mt-2.5 font-serif text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+              {novel.title}
+            </h1>
+            <p className="mt-1 text-sm text-muted">Tác giả: {novel.author}</p>
+
+            <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-muted">
+              <span>{novel.chapters.length} chương</span>
+              <span>{totalWords.toLocaleString("vi-VN")} chữ</span>
+              <span className="inline-flex items-center gap-1">
+                <Clock className="h-3.5 w-3.5" />
+                ~{estimateReadingMinutes(totalWords)} phút đọc
+              </span>
+            </div>
+
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <Link
+                href={`/truyen/${novel.slug}/${resumeChapter}`}
+                className="inline-flex items-center gap-2 rounded-md bg-accent px-5 py-2.5 text-xs font-medium text-accent-contrast transition-opacity hover:opacity-85"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>
+                  {progress
+                    ? `Đọc tiếp (Chương ${progress.chapterNumber})`
+                    : "Đọc từ đầu"}
+                </span>
+              </Link>
+
+              <button
+                type="button"
+                onClick={() => toggleNovelBookmark(novel.slug)}
+                className="inline-flex items-center gap-2 rounded-md border border-hairline bg-elevated px-4 py-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface cursor-pointer"
+              >
+                {isBookmarked ? (
+                  <>
+                    <BookmarkCheck className="h-3.5 w-3.5" />
+                    <span>Đã lưu vào tủ sách</span>
+                  </>
+                ) : (
+                  <>
+                    <Bookmark className="h-3.5 w-3.5" />
+                    <span>Lưu vào tủ sách</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-8">
+          <h2 className="font-mono text-[11px] uppercase tracking-widest text-muted">
+            Giới thiệu
+          </h2>
+          <p className="mt-2.5 font-serif text-sm leading-relaxed text-ink/90 sm:text-base">
+            {novel.synopsis}
+          </p>
+        </div>
+      </header>
+
+      {/* Table of Contents */}
+      <section className="mt-8">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="font-serif text-lg font-semibold text-ink">
+            Mục lục ({novel.chapters.length} chương)
+          </h2>
+          <button
+            type="button"
+            onClick={() => setDescending((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted transition-colors hover:text-ink cursor-pointer"
+          >
+            <ArrowUpDown className="h-3 w-3" />
+            <span>{descending ? "Mới → Cũ" : "Cũ → Mới"}</span>
+          </button>
+        </div>
+
+        <ul className="divide-y divide-hairline rounded-lg border border-hairline bg-elevated/50">
+          {sortedChapters.map((ch) => {
+            const isCurrent = progress?.chapterNumber === ch.number;
+            const words = countWords(ch.content);
+            return (
+              <li key={ch.number}>
+                <Link
+                  href={`/truyen/${novel.slug}/${ch.number}`}
+                  className="flex items-center justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-surface/70"
+                >
+                  <div className="flex items-baseline gap-3 min-w-0">
+                    <span className="font-mono text-xs text-muted shrink-0">
+                      Ch.{String(ch.number).padStart(2, "0")}
+                    </span>
+                    <span className="truncate font-serif text-sm font-medium text-ink sm:text-base">
+                      {ch.title}
+                    </span>
+                    {isCurrent && (
+                      <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink border border-hairline">
+                        Đang đọc
+                      </span>
+                    )}
+                  </div>
+                  <span className="shrink-0 text-xs text-muted">
+                    {estimateReadingMinutes(words)} phút
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
