@@ -1,0 +1,695 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  BookText,
+  Bot,
+  Check,
+  Clock,
+  Play,
+  Plus,
+  RefreshCw,
+  Save,
+  Trash2,
+} from "lucide-react";
+import type {
+  ChapterSummary,
+  FactoryJob,
+  FactoryPipeline,
+  FactoryProvider,
+  Novel,
+  StoryBible,
+} from "@/types/novel";
+
+interface FactoryPanelProps {
+  novels: Novel[];
+  dbConnected: boolean;
+  onNotice: (msg: string) => void;
+}
+
+const JOB_STATUS_LABEL: Record<FactoryJob["status"], string> = {
+  pending: "Chờ xử lý",
+  running: "Đang viết",
+  qa_review: "Chờ duyệt QA",
+  completed: "Hoàn thành",
+  failed: "Lỗi",
+};
+
+export function FactoryPanel({
+  novels,
+  dbConnected,
+  onNotice,
+}: FactoryPanelProps) {
+  const defaultSlug = useMemo(
+    () =>
+      novels.find((n) => n.slug === "vox-famiglia")?.slug ??
+      novels[0]?.slug ??
+      "",
+    [novels]
+  );
+
+  const [selectedSlug, setSelectedSlug] = useState(defaultSlug);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const [bibles, setBibles] = useState<StoryBible[]>([]);
+  const [pipelines, setPipelines] = useState<FactoryPipeline[]>([]);
+  const [jobs, setJobs] = useState<FactoryJob[]>([]);
+  const [summaries, setSummaries] = useState<ChapterSummary[]>([]);
+
+  // Form states for selected novel
+  const [enabled, setEnabled] = useState(false);
+  const [provider, setProvider] = useState<FactoryProvider>("zai-web");
+  const [chatUrl, setChatUrl] = useState(
+    "https://chat.z.ai/c/838cfb03-6604-4356-afcf-2cb41f9753b9"
+  );
+  const [autoPublish, setAutoPublish] = useState(true);
+  const [publishIntervalHours, setPublishIntervalHours] = useState(0);
+  const [minWords, setMinWords] = useState(1500);
+  const [maxWords, setMaxWords] = useState(4000);
+
+  const [worldRules, setWorldRules] = useState("");
+  const [characters, setCharacters] = useState("");
+  const [plotOutline, setPlotOutline] = useState("");
+  const [styleGuide, setStyleGuide] = useState("");
+  const [currentArc, setCurrentArc] = useState("");
+  const [targetWords, setTargetWords] = useState(2500);
+
+  const [enqueueCount, setEnqueueCount] = useState(1);
+  const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
+
+  const [sumChapter, setSumChapter] = useState(1);
+  const [sumText, setSumText] = useState("");
+
+  const syncFormForNovel = (
+    slug: string,
+    nextPipelines: FactoryPipeline[],
+    nextBibles: StoryBible[]
+  ) => {
+    const p = nextPipelines.find((x) => x.novelSlug === slug);
+    setEnabled(p?.enabled ?? false);
+    setProvider(p?.provider ?? "zai-web");
+    setChatUrl(
+      p?.chatUrl ??
+        (slug === "vox-famiglia"
+          ? "https://chat.z.ai/c/838cfb03-6604-4356-afcf-2cb41f9753b9"
+          : "")
+    );
+    setAutoPublish(p?.autoPublish ?? true);
+    setPublishIntervalHours(p?.publishIntervalHours ?? 0);
+    setMinWords(p?.minWords ?? 1500);
+    setMaxWords(p?.maxWords ?? 4000);
+
+    const b = nextBibles.find((x) => x.novelSlug === slug);
+    setWorldRules(b?.worldRules ?? "");
+    setCharacters(b?.characters ?? "");
+    setPlotOutline(b?.plotOutline ?? "");
+    setStyleGuide(b?.styleGuide ?? "");
+    setCurrentArc(b?.currentArc ?? "");
+    setTargetWords(b?.targetWords ?? 2500);
+  };
+
+  const loadFactory = async () => {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/admin/factory");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        bibles: StoryBible[];
+        pipelines: FactoryPipeline[];
+        jobs: FactoryJob[];
+        summaries: ChapterSummary[];
+      };
+      const nextBibles = data.bibles ?? [];
+      const nextPipelines = data.pipelines ?? [];
+      setBibles(nextBibles);
+      setPipelines(nextPipelines);
+      setJobs(data.jobs ?? []);
+      setSummaries(data.summaries ?? []);
+      syncFormForNovel(selectedSlug, nextPipelines, nextBibles);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/admin/factory")
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            bibles: StoryBible[];
+            pipelines: FactoryPipeline[];
+            jobs: FactoryJob[];
+            summaries: ChapterSummary[];
+          } | null
+        ) => {
+          if (!active || !data) return;
+          const nextBibles = data.bibles ?? [];
+          const nextPipelines = data.pipelines ?? [];
+          setBibles(nextBibles);
+          setPipelines(nextPipelines);
+          setJobs(data.jobs ?? []);
+          setSummaries(data.summaries ?? []);
+          syncFormForNovel(selectedSlug, nextPipelines, nextBibles);
+        }
+      )
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const novelJobs = useMemo(
+    () => jobs.filter((j) => j.novelSlug === selectedSlug),
+    [jobs, selectedSlug]
+  );
+
+  const novelSummaries = useMemo(
+    () => summaries.filter((s) => s.novelSlug === selectedSlug),
+    [summaries, selectedSlug]
+  );
+
+  const handleSavePipeline = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dbConnected) {
+      onNotice("Cần kết nối PostgreSQL để lưu cấu hình Nhà máy.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch("/api/admin/factory/pipeline", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          novelSlug: selectedSlug,
+          enabled,
+          provider,
+          chatUrl,
+          autoPublish,
+          publishIntervalHours,
+          minWords,
+          maxWords,
+        }),
+      });
+      if (res.ok) {
+        onNotice("Đã lưu cấu hình Pipeline.");
+        await loadFactory();
+      } else {
+        onNotice("Không thể lưu Pipeline.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveBible = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dbConnected) {
+      onNotice("Cần kết nối PostgreSQL để lưu Story Bible.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch("/api/admin/factory/bible", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          novelSlug: selectedSlug,
+          worldRules,
+          characters,
+          plotOutline,
+          styleGuide,
+          currentArc,
+          targetWords,
+        }),
+      });
+      if (res.ok) {
+        onNotice("Đã lưu Story Bible.");
+        await loadFactory();
+      } else {
+        onNotice("Không thể lưu Story Bible.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleEnqueueJobs = async () => {
+    if (!dbConnected) {
+      onNotice("Cần kết nối PostgreSQL để tạo hàng đợi.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch("/api/admin/factory/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          novelSlug: selectedSlug,
+          count: enqueueCount,
+        }),
+      });
+      const data = (await res.json()) as { jobs?: FactoryJob[] };
+      if (res.ok && data.jobs) {
+        onNotice(`Đã thêm ${data.jobs.length} lệnh sản xuất vào hàng đợi.`);
+        await loadFactory();
+      } else {
+        onNotice("Không thể tạo hàng đợi.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRetryJob = async (id: number) => {
+    await fetch("/api/admin/factory/jobs", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, status: "pending", errorLog: null }),
+    });
+    await loadFactory();
+    onNotice(`Đã đưa Job #${id} về trạng thái Chờ xử lý.`);
+  };
+
+  const handleDeleteJob = async (id: number) => {
+    await fetch("/api/admin/factory/jobs", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    await loadFactory();
+  };
+
+  const handleAddSummary = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sumText.trim() || !dbConnected) return;
+    setSaving(true);
+    try {
+      const res = await fetch("/api/admin/factory/summaries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          novelSlug: selectedSlug,
+          chapterNumber: sumChapter,
+          summary: sumText.trim(),
+          keyEvents: "",
+          characterStates: "",
+        }),
+      });
+      if (res.ok) {
+        setSumText("");
+        onNotice(`Đã lưu tóm tắt Chương ${sumChapter}.`);
+        await loadFactory();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="py-14 text-center text-xs text-muted">
+        Đang tải dữ liệu Nhà máy AI...
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-8 text-xs">
+      {/* Novel Selector & Enqueue Bar */}
+      <div className="flex flex-col justify-between gap-4 rounded-lg border border-hairline bg-elevated/70 p-4 sm:flex-row sm:items-center">
+        <div className="flex flex-wrap items-center gap-3">
+          <Bot className="h-4 w-4 text-ink" />
+          <label htmlFor="factory-novel" className="font-medium text-ink">
+            Chọn truyện:
+          </label>
+          <select
+            id="factory-novel"
+            value={selectedSlug}
+            onChange={(e) => {
+              const nextSlug = e.target.value;
+              setSelectedSlug(nextSlug);
+              syncFormForNovel(nextSlug, pipelines, bibles);
+            }}
+            className="rounded-md border border-hairline bg-page px-3 py-1.5 text-sm font-serif font-medium text-ink focus:border-ink focus:outline-none"
+          >
+            {novels.map((n) => (
+              <option key={n.slug} value={n.slug}>
+                {n.title} ({n.chapters.length} ch.)
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <input
+            type="number"
+            min={1}
+            max={20}
+            value={enqueueCount}
+            onChange={(e) => setEnqueueCount(Number(e.target.value))}
+            className="w-16 rounded-md border border-hairline bg-page px-2.5 py-1.5 text-center font-mono text-ink"
+            aria-label="Số chương cần tạo"
+          />
+          <button
+            type="button"
+            disabled={saving || !selectedSlug}
+            onClick={handleEnqueueJobs}
+            className="inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 font-medium text-accent-contrast hover:opacity-85 disabled:opacity-50 cursor-pointer"
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span>Đặt hàng {enqueueCount} chương</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Pipeline & Story Bible Grid */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {/* Pipeline Settings */}
+        <form
+          onSubmit={handleSavePipeline}
+          className="space-y-4 rounded-lg border border-hairline bg-elevated/50 p-5"
+        >
+          <div className="flex items-center justify-between border-b border-hairline pb-3">
+            <h3 className="font-serif text-base font-semibold text-ink">
+              Cấu hình Pipeline
+            </h3>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => setEnabled(e.target.checked)}
+                className="accent-ink"
+              />
+              <span className="font-medium text-ink">Bật Auto</span>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-muted">Nguồn AI</label>
+              <select
+                value={provider}
+                onChange={(e) => setProvider(e.target.value as FactoryProvider)}
+                className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 text-ink"
+              >
+                <option value="zai-web">Z.ai Web (Chrome)</option>
+                <option value="zai-api">Z.ai API</option>
+                <option value="gemini">Gemini API</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-muted">Chế độ đăng</label>
+              <select
+                value={autoPublish ? "publish" : "draft"}
+                onChange={(e) => setAutoPublish(e.target.value === "publish")}
+                className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 text-ink"
+              >
+                <option value="publish">Tự động xuất bản</option>
+                <option value="draft">Lưu Nháp chờ duyệt</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-muted">
+              URL hội thoại chat.z.ai
+            </label>
+            <input
+              type="url"
+              value={chatUrl}
+              onChange={(e) => setChatUrl(e.target.value)}
+              placeholder="https://chat.z.ai/c/..."
+              className="w-full rounded-md border border-hairline bg-page px-3 py-2 font-mono text-[11px] text-ink"
+            />
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="mb-1 block text-muted">Hẹn giờ (giờ)</label>
+              <input
+                type="number"
+                min={0}
+                value={publishIntervalHours}
+                onChange={(e) => setPublishIntervalHours(Number(e.target.value))}
+                className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 font-mono text-ink"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-muted">Tối thiểu (chữ)</label>
+              <input
+                type="number"
+                min={200}
+                value={minWords}
+                onChange={(e) => setMinWords(Number(e.target.value))}
+                className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 font-mono text-ink"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-muted">Tối đa (chữ)</label>
+              <input
+                type="number"
+                min={500}
+                value={maxWords}
+                onChange={(e) => setMaxWords(Number(e.target.value))}
+                className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 font-mono text-ink"
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-page px-4 py-2 font-medium text-ink hover:bg-surface cursor-pointer"
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>Lưu Pipeline</span>
+          </button>
+        </form>
+
+        {/* Story Bible */}
+        <form
+          onSubmit={handleSaveBible}
+          className="space-y-3 rounded-lg border border-hairline bg-elevated/50 p-5"
+        >
+          <div className="flex items-center justify-between border-b border-hairline pb-3">
+            <h3 className="font-serif text-base font-semibold text-ink">
+              Story Bible (Hồ sơ cốt truyện)
+            </h3>
+            <div className="flex items-center gap-2">
+              <span className="text-muted">Mục tiêu:</span>
+              <input
+                type="number"
+                min={500}
+                step={100}
+                value={targetWords}
+                onChange={(e) => setTargetWords(Number(e.target.value))}
+                className="w-20 rounded border border-hairline bg-page px-2 py-1 font-mono text-ink"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-muted">Arc hiện tại</label>
+            <input
+              type="text"
+              value={currentArc}
+              onChange={(e) => setCurrentArc(e.target.value)}
+              placeholder="Ví dụ: Phần 1 — Gia Định yên tĩnh & Khảo sát Long địa"
+              className="w-full rounded-md border border-hairline bg-page px-3 py-1.5 text-ink"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-muted">Văn phong & Giọng kể</label>
+            <input
+              type="text"
+              value={styleGuide}
+              onChange={(e) => setStyleGuide(e.target.value)}
+              placeholder="Ví dụ: Tối giản, tiết chế tính từ, nhịp chậm, nội tâm sâu..."
+              className="w-full rounded-md border border-hairline bg-page px-3 py-1.5 text-ink"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-muted">
+              Nhân vật chính & Quan hệ
+            </label>
+            <textarea
+              rows={2}
+              value={characters}
+              onChange={(e) => setCharacters(e.target.value)}
+              placeholder="Tuệ Minh, Hạo Nhiên, LẠC, Kiên Định, Khải..."
+              className="w-full rounded-md border border-hairline bg-page px-3 py-1.5 text-ink"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-muted">
+              Bối cảnh & Mạch cốt truyện
+            </label>
+            <textarea
+              rows={3}
+              value={plotOutline}
+              onChange={(e) => setPlotOutline(e.target.value)}
+              placeholder="Tóm tắt các nút thắt, bí mật và hướng phát triển tiếp theo..."
+              className="w-full rounded-md border border-hairline bg-page px-3 py-1.5 text-ink"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-page px-4 py-2 font-medium text-ink hover:bg-surface cursor-pointer"
+          >
+            <Check className="h-3.5 w-3.5" />
+            <span>Lưu Story Bible</span>
+          </button>
+        </form>
+      </div>
+
+      {/* Job Queue */}
+      <section className="rounded-lg border border-hairline bg-elevated/50 p-5">
+        <div className="mb-4 flex items-center justify-between">
+          <h3 className="font-serif text-base font-semibold text-ink">
+            Hàng đợi sản xuất ({novelJobs.length})
+          </h3>
+          <button
+            type="button"
+            onClick={loadFactory}
+            className="inline-flex items-center gap-1 rounded border border-hairline px-2.5 py-1 text-muted hover:text-ink cursor-pointer"
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>Làm mới</span>
+          </button>
+        </div>
+
+        {novelJobs.length === 0 ? (
+          <p className="py-8 text-center text-muted">
+            Chưa có lệnh sản xuất nào. Nhấn &quot;Đặt hàng&quot; ở trên để tạo
+            job mới.
+          </p>
+        ) : (
+          <ul className="divide-y divide-hairline rounded border border-hairline bg-page">
+            {novelJobs.map((job) => (
+              <li key={job.id} className="p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono text-muted">#{job.id}</span>
+                    <span className="font-serif text-sm font-semibold text-ink">
+                      Chương {job.targetChapter}
+                    </span>
+                    <span className="rounded border border-hairline bg-surface px-2 py-0.5 font-mono text-[10px] text-ink">
+                      {JOB_STATUS_LABEL[job.status]}
+                    </span>
+                    {job.scheduledPublishAt && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-muted">
+                        <Clock className="h-3 w-3" />
+                        {new Date(job.scheduledPublishAt).toLocaleString(
+                          "vi-VN"
+                        )}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedJobId(
+                          expandedJobId === job.id ? null : job.id
+                        )
+                      }
+                      className="rounded border border-hairline px-2 py-1 text-[11px] text-muted hover:text-ink cursor-pointer"
+                    >
+                      {expandedJobId === job.id ? "Ẩn prompt" : "Xem prompt"}
+                    </button>
+                    {job.status === "failed" && (
+                      <button
+                        type="button"
+                        onClick={() => handleRetryJob(job.id)}
+                        className="rounded border border-hairline px-2 py-1 text-[11px] text-ink hover:bg-surface cursor-pointer"
+                      >
+                        Chạy lại
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteJob(job.id)}
+                      className="rounded border border-hairline p-1.5 text-muted hover:text-ink cursor-pointer"
+                      title="Xóa job"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {expandedJobId === job.id && (
+                  <pre className="mt-3 max-h-48 overflow-y-auto whitespace-pre-wrap rounded border border-hairline bg-surface p-3 font-mono text-[11px] text-ink/90">
+                    {job.promptUsed}
+                  </pre>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Chapter Summaries (Memory) */}
+      <section className="rounded-lg border border-hairline bg-elevated/50 p-5">
+        <div className="mb-4 flex items-center gap-2">
+          <BookText className="h-4 w-4 text-muted" />
+          <h3 className="font-serif text-base font-semibold text-ink">
+            Trí nhớ tóm tắt chương ({novelSummaries.length})
+          </h3>
+        </div>
+
+        <form onSubmit={handleAddSummary} className="mb-4 flex flex-col gap-2 sm:flex-row">
+          <input
+            type="number"
+            min={1}
+            value={sumChapter}
+            onChange={(e) => setSumChapter(Number(e.target.value))}
+            className="w-24 rounded-md border border-hairline bg-page px-3 py-1.5 font-mono text-ink"
+            placeholder="Ch."
+          />
+          <input
+            type="text"
+            value={sumText}
+            onChange={(e) => setSumText(e.target.value)}
+            placeholder="Tóm tắt ngắn gọn diễn biến chính của chương..."
+            className="flex-1 rounded-md border border-hairline bg-page px-3 py-1.5 text-ink"
+          />
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center justify-center gap-1 rounded-md border border-hairline bg-page px-3.5 py-1.5 font-medium text-ink hover:bg-surface cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Lưu tóm tắt</span>
+          </button>
+        </form>
+
+        {novelSummaries.length > 0 && (
+          <ul className="divide-y divide-hairline rounded border border-hairline bg-page">
+            {novelSummaries.map((s) => (
+              <li key={s.chapterNumber} className="p-3">
+                <span className="font-mono font-semibold text-ink">
+                  Chương {s.chapterNumber}:
+                </span>{" "}
+                <span className="text-muted">{s.summary}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}

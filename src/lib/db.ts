@@ -101,6 +101,62 @@ async function initSchemaAndSeed(): Promise<void> {
     )
   `;
 
+  await sql`
+    CREATE TABLE IF NOT EXISTS story_bibles (
+      novel_slug TEXT PRIMARY KEY REFERENCES novels(slug) ON DELETE CASCADE,
+      world_rules TEXT NOT NULL DEFAULT '',
+      characters TEXT NOT NULL DEFAULT '',
+      plot_outline TEXT NOT NULL DEFAULT '',
+      style_guide TEXT NOT NULL DEFAULT '',
+      current_arc TEXT NOT NULL DEFAULT '',
+      target_words INTEGER NOT NULL DEFAULT 2500,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS chapter_summaries (
+      novel_slug TEXT NOT NULL REFERENCES novels(slug) ON DELETE CASCADE,
+      chapter_number INTEGER NOT NULL,
+      summary TEXT NOT NULL,
+      key_events TEXT NOT NULL DEFAULT '',
+      character_states TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (novel_slug, chapter_number)
+    )
+  `;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS factory_pipelines (
+      novel_slug TEXT PRIMARY KEY REFERENCES novels(slug) ON DELETE CASCADE,
+      enabled BOOLEAN NOT NULL DEFAULT false,
+      provider TEXT NOT NULL DEFAULT 'zai-web',
+      chat_url TEXT NOT NULL DEFAULT '',
+      auto_publish BOOLEAN NOT NULL DEFAULT true,
+      publish_interval_hours INTEGER NOT NULL DEFAULT 0,
+      min_words INTEGER NOT NULL DEFAULT 1500,
+      max_words INTEGER NOT NULL DEFAULT 4000,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS factory_jobs (
+      id SERIAL PRIMARY KEY,
+      novel_slug TEXT NOT NULL REFERENCES novels(slug) ON DELETE CASCADE,
+      target_chapter INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      prompt_used TEXT NOT NULL DEFAULT '',
+      qa_score INTEGER,
+      qa_notes TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      scheduled_publish_at TEXT,
+      error_log TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      finished_at TIMESTAMPTZ
+    )
+  `;
+
   const [{ genreCount }] = await sql<[{ genreCount: string }]>`
     SELECT COUNT(*)::text AS "genreCount" FROM genres
   `;

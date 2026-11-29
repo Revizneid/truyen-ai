@@ -31,3 +31,19 @@ export async function isAdminAuthenticated(): Promise<boolean> {
   if (!token) return false;
   return verifySessionToken(token, getSigningSecret());
 }
+
+export async function isAdminOrWorkerAuthenticated(
+  req?: Request
+): Promise<boolean> {
+  const workerToken = process.env.FACTORY_WORKER_TOKEN?.trim();
+  if (workerToken && req) {
+    const authHeader = req.headers.get("authorization") ?? "";
+    if (authHeader.startsWith("Bearer ")) {
+      const candidate = authHeader.slice(7).trim();
+      if (verifyPasswordMatch(candidate, workerToken)) {
+        return true;
+      }
+    }
+  }
+  return isAdminAuthenticated();
+}

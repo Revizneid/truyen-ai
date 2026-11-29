@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   BarChart3,
   BookOpen,
+  Bot,
   Check,
   Database,
   Download,
@@ -43,6 +44,7 @@ import {
   NovelEditorModal,
   RevisionsModal,
 } from "@/components/admin/AdminModals";
+import { FactoryPanel } from "@/components/admin/FactoryPanel";
 
 interface AdminClientProps {
   initialNovels: Novel[];
@@ -73,9 +75,9 @@ export function AdminClient({
   const [dbNovels, setDbNovels] = useState<Novel[]>(initialNovels);
   const [genres, setGenres] = useState<string[]>(initialGenres);
   const [newGenreName, setNewGenreName] = useState("");
-  const [activeTab, setActiveTab] = useState<"novels" | "genres" | "analytics">(
-    "novels"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "novels" | "genres" | "analytics" | "factory"
+  >("novels");
   const [busy, setBusy] = useState(false);
 
   const [query, setQuery] = useState("");
@@ -749,6 +751,19 @@ export function AdminClient({
               Thống kê & Kiểm tra ({qualityIssues.length})
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("factory")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium cursor-pointer ${
+              activeTab === "factory"
+                ? "bg-accent text-accent-contrast"
+                : "text-muted hover:bg-surface hover:text-ink"
+            }`}
+          >
+            <Bot className="h-3.5 w-3.5" />
+            <span>Nhà máy AI</span>
+          </button>
         </div>
       )}
 
@@ -934,6 +949,12 @@ export function AdminClient({
             </ul>
           )}
         </section>
+      ) : activeTab === "factory" ? (
+        <FactoryPanel
+          novels={novels}
+          dbConnected={dbConnected}
+          onNotice={showNotice}
+        />
       ) : activeTab === "genres" ? (
         <section className="space-y-5">
           <form onSubmit={handleAddGenre} className="flex max-w-md gap-2">

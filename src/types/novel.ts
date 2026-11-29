@@ -43,6 +43,62 @@ export interface QualityIssue {
   message: string;
 }
 
+export type FactoryProvider = "zai-web" | "zai-api" | "gemini";
+
+export type FactoryJobStatus =
+  | "pending"
+  | "running"
+  | "qa_review"
+  | "completed"
+  | "failed";
+
+export interface StoryBible {
+  novelSlug: string;
+  worldRules: string;
+  characters: string;
+  plotOutline: string;
+  styleGuide: string;
+  currentArc: string;
+  targetWords: number;
+  updatedAt: string;
+}
+
+export interface ChapterSummary {
+  novelSlug: string;
+  chapterNumber: number;
+  summary: string;
+  keyEvents: string;
+  characterStates: string;
+  createdAt: string;
+}
+
+export interface FactoryPipeline {
+  novelSlug: string;
+  enabled: boolean;
+  provider: FactoryProvider;
+  chatUrl: string;
+  autoPublish: boolean;
+  publishIntervalHours: number;
+  minWords: number;
+  maxWords: number;
+  updatedAt: string;
+}
+
+export interface FactoryJob {
+  id: number;
+  novelSlug: string;
+  targetChapter: number;
+  status: FactoryJobStatus;
+  promptUsed: string;
+  qaScore: number | null;
+  qaNotes: string | null;
+  attempts: number;
+  scheduledPublishAt: string | null;
+  errorLog: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
 export type ThemeMode = "light" | "sepia" | "dark";
 export type ReaderFont = "serif" | "sans";
 export type ContentWidth = "narrow" | "medium" | "wide";
