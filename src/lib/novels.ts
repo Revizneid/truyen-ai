@@ -234,6 +234,52 @@ export function reindexChapters(chapters: Chapter[]): Chapter[] {
     }));
 }
 
+export function parseGeneratedChapter(
+  rawText: string,
+  fallbackNumber: number,
+  options: { isPublished?: boolean } = {}
+): Chapter | null {
+  const cleaned = rawText.replace(/\r\n/g, "\n").trim();
+  if (!cleaned) return null;
+
+  const lines = cleaned.split("\n");
+  let title = `Chương ${fallbackNumber}`;
+  let number = fallbackNumber;
+  let bodyStartIndex = 0;
+
+  for (let i = 0; i < Math.min(lines.length, 5); i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    const match = line.match(CHAPTER_HEADING_RE);
+    if (match) {
+      const parsedNum = Number(match[1]);
+      if (Number.isFinite(parsedNum) && parsedNum > 0) {
+        number = parsedNum;
+      }
+      title = match[2]?.trim() || title;
+      bodyStartIndex = i + 1;
+      break;
+    }
+    if (line.startsWith("#")) {
+      title = line.replace(/^#+\s*/, "").trim() || title;
+      bodyStartIndex = i + 1;
+      break;
+    }
+  }
+
+  const content = parseParagraphs(lines.slice(bodyStartIndex).join("\n"));
+  if (content.length === 0) return null;
+
+  return {
+    number,
+    title,
+    content,
+    updatedAt: new Date().toISOString().slice(0, 10),
+    isPublished: options.isPublished ?? true,
+    publishAt: null,
+  };
+}
+
 export function analyzeLibraryQuality(novels: Novel[]): QualityIssue[] {
   const issues: QualityIssue[] = [];
 

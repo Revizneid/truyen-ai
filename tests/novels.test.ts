@@ -14,6 +14,7 @@ import {
   isChapterVisible,
   mergeCatalog,
   normalizeVietnamese,
+  parseGeneratedChapter,
   parseParagraphs,
   reindexChapters,
   slugifyTitle,
@@ -205,6 +206,18 @@ describe("admin catalog helpers", () => {
     const issues = analyzeLibraryQuality(sample);
     assert.ok(issues.some((i) => i.level === "warning"));
     assert.ok(issues.some((i) => i.message.includes("Nháp")));
+  });
+
+  it("parses generated chapter output cleanly", () => {
+    const raw = `# Chương 8: Dư âm Long địa\n\nSáng hôm sau trời quang.\n\nHạo Nhiên mở cửa phòng máy.`;
+    const ch = parseGeneratedChapter(raw, 8);
+    assert.ok(ch);
+    assert.equal(ch.number, 8);
+    assert.equal(ch.title, "Dư âm Long địa");
+    assert.deepEqual(ch.content, [
+      "Sáng hôm sau trời quang.",
+      "Hạo Nhiên mở cửa phòng máy.",
+    ]);
   });
 });
 
