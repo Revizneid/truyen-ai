@@ -11,7 +11,11 @@ import {
   Clock,
 } from "lucide-react";
 import type { Novel } from "@/types/novel";
-import { countWords, estimateReadingMinutes } from "@/lib/novels";
+import {
+  countWords,
+  estimateReadingMinutes,
+  getVisibleChapters,
+} from "@/lib/novels";
 import { useReader } from "@/components/ThemeProvider";
 
 interface NovelDetailClientProps {
@@ -40,13 +44,16 @@ export function NovelDetailClient({
 
   const sortedChapters = useMemo(() => {
     if (!novel) return [];
-    const list = [...novel.chapters].sort((a, b) => a.number - b.number);
-    return descending ? list.reverse() : list;
+    const list = getVisibleChapters(novel.chapters);
+    return descending ? [...list].reverse() : list;
   }, [novel, descending]);
 
   const totalWords = useMemo(() => {
     if (!novel) return 0;
-    return novel.chapters.reduce((sum, ch) => sum + countWords(ch.content), 0);
+    return getVisibleChapters(novel.chapters).reduce(
+      (sum, ch) => sum + countWords(ch.content),
+      0
+    );
   }, [novel]);
 
   if (!hydrated && !novel) {

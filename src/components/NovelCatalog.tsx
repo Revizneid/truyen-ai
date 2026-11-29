@@ -16,18 +16,25 @@ import {
   countWords,
   estimateReadingMinutes,
   filterNovels,
+  getVisibleChapters,
 } from "@/lib/novels";
 import { useReader } from "@/components/ThemeProvider";
 
 interface NovelCatalogProps {
   novels: Novel[];
+  genres?: string[];
   dbConnected?: boolean;
 }
 
 export function NovelCatalog({
   novels: initialNovels,
+  genres,
   dbConnected = false,
 }: NovelCatalogProps) {
+  const genrePills = useMemo(
+    () => (genres && genres.length > 0 ? ["Tất cả", ...genres] : ALL_GENRES),
+    [genres]
+  );
   const [query, setQuery] = useState("");
   const [genre, setGenre] = useState<Genre | "Tất cả">("Tất cả");
   const [status, setStatus] = useState<NovelStatus | "Tất cả">("Tất cả");
@@ -164,7 +171,7 @@ export function NovelCatalog({
 
         {/* Genre Pills */}
         <div className="flex flex-wrap gap-1.5">
-          {ALL_GENRES.map((g) => (
+          {genrePills.map((g) => (
             <button
               key={g}
               type="button"
@@ -206,7 +213,8 @@ export function NovelCatalog({
         <div className="grid gap-5 sm:grid-cols-2">
           {filteredNovels.map((novel) => {
             const isBookmarked = hydrated && bookmarks.includes(novel.slug);
-            const totalWords = novel.chapters.reduce(
+            const visibleChapters = getVisibleChapters(novel.chapters);
+            const totalWords = visibleChapters.reduce(
               (acc, ch) => acc + countWords(ch.content),
               0
             );
@@ -274,7 +282,7 @@ export function NovelCatalog({
 
                 <div className="mt-5 flex items-center justify-between border-t border-hairline pt-3 text-xs text-muted">
                   <div className="flex items-center gap-3">
-                    <span>{novel.chapters.length} chương</span>
+                    <span>{visibleChapters.length} chương</span>
                     <span className="inline-flex items-center gap-1">
                       <Clock className="h-3 w-3" />
                       {totalMinutes} phút

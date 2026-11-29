@@ -21,6 +21,7 @@ import {
   estimateReadingMinutes,
   getAdjacentChapters,
   getChapter,
+  getVisibleChapters,
 } from "@/lib/novels";
 import { useReader } from "@/components/ThemeProvider";
 
@@ -61,7 +62,7 @@ export function ChapterReaderClient({
       : initialNovel;
   const chapter = novel ? getChapter(novel, chapterNumber) : undefined;
   const { prev: prevChapter, next: nextChapter } = novel
-    ? getAdjacentChapters(novel, chapterNumber)
+    ? getAdjacentChapters(novel, chapterNumber, true)
     : { prev: undefined, next: undefined };
 
   const [scrollPercent, setScrollPercent] = useState(0);
@@ -81,10 +82,17 @@ export function ChapterReaderClient({
     [wordCount]
   );
 
-  // Record initial chapter visit
+  // Record initial chapter visit & view count
   useEffect(() => {
     if (!novel || !chapter) return;
     recordProgress(novel.slug, chapter.number, 0);
+    if (dbConnected) {
+      fetch("/api/views", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug: novel.slug, chapterNumber: chapter.number }),
+      }).catch(() => {});
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug, chapterNumber, Boolean(novel), Boolean(chapter)]);
 
@@ -453,7 +461,7 @@ export function ChapterReaderClient({
             </div>
 
             <ul className="flex-1 space-y-1 overflow-y-auto pr-1">
-              {novel.chapters.map((ch) => {
+              {getVisibleChapters(novel.chapters).map((ch) => {
                 const active = ch.number === chapter.number;
                 return (
                   <li key={ch.number}>

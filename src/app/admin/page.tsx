@@ -22,11 +22,12 @@ async function AdminContent() {
     redirect("/admin/login");
   }
 
-  const { novels, dbConnected } = await listAllNovelsFromStore();
+  const { novels, genres, dbConnected } = await listAllNovelsFromStore();
 
   return (
     <AdminClient
       initialNovels={novels}
+      initialGenres={genres}
       dbConnected={dbConnected}
       authEnabled={authEnabled}
     />

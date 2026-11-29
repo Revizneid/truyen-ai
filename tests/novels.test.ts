@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { NOVELS } from "../src/data/novels.ts";
 import {
+  analyzeLibraryQuality,
   countWords,
   estimateReadingMinutes,
   filterNovels,
@@ -10,10 +11,13 @@ import {
   getAdjacentChapters,
   getChapter,
   getNovelBySlug,
+  isChapterVisible,
   mergeCatalog,
   normalizeVietnamese,
   parseParagraphs,
+  reindexChapters,
   slugifyTitle,
+  splitBulkChapters,
 } from "../src/lib/novels.ts";
 
 describe("normalizeVietnamese", () => {
@@ -128,6 +132,79 @@ describe("admin catalog helpers", () => {
       merged.find((n) => n.slug === NOVELS[1].slug),
       undefined
     );
+  });
+
+  it("checks chapter visibility for drafts and scheduled publishing", () => {
+    const now = Date.parse("2026-11-29T10:00:00Z");
+    assert.equal(
+      isChapterVisible(
+        { number: 1, title: "A", content: ["x"], updatedAt: "2026-11-29" },
+        now
+      ),
+      true
+    );
+    assert.equal(
+      isChapterVisible(
+        {
+          number: 2,
+          title: "B",
+          content: ["x"],
+          updatedAt: "2026-11-29",
+          isPublished: false,
+        },
+        now
+      ),
+      false
+    );
+    assert.equal(
+      isChapterVisible(
+        {
+          number: 3,
+          title: "C",
+          content: ["x"],
+          updatedAt: "2026-11-29",
+          isPublished: true,
+          publishAt: "2026-12-01T00:00:00Z",
+        },
+        now
+      ),
+      false
+    );
+  });
+
+  it("splits bulk text into multiple chapters and reindexes cleanly", () => {
+    const raw = `Chương 1: Khởi đầu\nĐoạn một.\n\nChương 5: Biến cố\nĐoạn hai.`;
+    const chapters = splitBulkChapters(raw, 1);
+    assert.equal(chapters.length, 2);
+    assert.equal(chapters[0].number, 1);
+    assert.equal(chapters[0].title, "Khởi đầu");
+    assert.equal(chapters[1].number, 5);
+    assert.equal(chapters[1].title, "Biến cố");
+
+    const reindexed = reindexChapters(chapters);
+    assert.equal(reindexed[0].number, 1);
+    assert.equal(reindexed[1].number, 2);
+  });
+
+  it("analyzes library quality issues", () => {
+    const sample = [
+      { ...NOVELS[0], chapters: [] },
+      {
+        ...NOVELS[1],
+        chapters: [
+          {
+            number: 1,
+            title: "Ngắn",
+            content: ["Ít chữ."],
+            updatedAt: "2026-11-29",
+            isPublished: false,
+          },
+        ],
+      },
+    ];
+    const issues = analyzeLibraryQuality(sample);
+    assert.ok(issues.some((i) => i.level === "warning"));
+    assert.ok(issues.some((i) => i.message.includes("Nháp")));
   });
 });
 

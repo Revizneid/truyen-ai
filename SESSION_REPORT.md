@@ -1,53 +1,39 @@
-# Báo cáo kết quả Session — Mộc Văn (`mocvan.vercel.app`)
+# Báo cáo hoàn thiện Mộc Văn — Admin Giai đoạn 1, 2 & 3
 
 **Ngày cập nhật**: 2026-11-29  
 **Repository**: https://github.com/Revizneid/truyen-ai (nhánh `main`)  
 **Production URL**: https://mocvan.vercel.app  
-**Vercel Dashboard**: https://vercel.com/revizneids-projects/mocvan  
+**Trang Quản trị**: https://mocvan.vercel.app/admin  
 
 ---
 
-## 1. Các hạng mục đã hoàn thành
-
-### A. MVP Trang đọc truyện chữ phong cách Minimalism
-- **Khung ứng dụng**: Next.js 16.4.6 (App Router, Turbopack), TypeScript, Tailwind CSS v4, `lucide-react`, font `Lora` / `Inter` / `JetBrains Mono`.
-- **Trang chủ (`/`)**:
-  - Banner **Đọc tiếp** hiển thị truyện đọc gần nhất và tiến độ `%`.
-  - Tìm kiếm không dấu tiếng Việt (phím tắt `/`), lọc theo thể loại và trạng thái (`Hoàn thành`, `Đang ra`).
-  - 6 tác phẩm mẫu hoàn chỉnh trong `src/data/novels.ts`.
-- **Chi tiết truyện (`/truyen/[slug]`)**:
-  - Thông tin tác phẩm, thời gian đọc ước tính, lưu vào tủ sách, mục lục đảo chiều (`Cũ → Mới` / `Mới → Cũ`).
-- **Trình đọc tập trung (`/truyen/[slug]/[chapter]`)**:
-  - Thanh tiến trình đọc `2px`, tự động lưu vị trí đọc vào `localStorage`.
-  - Tùy chỉnh 3 nền giấy (`Sáng`, `Giấy vàng`, `Đêm tối`), font chữ (`Lora` / `Inter`), cỡ chữ (`15–26px`), giãn dòng (`1.6 / 1.8 / 2.0`), độ rộng trang (`Hẹp / Vừa / Rộng`).
-  - Drawer Mục lục nhanh, **Chế độ tập trung (Zen Mode)**, phím tắt `←` / `→` chuyển chương.
-- **Tủ sách (`/tu-sach`)**:
-  - Quản lý danh sách **Đang đọc** và **Đã lưu**.
-
-### B. Nâng cấp Admin Giai đoạn 2 (PostgreSQL + APIs + Auth)
-- **Trang Quản trị (`/admin`)** & **Đăng nhập (`/admin/login`)**:
-  - CRUD đầy đủ cho truyện và chương, đếm số đoạn / số chữ theo thời gian thực, Xuất/Nhập JSON, Khôi phục mặc định.
-  - Xác thực qua `ADMIN_PASSWORD` (HMAC-SHA256 session cookie HTTP-only + `timingSafeEqual`).
-- **REST APIs**:
-  - `POST /api/admin/auth/login`, `POST /api/admin/auth/logout`
-  - `GET/POST/PUT /api/admin/novels`, `DELETE /api/admin/novels/[slug]`
-  - `POST /api/admin/novels/[slug]/chapters`, `DELETE /api/admin/novels/[slug]/chapters/[number]`
-- **Cơ sở dữ liệu Neon PostgreSQL (`mocvan-db`)**:
-  - Đã khởi tạo và gắn trực tiếp vào project `mocvan` trên Vercel (`production`, `preview`, `development`).
-  - `src/lib/db.ts` tự động tạo bảng `novels`, `chapters` và seed dữ liệu mẫu khi chạy lần đầu.
-  - Dữ liệu đăng từ `/admin` được lưu tập trung trên PostgreSQL, đồng bộ giữa máy tính và điện thoại.
+## 1. Bảo mật & Hạ tầng Vercel
+- **`ADMIN_PASSWORD`**: Đã thiết lập trên cả 3 môi trường Vercel (`Production`, `Preview`, `Development`). Truy cập `/admin` chưa đăng nhập sẽ tự động chuyển hướng sang `/admin/login`.
+- **Database Neon PostgreSQL (`mocvan-db`)**: Đã kết nối trực tiếp vào project `mocvan` (`DATABASE_URL`). Tự động tạo và nâng cấp schema cho 4 bảng:
+  - `novels` (thêm `tags`, `views`)
+  - `chapters` (thêm `is_published`, `publish_at`, `views`)
+  - `genres` (quản lý thể loại động)
+  - `chapter_revisions` (lưu lịch sử sửa từng chương)
 
 ---
 
-## 2. Kiểm thử đã chạy
-- `npm.cmd test`: **13/13** unit test pass (`tests/novels.test.ts`, `tests/auth.test.ts`).
+## 2. Tính năng Giai đoạn 1 (Trình biên tập nâng cao)
+- **Nhập hàng loạt chương (Bulk Import)**: Hỗ trợ tải file `.txt` / `.md` hoặc dán văn bản dài, tự động nhận diện tiêu đề (`Chương 1: ...`, `Hồi 2 - ...`, `Chapter ...`), xem trước số chương/số chữ và chọn **Xuất bản ngay** hoặc **Lưu Nháp** (`POST /api/admin/novels/[slug]/chapters/bulk`).
+- **Trạng thái Nháp & Hẹn giờ đăng (`publishAt`)**: Cho phép lưu chương nháp hoặc đặt lịch xuất bản theo ngày/giờ; các trang đọc công khai tự động lọc và chỉ hiển thị chương đã đến hạn xuất bản.
+- **Đánh lại số chương (`1..N`)**: Nút **Đánh lại số** sắp xếp và đánh số tuần tự lại toàn bộ chương khi chèn/xóa chương giữa chừng (`POST /api/admin/novels/[slug]/chapters/reindex`).
+- **Xem trước trực tiếp (Live Reader Preview)** & **Tự động lưu nháp (Auto-save)**: Chia đôi màn hình khi soạn chương để xem trước đúng font `Lora` như trang đọc, đồng thời tự lưu nháp vào `localStorage` để khôi phục nếu lỡ đóng tab.
+
+---
+
+## 3. Tính năng Giai đoạn 3 (Vận hành, Thể loại động & Thống kê)
+- **Quản lý thể loại động & Tags**: Tab **Thể loại** trong `/admin` cho phép thêm/xóa thể loại (`GET/POST/DELETE /api/admin/genres`), đồng bộ trực tiếp ra bộ lọc trang chủ (`/`), kèm trường `tags` trên mỗi truyện.
+- **Lịch sử sửa chương (Revision History)**: Tự động lưu phiên bản cũ vào `chapter_revisions` mỗi lần cập nhật chương trên PostgreSQL; hỗ trợ xem lại và **Khôi phục** (`GET /api/admin/novels/[slug]/chapters/[number]/revisions`).
+- **Thống kê lượt đọc thực tế (`POST /api/views`)**: Ghi nhận lượt đọc theo truyện và từng chương khi độc giả mở trang đọc; hiển thị Top truyện theo lượt đọc trong tab **Thống kê & Kiểm tra**.
+- **Kiểm tra chất lượng nội dung (`analyzeLibraryQuality`)**: Tự động cảnh báo truyện chưa có chương, chương bị lệch/nhảy số thứ tự, chương quá ngắn (< 80 chữ) và số lượng chương đang ở trạng thái Nháp.
+
+---
+
+## 4. Kết quả kiểm thử
+- `npm.cmd test`: **16/16** unit test pass (`tests/novels.test.ts`, `tests/auth.test.ts`).
 - `npm.cmd run lint`: **0 lỗi**.
-- `npm.cmd run build`: Build production thành công.
-
----
-
-## 3. Lưu ý vận hành
-1. **Khóa mật khẩu `/admin`**: Nếu muốn yêu cầu mật khẩu khi vào `/admin`, thêm biến môi trường `ADMIN_PASSWORD` trong **Vercel Dashboard → `mocvan` → Settings → Environment Variables** rồi redeploy.
-2. **Truyện cũ từng lưu Local trên trình duyệt**: Nếu trước đó bạn có tạo truyện ở chế độ Local (trước khi gắn `mocvan-db`), hãy mở `/admin` trên máy cũ, bấm **Xuất JSON** (hoặc sao chép lại) rồi **Nhập JSON** vào bản đã kết nối PostgreSQL.
-3. **Deployment Protection**: Project hiện đang bật `vercel_authentication` mặc định của team; nếu muốn mở công khai không cần đăng nhập Vercel, tắt Deployment Protection trong phần Settings của project trên Vercel.
-
+- `npm.cmd run build`: Build production Next.js 16.4.6 thành công.

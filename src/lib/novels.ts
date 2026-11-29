@@ -1,4 +1,10 @@
-import type { Chapter, Genre, Novel, NovelStatus } from "@/types/novel";
+import type {
+  Chapter,
+  Genre,
+  Novel,
+  NovelStatus,
+  QualityIssue,
+} from "@/types/novel";
 
 /**
  * Normalize Vietnamese text for diacritic-insensitive search.
@@ -11,6 +17,29 @@ export function normalizeVietnamese(input: string): string {
     .replace(/Đ/g, "D")
     .toLowerCase()
     .trim();
+}
+
+export function isChapterVisible(
+  chapter: Chapter,
+  nowMs = Date.now()
+): boolean {
+  if (chapter.isPublished === false) return false;
+  if (chapter.publishAt) {
+    const publishMs = Date.parse(chapter.publishAt);
+    if (Number.isFinite(publishMs) && publishMs > nowMs) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function getVisibleChapters(
+  chapters: Chapter[],
+  nowMs = Date.now()
+): Chapter[] {
+  return chapters
+    .filter((ch) => isChapterVisible(ch, nowMs))
+    .sort((a, b) => a.number - b.number);
 }
 
 export function filterNovels(
@@ -32,8 +61,9 @@ export function filterNovels(
       return false;
     }
     if (normalizedQuery) {
+      const tagsText = (novel.tags ?? []).join(" ");
       const haystack = normalizeVietnamese(
-        `${novel.title} ${novel.author} ${novel.genre} ${novel.synopsis}`
+        `${novel.title} ${novel.author} ${novel.genre} ${tagsText} ${novel.synopsis}`
       );
       return haystack.includes(normalizedQuery);
     }
@@ -52,18 +82,24 @@ export function getChapter(
   return novel.chapters.find((c) => c.number === chapterNumber);
 }
 
-export function getAdjacentChapters(novel: Novel, chapterNumber: number): {
+export function getAdjacentChapters(
+  novel: Novel,
+  chapterNumber: number,
+  onlyVisible = false
+): {
   prev: Chapter | undefined;
   next: Chapter | undefined;
 } {
-  const sorted = [...novel.chapters].sort((a, b) => a.number - b.number);
-  const idx = sorted.findIndex((c) => c.number === chapterNumber);
+  const base = onlyVisible
+    ? getVisibleChapters(novel.chapters)
+    : [...novel.chapters].sort((a, b) => a.number - b.number);
+  const idx = base.findIndex((c) => c.number === chapterNumber);
   if (idx === -1) {
     return { prev: undefined, next: undefined };
   }
   return {
-    prev: idx > 0 ? sorted[idx - 1] : undefined,
-    next: idx < sorted.length - 1 ? sorted[idx + 1] : undefined,
+    prev: idx > 0 ? base[idx - 1] : undefined,
+    next: idx < base.length - 1 ? base[idx + 1] : undefined,
   };
 }
 
@@ -130,6 +166,127 @@ export function formatParagraphs(paragraphs: string[]): string {
   return paragraphs.join("\n\n");
 }
 
+const CHAPTER_HEADING_RE =
+  /^\s*(?:#{1,3}\s*)?(?:chương|chuong|hồi|hoi|chapter)\s+(\d+)\s*(?:[:.\-–—]\s*(.+))?$/i;
+
+/**
+ * Split a long raw text into multiple chapters using common Vietnamese/English headings.
+ */
+export function splitBulkChapters(
+  rawText: string,
+  startNumber = 1,
+  options: { isPublished?: boolean; publishAt?: string | null } = {}
+): Chapter[] {
+  const lines = rawText.replace(/\r\n/g, "\n").split("\n");
+  const today = new Date().toISOString().slice(0, 10);
+  const chapters: Array<{ number: number; title: string; bodyLines: string[] }> =
+    [];
+
+  let current: { number: number; title: string; bodyLines: string[] } | null =
+    null;
+
+  for (const line of lines) {
+    const match = line.match(CHAPTER_HEADING_RE);
+    if (match) {
+      if (current) {
+        chapters.push(current);
+      }
+      const parsedNum = Number(match[1]);
+      const parsedTitle = match[2]?.trim() || `Chương ${parsedNum}`;
+      current = {
+        number: Number.isFinite(parsedNum) && parsedNum > 0 ? parsedNum : startNumber + chapters.length,
+        title: parsedTitle,
+        bodyLines: [],
+      };
+    } else if (current) {
+      current.bodyLines.push(line);
+    } else if (line.trim()) {
+      current = {
+        number: startNumber,
+        title: `Chương ${startNumber}`,
+        bodyLines: [line],
+      };
+    }
+  }
+
+  if (current) {
+    chapters.push(current);
+  }
+
+  return chapters
+    .map((ch) => ({
+      number: ch.number,
+      title: ch.title,
+      content: parseParagraphs(ch.bodyLines.join("\n")),
+      updatedAt: today,
+      isPublished: options.isPublished ?? true,
+      publishAt: options.publishAt ?? null,
+    }))
+    .filter((ch) => ch.content.length > 0);
+}
+
+export function reindexChapters(chapters: Chapter[]): Chapter[] {
+  return [...chapters]
+    .sort((a, b) => a.number - b.number)
+    .map((ch, idx) => ({
+      ...ch,
+      number: idx + 1,
+    }));
+}
+
+export function analyzeLibraryQuality(novels: Novel[]): QualityIssue[] {
+  const issues: QualityIssue[] = [];
+
+  for (const novel of novels) {
+    if (novel.chapters.length === 0) {
+      issues.push({
+        slug: novel.slug,
+        novelTitle: novel.title,
+        level: "warning",
+        message: "Truyện chưa có chương nào.",
+      });
+      continue;
+    }
+
+    const sorted = [...novel.chapters].sort((a, b) => a.number - b.number);
+    for (let i = 0; i < sorted.length; i++) {
+      const ch = sorted[i];
+      const expected = i + 1;
+      if (ch.number !== expected) {
+        issues.push({
+          slug: novel.slug,
+          novelTitle: novel.title,
+          level: "info",
+          message: `Thứ tự chương bị nhảy/lệch (gặp Ch.${ch.number}, kỳ vọng Ch.${expected}). Có thể dùng nút Đánh lại số.`,
+        });
+        break;
+      }
+    }
+
+    const shortChapters = sorted.filter((c) => countWords(c.content) < 80);
+    if (shortChapters.length > 0) {
+      issues.push({
+        slug: novel.slug,
+        novelTitle: novel.title,
+        level: "info",
+        message: `${shortChapters.length} chương có dưới 80 chữ.`,
+      });
+    }
+
+    const drafts = sorted.filter((c) => c.isPublished === false);
+    if (drafts.length > 0) {
+      issues.push({
+        slug: novel.slug,
+        novelTitle: novel.title,
+        level: "info",
+        message: `Có ${drafts.length} chương đang ở trạng thái Nháp.`,
+      });
+    }
+  }
+
+  return issues;
+}
+
 export function mergeCatalog(
   baseNovels: Novel[],
   customNovels: Novel[],
@@ -149,4 +306,3 @@ export function mergeCatalog(
 
   return [...newCustomNovels, ...mergedBase];
 }
-

@@ -7,8 +7,8 @@ import { listAllNovelsFromStore } from "@/lib/novel-repo";
 
 async function CatalogContent() {
   await connection();
-  const { novels, dbConnected } = await listAllNovelsFromStore();
-  return <NovelCatalog novels={novels} dbConnected={dbConnected} />;
+  const { novels, genres, dbConnected } = await listAllNovelsFromStore();
+  return <NovelCatalog novels={novels} genres={genres} dbConnected={dbConnected} />;
 }
 
 export default function HomePage() {

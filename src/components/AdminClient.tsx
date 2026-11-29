@@ -4,45 +4,56 @@ import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   ArrowLeft,
+  BarChart3,
   BookOpen,
   Check,
   Database,
   Download,
   ExternalLink,
   FileText,
+  History,
+  Info,
+  ListOrdered,
   LogOut,
   Pencil,
   Plus,
   RotateCcw,
   Search,
   ShieldAlert,
+  Tags,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
-import type { Chapter, Genre, Novel, NovelStatus } from "@/types/novel";
+import type { Chapter, ChapterRevision, Novel } from "@/types/novel";
 import { NOVELS as BASE_NOVELS } from "@/data/novels";
 import {
-  ACCENT_TONES,
+  analyzeLibraryQuality,
   countWords,
   filterNovels,
-  formatParagraphs,
-  generateMonogram,
-  GENRE_OPTIONS,
-  parseParagraphs,
-  slugifyTitle,
+  isChapterVisible,
+  reindexChapters,
 } from "@/lib/novels";
 import { useReader } from "@/components/ThemeProvider";
+import {
+  BulkImportModal,
+  ChapterEditorModal,
+  NovelEditorModal,
+  RevisionsModal,
+} from "@/components/admin/AdminModals";
 
 interface AdminClientProps {
   initialNovels: Novel[];
+  initialGenres: string[];
   dbConnected: boolean;
   authEnabled: boolean;
 }
 
 export function AdminClient({
   initialNovels,
+  initialGenres,
   dbConnected,
   authEnabled,
 }: AdminClientProps) {
@@ -60,9 +71,12 @@ export function AdminClient({
   } = useReader();
 
   const [dbNovels, setDbNovels] = useState<Novel[]>(initialNovels);
+  const [genres, setGenres] = useState<string[]>(initialGenres);
+  const [newGenreName, setNewGenreName] = useState("");
+  const [activeTab, setActiveTab] = useState<"novels" | "genres" | "analytics">(
+    "novels"
+  );
   const [busy, setBusy] = useState(false);
-
-  const novels = dbConnected ? dbNovels : localNovels;
 
   const [query, setQuery] = useState("");
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
@@ -70,6 +84,11 @@ export function AdminClient({
   const [editingNovel, setEditingNovel] = useState<Novel | null>(null);
   const [chapterModalOpen, setChapterModalOpen] = useState(false);
   const [editingChapter, setEditingChapter] = useState<Chapter | null>(null);
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [revisionChapterNum, setRevisionChapterNum] = useState<number | null>(
+    null
+  );
+
   const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(
     null
   );
@@ -80,6 +99,8 @@ export function AdminClient({
   const [notice, setNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const novels = dbConnected ? dbNovels : localNovels;
 
   const baseSlugs = useMemo(
     () => new Set(BASE_NOVELS.map((n) => n.slug)),
@@ -106,19 +127,34 @@ export function AdminClient({
         sum + n.chapters.reduce((cSum, ch) => cSum + countWords(ch.content), 0),
       0
     );
+    const totalViews = novels.reduce((sum, n) => sum + (n.views ?? 0), 0);
     return {
       totalNovels: novels.length,
       totalChapters,
       totalWords,
+      totalViews,
       customCount: customSlugs.size,
     };
   }, [novels, customSlugs]);
+
+  const qualityIssues = useMemo(
+    () => analyzeLibraryQuality(novels),
+    [novels]
+  );
+
+  const topNovelsByViews = useMemo(
+    () =>
+      [...novels]
+        .sort((a, b) => (b.views ?? 0) - (a.views ?? 0))
+        .slice(0, 6),
+    [novels]
+  );
 
   const showNotice = (msg: string) => {
     setNotice(msg);
     setTimeout(() => {
       setNotice((prev) => (prev === msg ? null : prev));
-    }, 3000);
+    }, 3500);
   };
 
   const handleExportJson = () => {
@@ -132,6 +168,31 @@ export function AdminClient({
     a.click();
     URL.revokeObjectURL(url);
     showNotice("Đã xuất file JSON thư viện.");
+  };
+
+  const handleReplaceCatalog = async (
+    nextNovels: Novel[],
+    successMsg: string
+  ) => {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/novels", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ novels: nextNovels }),
+      });
+      if (!res.ok) {
+        showNotice("Lỗi khi cập nhật cơ sở dữ liệu.");
+        return;
+      }
+      setDbNovels(nextNovels);
+      router.refresh();
+      showNotice(successMsg);
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -156,7 +217,10 @@ export function AdminClient({
         return;
       }
       if (dbConnected) {
-        await handleReplaceCatalog(valid, `Đã nhập ${valid.length} truyện vào PostgreSQL.`);
+        await handleReplaceCatalog(
+          valid,
+          `Đã nhập ${valid.length} truyện vào PostgreSQL.`
+        );
       } else {
         importNovels(valid);
         showNotice(`Đã nhập ${valid.length} truyện từ JSON.`);
@@ -165,28 +229,6 @@ export function AdminClient({
       showNotice("Không thể đọc file JSON.");
     } finally {
       e.target.value = "";
-    }
-  };
-
-  const handleReplaceCatalog = async (nextNovels: Novel[], successMsg: string) => {
-    setBusy(true);
-    try {
-      const res = await fetch("/api/admin/novels", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ novels: nextNovels }),
-      });
-      if (!res.ok) {
-        showNotice("Lỗi khi cập nhật cơ sở dữ liệu.");
-        return;
-      }
-      setDbNovels(nextNovels);
-      router.refresh();
-      showNotice(successMsg);
-    } catch {
-      showNotice("Không thể kết nối máy chủ.");
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -243,9 +285,10 @@ export function AdminClient({
 
     setBusy(true);
     try {
-      const res = await fetch(`/api/admin/novels/${encodeURIComponent(novel.slug)}`, {
-        method: "DELETE",
-      });
+      const res = await fetch(
+        `/api/admin/novels/${encodeURIComponent(novel.slug)}`,
+        { method: "DELETE" }
+      );
       if (!res.ok) {
         showNotice("Không thể xóa truyện trên PostgreSQL.");
         return;
@@ -300,7 +343,9 @@ export function AdminClient({
           );
           return {
             ...n,
-            chapters: [...filtered, chapter].sort((a, b) => a.number - b.number),
+            chapters: [...filtered, chapter].sort(
+              (a, b) => a.number - b.number
+            ),
           };
         })
       );
@@ -311,6 +356,90 @@ export function AdminClient({
           ? `Đã cập nhật Chương ${chapter.number}.`
           : `Đã thêm Chương ${chapter.number}.`
       );
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBulkImportChapters = async (
+    slug: string,
+    chapters: Chapter[]
+  ) => {
+    if (!dbConnected) {
+      for (const ch of chapters) {
+        upsertChapter(slug, ch);
+      }
+      setBulkModalOpen(false);
+      showNotice(`Đã nhập ${chapters.length} chương.`);
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await fetch(
+        `/api/admin/novels/${encodeURIComponent(slug)}/chapters/bulk`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chapters }),
+        }
+      );
+      if (!res.ok) {
+        showNotice("Lỗi khi nhập hàng loạt chương.");
+        return;
+      }
+      setDbNovels((prev) =>
+        prev.map((n) => {
+          if (n.slug !== slug) return n;
+          const byNum = new Map(n.chapters.map((c) => [c.number, c]));
+          for (const ch of chapters) {
+            byNum.set(ch.number, ch);
+          }
+          return {
+            ...n,
+            chapters: Array.from(byNum.values()).sort(
+              (a, b) => a.number - b.number
+            ),
+          };
+        })
+      );
+      setBulkModalOpen(false);
+      router.refresh();
+      showNotice(`Đã nhập ${chapters.length} chương lên PostgreSQL.`);
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReindexChapters = async (novel: Novel) => {
+    if (!dbConnected) {
+      upsertNovel({ ...novel, chapters: reindexChapters(novel.chapters) });
+      showNotice("Đã đánh lại số chương 1..N.");
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await fetch(
+        `/api/admin/novels/${encodeURIComponent(novel.slug)}/chapters/reindex`,
+        { method: "POST" }
+      );
+      const data = (await res.json()) as { chapters?: Chapter[] };
+      if (!res.ok || !data.chapters) {
+        showNotice("Lỗi khi đánh lại số chương.");
+        return;
+      }
+      setDbNovels((prev) =>
+        prev.map((n) =>
+          n.slug === novel.slug ? { ...n, chapters: data.chapters! } : n
+        )
+      );
+      router.refresh();
+      showNotice("Đã đánh lại số chương 1..N.");
     } catch {
       showNotice("Không thể kết nối máy chủ.");
     } finally {
@@ -329,7 +458,9 @@ export function AdminClient({
     setBusy(true);
     try {
       const res = await fetch(
-        `/api/admin/novels/${encodeURIComponent(slug)}/chapters/${chapterNumber}`,
+        `/api/admin/novels/${encodeURIComponent(
+          slug
+        )}/chapters/${chapterNumber}`,
         { method: "DELETE" }
       );
       if (!res.ok) {
@@ -354,6 +485,68 @@ export function AdminClient({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleAddGenre = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newGenreName.trim();
+    if (!clean) return;
+    if (!dbConnected) {
+      if (!genres.includes(clean)) setGenres((prev) => [...prev, clean]);
+      setNewGenreName("");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/genres", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: clean }),
+      });
+      const data = (await res.json()) as { genres?: string[] };
+      if (res.ok && data.genres) {
+        setGenres(data.genres);
+        setNewGenreName("");
+        showNotice(`Đã thêm thể loại "${clean}".`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteGenre = async (name: string) => {
+    if (!dbConnected) {
+      setGenres((prev) => prev.filter((g) => g !== name));
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/genres", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      const data = (await res.json()) as { genres?: string[] };
+      if (res.ok && data.genres) {
+        setGenres(data.genres);
+        showNotice(`Đã xóa thể loại "${name}".`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestoreRevision = async (rev: ChapterRevision) => {
+    if (!selectedNovel) return;
+    const restored: Chapter = {
+      number: rev.chapterNumber,
+      title: rev.title,
+      content: rev.content,
+      updatedAt: new Date().toISOString().slice(0, 10),
+      isPublished: true,
+    };
+    await handleSaveChapter(selectedNovel.slug, restored, rev.chapterNumber);
+    setRevisionChapterNum(null);
   };
 
   const handleLogout = async () => {
@@ -381,9 +574,6 @@ export function AdminClient({
           <h1 className="mt-1.5 font-serif text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
             Quản lý truyện & chương
           </h1>
-          <p className="mt-1.5 text-xs text-muted sm:text-sm">
-            Thêm, chỉnh sửa truyện và biên tập chương trực tiếp.
-          </p>
           <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px]">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-2.5 py-0.5 text-ink">
               <Database className="h-3 w-3" />
@@ -499,7 +689,7 @@ export function AdminClient({
       )}
 
       {/* Stats */}
-      <section className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <section className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <StatCard label="Tổng số truyện" value={String(stats.totalNovels)} />
         <StatCard label="Tổng số chương" value={String(stats.totalChapters)} />
         <StatCard
@@ -507,12 +697,62 @@ export function AdminClient({
           value={stats.totalWords.toLocaleString("vi-VN")}
         />
         <StatCard
-          label="Tùy chỉnh / Mới"
-          value={String(stats.customCount)}
+          label={dbConnected ? "Tổng lượt đọc" : "Tùy chỉnh / Mới"}
+          value={
+            dbConnected
+              ? stats.totalViews.toLocaleString("vi-VN")
+              : String(stats.customCount)
+          }
         />
       </section>
 
-      {/* Chapter Manager View OR Novel List View */}
+      {/* Admin Navigation Tabs */}
+      {!selectedNovel && (
+        <div className="mb-6 flex flex-wrap items-center gap-2 border-b border-hairline pb-3 text-xs">
+          <button
+            type="button"
+            onClick={() => setActiveTab("novels")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium cursor-pointer ${
+              activeTab === "novels"
+                ? "bg-accent text-accent-contrast"
+                : "text-muted hover:bg-surface hover:text-ink"
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span>Truyện ({novels.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("genres")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium cursor-pointer ${
+              activeTab === "genres"
+                ? "bg-accent text-accent-contrast"
+                : "text-muted hover:bg-surface hover:text-ink"
+            }`}
+          >
+            <Tags className="h-3.5 w-3.5" />
+            <span>Thể loại ({genres.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("analytics")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium cursor-pointer ${
+              activeTab === "analytics"
+                ? "bg-accent text-accent-contrast"
+                : "text-muted hover:bg-surface hover:text-ink"
+            }`}
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+            <span>
+              Thống kê & Kiểm tra ({qualityIssues.length})
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Chapter Manager View */}
       {selectedNovel ? (
         <section>
           <div className="mb-6 flex flex-col justify-between gap-3 border-b border-hairline pb-4 sm:flex-row sm:items-center">
@@ -538,17 +778,36 @@ export function AdminClient({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setEditingChapter(null);
-                setChapterModalOpen(true);
-              }}
-              className="inline-flex items-center justify-center gap-1.5 rounded-md bg-accent px-4 py-2 text-xs font-medium text-accent-contrast hover:opacity-85 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Thêm chương mới</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleReindexChapters(selectedNovel)}
+                title="Đánh lại số chương 1..N"
+                className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-elevated px-3 py-2 text-xs text-ink hover:bg-surface cursor-pointer"
+              >
+                <ListOrdered className="h-3.5 w-3.5" />
+                <span>Đánh lại số</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-elevated px-3 py-2 text-xs text-ink hover:bg-surface cursor-pointer"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>Nhập nhiều chương</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingChapter(null);
+                  setChapterModalOpen(true);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-md bg-accent px-4 py-2 text-xs font-medium text-accent-contrast hover:opacity-85 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Thêm chương</span>
+              </button>
+            </div>
           </div>
 
           {selectedNovel.chapters.length === 0 ? (
@@ -575,6 +834,13 @@ export function AdminClient({
                 .map((ch) => {
                   const words = countWords(ch.content);
                   const isConfirming = confirmDeleteChapter === ch.number;
+                  const visible = isChapterVisible(ch);
+                  const statusText =
+                    ch.isPublished === false
+                      ? "Nháp"
+                      : !visible && ch.publishAt
+                        ? `Hẹn giờ: ${new Date(ch.publishAt).toLocaleDateString("vi-VN")}`
+                        : "Đã đăng";
 
                   return (
                     <li
@@ -582,17 +848,21 @@ export function AdminClient({
                       className="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center"
                     >
                       <div className="min-w-0">
-                        <div className="flex items-baseline gap-2.5">
+                        <div className="flex flex-wrap items-baseline gap-2">
                           <span className="font-mono text-xs text-muted shrink-0">
                             Ch.{String(ch.number).padStart(2, "0")}
                           </span>
                           <span className="truncate font-serif text-sm font-semibold text-ink sm:text-base">
                             {ch.title}
                           </span>
+                          <span className="rounded border border-hairline bg-surface px-1.5 py-0.5 font-mono text-[10px] text-muted">
+                            {statusText}
+                          </span>
                         </div>
                         <p className="mt-0.5 text-xs text-muted">
                           {words.toLocaleString("vi-VN")} chữ • Cập nhật{" "}
                           {ch.updatedAt}
+                          {ch.views ? ` • ${ch.views} lượt đọc` : ""}
                         </p>
                       </div>
 
@@ -604,6 +874,16 @@ export function AdminClient({
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
                         </Link>
+                        {dbConnected && (
+                          <button
+                            type="button"
+                            onClick={() => setRevisionChapterNum(ch.number)}
+                            title="Lịch sử sửa"
+                            className="rounded-md border border-hairline p-2 text-muted transition-colors hover:bg-surface hover:text-ink cursor-pointer"
+                          >
+                            <History className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -629,7 +909,10 @@ export function AdminClient({
                             <button
                               type="button"
                               onClick={() =>
-                                handleRemoveChapter(selectedNovel.slug, ch.number)
+                                handleRemoveChapter(
+                                  selectedNovel.slug,
+                                  ch.number
+                                )
                               }
                               className="rounded bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-contrast cursor-pointer"
                             >
@@ -650,6 +933,114 @@ export function AdminClient({
                 })}
             </ul>
           )}
+        </section>
+      ) : activeTab === "genres" ? (
+        <section className="space-y-5">
+          <form onSubmit={handleAddGenre} className="flex max-w-md gap-2">
+            <input
+              type="text"
+              value={newGenreName}
+              onChange={(e) => setNewGenreName(e.target.value)}
+              placeholder="Tên thể loại mới (vd: Ngôn Tình, Linh Dị)..."
+              className="flex-1 rounded-md border border-hairline bg-elevated px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-xs font-medium text-accent-contrast hover:opacity-85 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Thêm</span>
+            </button>
+          </form>
+
+          <ul className="divide-y divide-hairline rounded-lg border border-hairline bg-elevated/60">
+            {genres.map((g) => (
+              <li
+                key={g}
+                className="flex items-center justify-between px-4 py-3 text-sm"
+              >
+                <span className="font-medium text-ink">{g}</span>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteGenre(g)}
+                  className="rounded-md border border-hairline p-1.5 text-muted hover:bg-surface hover:text-ink cursor-pointer"
+                  title="Xóa thể loại"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : activeTab === "analytics" ? (
+        <section className="space-y-8">
+          <div>
+            <h2 className="mb-3 font-serif text-lg font-semibold text-ink">
+              Top truyện theo lượt đọc
+            </h2>
+            <ul className="divide-y divide-hairline rounded-lg border border-hairline bg-elevated/60">
+              {topNovelsByViews.map((n, idx) => (
+                <li
+                  key={n.slug}
+                  className="flex items-center justify-between px-4 py-3 text-xs"
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono text-muted">
+                      #{idx + 1}
+                    </span>
+                    <span className="font-serif text-sm font-medium text-ink">
+                      {n.title}
+                    </span>
+                    <span className="text-muted">({n.author})</span>
+                  </div>
+                  <span className="font-mono text-ink">
+                    {(n.views ?? 0).toLocaleString("vi-VN")} lượt
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div>
+            <h2 className="mb-3 font-serif text-lg font-semibold text-ink">
+              Kiểm tra chất lượng nội dung ({qualityIssues.length})
+            </h2>
+            {qualityIssues.length === 0 ? (
+              <p className="rounded-lg border border-hairline bg-elevated/60 p-6 text-center text-xs text-muted">
+                Thư viện ổn định — chưa phát hiện cảnh báo nào.
+              </p>
+            ) : (
+              <ul className="divide-y divide-hairline rounded-lg border border-hairline bg-elevated/60">
+                {qualityIssues.map((issue, idx) => (
+                  <li
+                    key={`${issue.slug}-${idx}`}
+                    className="flex items-start justify-between gap-3 p-4 text-xs"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      {issue.level === "warning" ? (
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-ink" />
+                      ) : (
+                        <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
+                      )}
+                      <div>
+                        <p className="font-serif text-sm font-medium text-ink">
+                          {issue.novelTitle}
+                        </p>
+                        <p className="mt-0.5 text-muted">{issue.message}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSlug(issue.slug)}
+                      className="shrink-0 rounded border border-hairline px-2.5 py-1 text-[11px] text-ink hover:bg-surface cursor-pointer"
+                    >
+                      Mở chương
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </section>
       ) : (
         <section>
@@ -690,11 +1081,13 @@ export function AdminClient({
               {filteredNovels.map((novel) => {
                 const isCustom = customSlugs.has(novel.slug);
                 const isBuiltIn = baseSlugs.has(novel.slug);
-                const sourceLabel = isCustom
-                  ? isBuiltIn
-                    ? "Đã sửa"
-                    : "Tự tạo"
-                  : "Mặc định";
+                const sourceLabel = dbConnected
+                  ? "PostgreSQL"
+                  : isCustom
+                    ? isBuiltIn
+                      ? "Đã sửa"
+                      : "Tự tạo"
+                    : "Mặc định";
                 const isConfirming = confirmDeleteSlug === novel.slug;
 
                 return (
@@ -721,6 +1114,7 @@ export function AdminClient({
                         <p className="mt-0.5 text-xs text-muted">
                           {novel.author} • {novel.genre} • {novel.status} •{" "}
                           {novel.chapters.length} chương
+                          {novel.views ? ` • ${novel.views} lượt đọc` : ""}
                         </p>
                       </div>
                     </div>
@@ -791,17 +1185,17 @@ export function AdminClient({
         </section>
       )}
 
-      {/* Novel Modal */}
+      {/* Modals */}
       {novelModalOpen && (
         <NovelEditorModal
           initialNovel={editingNovel}
+          genres={genres}
           existingSlugs={new Set(novels.map((n) => n.slug))}
           onClose={() => setNovelModalOpen(false)}
           onSave={handleSaveNovel}
         />
       )}
 
-      {/* Chapter Modal */}
       {chapterModalOpen && selectedNovel && (
         <ChapterEditorModal
           novel={selectedNovel}
@@ -810,6 +1204,25 @@ export function AdminClient({
           onSave={(chapter, originalNumber) =>
             handleSaveChapter(selectedNovel.slug, chapter, originalNumber)
           }
+        />
+      )}
+
+      {bulkModalOpen && selectedNovel && (
+        <BulkImportModal
+          novel={selectedNovel}
+          onClose={() => setBulkModalOpen(false)}
+          onImport={(chapters) =>
+            handleBulkImportChapters(selectedNovel.slug, chapters)
+          }
+        />
+      )}
+
+      {revisionChapterNum !== null && selectedNovel && (
+        <RevisionsModal
+          novelSlug={selectedNovel.slug}
+          chapterNumber={revisionChapterNum}
+          onClose={() => setRevisionChapterNum(null)}
+          onRestore={handleRestoreRevision}
         />
       )}
     </div>
@@ -824,403 +1237,3 @@ function StatCard({ label, value }: { label: string; value: string }) {
     </div>
   );
 }
-
-function NovelEditorModal({
-  initialNovel,
-  existingSlugs,
-  onClose,
-  onSave,
-}: {
-  initialNovel: Novel | null;
-  existingSlugs: Set<string>;
-  onClose: () => void;
-  onSave: (novel: Novel) => void;
-}) {
-  const isEditing = Boolean(initialNovel);
-  const [title, setTitle] = useState(initialNovel?.title ?? "");
-  const [slug, setSlug] = useState(initialNovel?.slug ?? "");
-  const [slugEdited, setSlugEdited] = useState(isEditing);
-  const [author, setAuthor] = useState(initialNovel?.author ?? "");
-  const [genre, setGenre] = useState<Genre>(
-    initialNovel?.genre ?? "Kiếm Hiệp"
-  );
-  const [status, setStatus] = useState<NovelStatus>(
-    initialNovel?.status ?? "Đang ra"
-  );
-  const [year, setYear] = useState(initialNovel?.year ?? 2026);
-  const [monogram, setMonogram] = useState(initialNovel?.monogram ?? "MV");
-  const [accentTone, setAccentTone] = useState(
-    initialNovel?.accentTone ?? ACCENT_TONES[0]
-  );
-  const [synopsis, setSynopsis] = useState(initialNovel?.synopsis ?? "");
-  const [error, setError] = useState<string | null>(null);
-
-  const handleTitleChange = (val: string) => {
-    setTitle(val);
-    if (!isEditing && !slugEdited) {
-      setSlug(slugifyTitle(val));
-      setMonogram(generateMonogram(val));
-    }
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanTitle = title.trim();
-    const cleanSlug = (slug.trim() || slugifyTitle(cleanTitle)).toLowerCase();
-    const cleanAuthor = author.trim() || "Khuyết danh";
-    const cleanSynopsis = synopsis.trim();
-
-    if (!cleanTitle) {
-      setError("Vui lòng nhập tên truyện.");
-      return;
-    }
-    if (!cleanSlug) {
-      setError("Slug không hợp lệ.");
-      return;
-    }
-    if (!isEditing && existingSlugs.has(cleanSlug)) {
-      setError(`Slug "${cleanSlug}" đã tồn tại, vui lòng chọn slug khác.`);
-      return;
-    }
-    if (!cleanSynopsis) {
-      setError("Vui lòng nhập tóm tắt nội dung.");
-      return;
-    }
-
-    onSave({
-      slug: cleanSlug,
-      title: cleanTitle,
-      author: cleanAuthor,
-      genre,
-      status,
-      year: Number(year) || 2026,
-      monogram: (monogram.trim() || generateMonogram(cleanTitle))
-        .slice(0, 2)
-        .toUpperCase(),
-      accentTone,
-      synopsis: cleanSynopsis,
-      chapters: initialNovel?.chapters ?? [],
-    });
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]">
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-hairline bg-elevated p-6 shadow-xl">
-        <div className="mb-5 flex items-center justify-between border-b border-hairline pb-3">
-          <h2 className="font-serif text-lg font-semibold text-ink">
-            {isEditing ? "Chỉnh sửa truyện" : "Thêm truyện mới"}
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded p-1 text-muted hover:text-ink cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-          {error && (
-            <p className="rounded border border-ink/30 bg-surface px-3 py-2 text-ink">
-              {error}
-            </p>
-          )}
-
-          <div>
-            <label className="mb-1 block font-medium text-ink">Tên truyện</label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => handleTitleChange(e.target.value)}
-              placeholder="Ví dụ: Gió Qua Đồi Thông"
-              className="w-full rounded-md border border-hairline bg-page px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block font-medium text-ink">
-                Đường dẫn (Slug)
-              </label>
-              <input
-                type="text"
-                value={slug}
-                disabled={isEditing}
-                onChange={(e) => {
-                  setSlugEdited(true);
-                  setSlug(e.target.value);
-                }}
-                placeholder="gio-qua-doi-thong"
-                className="w-full rounded-md border border-hairline bg-page px-3 py-2 font-mono text-xs text-ink disabled:opacity-60 focus:border-ink focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block font-medium text-ink">Tác giả</label>
-              <input
-                type="text"
-                value={author}
-                onChange={(e) => setAuthor(e.target.value)}
-                placeholder="Tên tác giả"
-                className="w-full rounded-md border border-hairline bg-page px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="mb-1 block font-medium text-ink">Thể loại</label>
-              <select
-                value={genre}
-                onChange={(e) => setGenre(e.target.value as Genre)}
-                className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 text-xs text-ink focus:border-ink focus:outline-none"
-              >
-                {GENRE_OPTIONS.map((g) => (
-                  <option key={g} value={g}>
-                    {g}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block font-medium text-ink">
-                Trạng thái
-              </label>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value as NovelStatus)}
-                className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 text-xs text-ink focus:border-ink focus:outline-none"
-              >
-                <option value="Đang ra">Đang ra</option>
-                <option value="Hoàn thành">Hoàn thành</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block font-medium text-ink">Năm</label>
-              <input
-                type="number"
-                value={year}
-                onChange={(e) => setYear(Number(e.target.value))}
-                className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 font-mono text-xs text-ink focus:border-ink focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block font-medium text-ink">
-                Ký hiệu bìa (2 ký tự)
-              </label>
-              <input
-                type="text"
-                maxLength={2}
-                value={monogram}
-                onChange={(e) => setMonogram(e.target.value.toUpperCase())}
-                className="w-24 rounded-md border border-hairline bg-page px-3 py-2 font-serif text-sm uppercase text-ink focus:border-ink focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block font-medium text-ink">Màu gáy</label>
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {ACCENT_TONES.map((tone) => (
-                  <button
-                    key={tone}
-                    type="button"
-                    onClick={() => setAccentTone(tone)}
-                    style={{ backgroundColor: tone }}
-                    className={`h-6 w-6 rounded-sm border cursor-pointer ${
-                      accentTone === tone
-                        ? "border-ink ring-2 ring-ink/40"
-                        : "border-hairline"
-                    }`}
-                    aria-label={`Chọn màu ${tone}`}
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1 block font-medium text-ink">
-              Tóm tắt nội dung
-            </label>
-            <textarea
-              rows={4}
-              value={synopsis}
-              onChange={(e) => setSynopsis(e.target.value)}
-              placeholder="Giới thiệu ngắn gọn về tác phẩm..."
-              className="w-full rounded-md border border-hairline bg-page px-3 py-2 text-sm leading-relaxed text-ink focus:border-ink focus:outline-none"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 border-t border-hairline pt-4">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-md border border-hairline px-4 py-2 text-xs text-muted hover:text-ink cursor-pointer"
-            >
-              Hủy
-            </button>
-            <button
-              type="submit"
-              className="rounded-md bg-accent px-5 py-2 text-xs font-medium text-accent-contrast hover:opacity-85 cursor-pointer"
-            >
-              {isEditing ? "Lưu thay đổi" : "Tạo truyện"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-function ChapterEditorModal({
-  novel,
-  initialChapter,
-  onClose,
-  onSave,
-}: {
-  novel: Novel;
-  initialChapter: Chapter | null;
-  onClose: () => void;
-  onSave: (chapter: Chapter, originalNumber?: number) => void;
-}) {
-  const isEditing = Boolean(initialChapter);
-  const nextNumber = useMemo(() => {
-    if (novel.chapters.length === 0) return 1;
-    return Math.max(...novel.chapters.map((c) => c.number)) + 1;
-  }, [novel.chapters]);
-
-  const [number, setNumber] = useState(initialChapter?.number ?? nextNumber);
-  const [title, setTitle] = useState(initialChapter?.title ?? "");
-  const [rawContent, setRawContent] = useState(
-    initialChapter ? formatParagraphs(initialChapter.content) : ""
-  );
-  const [error, setError] = useState<string | null>(null);
-
-  const paragraphs = useMemo(() => parseParagraphs(rawContent), [rawContent]);
-  const words = useMemo(() => countWords(paragraphs), [paragraphs]);
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanTitle = title.trim();
-    const num = Math.max(1, Math.floor(Number(number) || 1));
-
-    if (!cleanTitle) {
-      setError("Vui lòng nhập tiêu đề chương.");
-      return;
-    }
-    if (paragraphs.length === 0) {
-      setError("Vui lòng nhập nội dung chương.");
-      return;
-    }
-
-    onSave(
-      {
-        number: num,
-        title: cleanTitle,
-        content: paragraphs,
-        updatedAt: new Date().toISOString().slice(0, 10),
-      },
-      initialChapter?.number
-    );
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]">
-      <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-hairline bg-elevated p-6 shadow-xl">
-        <div className="mb-5 flex items-center justify-between border-b border-hairline pb-3">
-          <div>
-            <p className="text-[11px] text-muted">{novel.title}</p>
-            <h2 className="font-serif text-lg font-semibold text-ink">
-              {isEditing
-                ? `Sửa Chương ${initialChapter?.number}`
-                : "Thêm chương mới"}
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded p-1 text-muted hover:text-ink cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-          {error && (
-            <p className="rounded border border-ink/30 bg-surface px-3 py-2 text-ink">
-              {error}
-            </p>
-          )}
-
-          <div className="grid grid-cols-4 gap-3">
-            <div>
-              <label className="mb-1 block font-medium text-ink">
-                Số chương
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={number}
-                onChange={(e) => setNumber(Number(e.target.value))}
-                className="w-full rounded-md border border-hairline bg-page px-3 py-2 font-mono text-sm text-ink focus:border-ink focus:outline-none"
-              />
-            </div>
-
-            <div className="col-span-3">
-              <label className="mb-1 block font-medium text-ink">
-                Tiêu đề chương
-              </label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Ví dụ: Buổi sáng trên triền đồi"
-                className="w-full rounded-md border border-hairline bg-page px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div>
-            <div className="mb-1 flex items-center justify-between">
-              <label className="font-medium text-ink">
-                Nội dung (mỗi đoạn xuống dòng)
-              </label>
-              <span className="font-mono text-[11px] text-muted">
-                {paragraphs.length} đoạn • {words.toLocaleString("vi-VN")} chữ
-              </span>
-            </div>
-            <textarea
-              rows={13}
-              value={rawContent}
-              onChange={(e) => setRawContent(e.target.value)}
-              placeholder="Nhập nội dung chương tại đây..."
-              className="w-full rounded-md border border-hairline bg-page px-3.5 py-3 font-serif text-sm leading-relaxed text-ink focus:border-ink focus:outline-none"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 border-t border-hairline pt-4">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-md border border-hairline px-4 py-2 text-xs text-muted hover:text-ink cursor-pointer"
-            >
-              Hủy
-            </button>
-            <button
-              type="submit"
-              className="rounded-md bg-accent px-5 py-2 text-xs font-medium text-accent-contrast hover:opacity-85 cursor-pointer"
-            >
-              {isEditing ? "Lưu chương" : "Đăng chương"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
