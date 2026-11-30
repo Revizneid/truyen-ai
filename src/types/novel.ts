@@ -10,6 +10,7 @@ export interface Chapter {
   isPublished?: boolean; // undefined or true = published
   publishAt?: string | null; // ISO datetime for scheduled publishing
   views?: number;
+  source?: "factory-job" | "factory-local-script" | "manual";
 }
 
 export interface Novel {
@@ -79,6 +80,7 @@ export interface FactoryPipeline {
   chatUrl: string;
   autoPublish: boolean;
   publishIntervalHours: number;
+  publishTimeLocal: string;
   minWords: number;
   maxWords: number;
   updatedAt: string;
@@ -88,6 +90,7 @@ export interface FactoryJob {
   id: number;
   novelSlug: string;
   targetChapter: number;
+  chapterNumber: number;
   status: FactoryJobStatus;
   promptUsed: string;
   qaScore: number | null;
@@ -95,6 +98,13 @@ export interface FactoryJob {
   attempts: number;
   scheduledPublishAt: string | null;
   errorLog: string | null;
+  lastError: string | null;
+  nextRetryAt: string | null;
+  runner: FactoryRunner;
+  workerId: string | null;
+  lockedAt: string | null;
+  leaseExpiresAt: string | null;
+  updatedAt: string;
   createdAt: string;
   finishedAt: string | null;
 }
@@ -116,4 +126,16 @@ export interface ReadingProgress {
   chapterNumber: number;
   scrollPercent: number;
   updatedAt: number;
+}
+
+export type FactoryRunner = "local" | "cloud";
+
+export interface FactoryJobDraft {
+  jobId: number;
+  title: string;
+  content: string[];
+  summary: string;
+  qaJson: string;
+  createdAt: string;
+  updatedAt: string;
 }
