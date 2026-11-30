@@ -79,6 +79,14 @@ FACTORY_WORKER_TOKEN=token-worker-tu-ngoai
 ZAI_CHAT_URL=https://chat.z.ai/c/...
 ZAI_NOVEL_SLUG=vox-famiglia
 CHROME_CDP_URL=http://127.0.0.1:9222
+CRON_SECRET=token-cron
+ZAI_API_KEY=
+GEMINI_API_KEY=
+LEASE_MINUTES=15
+MAX_ATTEMPTS=3
+CRON_MAX_JOBS_PER_RUN=1
+CRON_MAX_CHAPTERS_PER_DAY=3
+FACTORY_CLOUD_PROVIDER=zai-api
 ```
 
 - Không cấu hình `DATABASE_URL`: dùng catalog built-in và `localStorage`.
@@ -110,7 +118,7 @@ npm.cmd run auto:zai -- --count 1 --slug vox-famiglia
 
 Các tùy chọn script: `--slug`, `--chat-url`, `--cdp-url`, `--count`, `--prompt`, `--draft`, `--dry-run`, `--timeout-ms` (mặc định 300.000 ms), `--watch`, `--api-base`, `--poll-seconds`, `--max-jobs`, `--once`. Script không gọi `browser.close()` và chỉ ngắt kết nối Playwright/CDP khi process kết thúc, không đóng Chrome của bạn.
 
-Chế độ thường vẫn lấy số chương tiếp theo từ PostgreSQL và ghi trực tiếp. Chế độ mới `--watch` claim job `local` qua worker API, heartbeat mỗi 60 giây, yêu cầu tóm tắt lần hai và submit kết quả qua server:
+Chế độ thường giữ hành vi cũ có thể ghi trực tiếp. Chế độ `--watch` chỉ claim job `local`, không ghi PostgreSQL trực tiếp; server nhận submit qua worker API, chạy QA và viết chapter/draft/summary trong transaction.
 
 ```powershell
 npm.cmd run auto:zai -- --watch --once
@@ -139,13 +147,13 @@ Nếu database trống, dữ liệu catalog mẫu trong `src/data/novels.ts` đ�
 
 ## Kiểm thử
 
-Hiện có 20 unit test cho auth, helper truyện/catalog và Nhà máy AI:
+Hiện có 37 unit test cho auth, helper truyện/catalog và Nhà máy AI:
 
 ```bash
 npm test
 ```
 
-Kết quả kiểm tra gần nhất: 20/20 test pass và ESLint không báo lỗi.
+Kết quả kiểm tra gần nhất: 37/37 test pass và ESLint không báo lỗi.
 
 ## Quy ước phát triển
 
@@ -155,3 +163,14 @@ Kết quả kiểm tra gần nhất: 20/20 test pass và ESLint không báo lỗ
 - Kiểm tra payload route trước khi ghi database.
 - Giữ fallback built-in/localStorage độc lập với luồng PostgreSQL.
 - Khi thay Next.js, đọc tài liệu tương ứng trong `node_modules/next/dist/docs/` vì phiên bản dự án có thể khác rõ rệt với kiến thức Next.js cũ.
+
+## Nhà máy AI — trạng thái triển khai
+
+- ✅ Worker local `--watch` claim/job lease, heartbeat, submit và xử lý lỗi hạ tầng.
+- ✅ Provider cloud Z.ai API/Gemini và cron Vercel `/api/cron/factory`.
+- ✅ QA toàn phần, bản nháp `factory_job_drafts`, duyệt/viết lại/từ chối 1-click.
+- ✅ Lịch xuất bản 7 ngày theo giờ Việt Nam và đổi `publishAt` của chương hẹn giờ.
+- ✅ `autoPublish=false` mặc định; chương đạt QA vẫn có thể vào `qa_review` thay vì tự đăng.
+- ⚠️ Migration/database thật chỉ được chạy sau khi xác nhận Neon branch thử. Không chạy worker/cron migration bằng DATABASE_URL Production.
+
+Vercel Hobby giới hạn cron dày. Dự án chỉ giữ một cron ngày: `0 21 * * *` (04:00 giờ VN). Cron chỉ tạo nháp/QA; thời điểm xuất bản thực tế do `publishAt` quyết định.

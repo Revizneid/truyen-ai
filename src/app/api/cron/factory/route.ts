@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { verifyPasswordMatch } from "@/lib/auth-token";
 import { isDatabaseConfigured } from "@/lib/db";
 import {
@@ -105,7 +106,10 @@ export async function GET(req: Request) {
           content: chapterText,
           summary,
         });
-        if (result.status === "completed") completed += 1;
+        if (result.status === "completed") {
+          completed += 1;
+          revalidatePath(`/novel/${pipeline.novelSlug}`);
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : "Cloud generation failed";
         const code = /429|quota|rate limit/i.test(message)
@@ -119,6 +123,11 @@ export async function GET(req: Request) {
         clearTimeout(timer);
       }
     }
+
+    revalidatePath("/");
+    revalidatePath("/tu-sach");
+    revalidatePath("/truyen/[slug]", "page");
+    revalidatePath("/truyen/[slug]/[chapter]", "page");
 
     return NextResponse.json({ ok: true, claimed, completed, skipped });
   } catch (error) {

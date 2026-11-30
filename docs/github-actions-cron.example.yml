@@ -1,0 +1,19 @@
+name: Moc Van factory cron (optional external scheduler)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/30 * * * *"
+
+jobs:
+  factory:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call factory cron
+        env:
+          CRON_URL: ${{ secrets.MOCVAN_FACTORY_CRON_URL }}
+          CRON_SECRET: ${{ secrets.MOCVAN_FACTORY_CRON_SECRET }}
+        run: |
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${CRON_URL}/api/cron/factory"
