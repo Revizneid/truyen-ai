@@ -153,92 +153,100 @@ async function main() {
   }
 
   const sql = pg(process.env.DATABASE_URL, { ssl: "require" });
-  const [novel] = await sql`
-    SELECT slug, title FROM novels WHERE slug = ${args.slug}
-  `;
-  if (!novel) {
-    await sql.end();
-    throw new Error(`Novel with slug "${args.slug}" not found in PostgreSQL.`);
-  }
-
-  const [{ max_num }] = await sql`
-    SELECT COALESCE(MAX(number), 0)::int AS max_num
-    FROM chapters
-    WHERE novel_slug = ${args.slug}
-  `;
-
-  let nextChapterNum = Number(max_num) + 1;
-  const cdpEndpoint = resolveCdpEndpoint(args.cdpUrl);
-  console.log(`Connecting to Chrome at: ${cdpEndpoint}`);
-
-  const browser = await chromium.connectOverCDP(cdpEndpoint);
   try {
-    const context = browser.contexts()[0];
-    if (!context) {
-      throw new Error("No open Chrome browser context found.");
-    }
+    await sql.begin(async (tx) => {
+      await tx`
+        SELECT pg_advisory_xact_lock(hashtextextended(${args.slug}, 0))
+      `;
 
-    let page =
-      context.pages().find((p) => p.url().startsWith(args.chatUrl)) ||
-      context.pages()[0];
-    if (!page) {
-      page = await context.newPage();
-    }
-    if (!page.url().startsWith(args.chatUrl)) {
-      console.log(`Opening ${args.chatUrl}...`);
-      await page.goto(args.chatUrl, { waitUntil: "domcontentloaded" });
-    }
-
-    const textbox = page.getByRole("textbox", { name: "Send a Message" });
-    await textbox.waitFor({ state: "visible", timeout: 20_000 });
-
-    for (let i = 0; i < args.count; i++) {
-      const targetNum = nextChapterNum + i;
-      const prompt =
-        args.customPrompt ||
-        `Hãy viết tiếp Chương ${targetNum} cho truyện "${novel.title}" (nối tiếp ngay sau Chương ${targetNum - 1}, giữ đúng văn phong, nhân vật và mạch truyện). Dòng đầu tiên ghi đúng định dạng: # Chương ${targetNum}: <Tiêu đề chương>, sau đó viết toàn văn chương.`;
-
-      const beforeText = await getLatestAssistantText(page);
-      console.log(`\n[${i + 1}/${args.count}] Sending prompt for Chương ${targetNum}...`);
-      await textbox.click();
-      await textbox.fill(prompt);
-
-      const sendBtn = page.getByRole("button", { name: "Send Message" });
-      await sendBtn.waitFor({ state: "visible", timeout: 10_000 });
-      await sendBtn.click();
-
-      console.log("Waiting for Z.ai to finish generating...");
-      const responseText = await waitForZaiResponse(page, beforeText);
-      const parsed = parseChapterOutput(responseText, targetNum, !args.draft);
-
-      if (!parsed) {
-        throw new Error(`Could not parse generated chapter ${targetNum} from Z.ai response.`);
+      const [novel] = await tx`
+        SELECT slug, title FROM novels WHERE slug = ${args.slug}
+      `;
+      if (!novel) {
+        throw new Error(`Novel with slug "${args.slug}" not found in PostgreSQL.`);
       }
 
-      console.log(
-        `Parsed Chương ${parsed.number}: "${parsed.title}" (${parsed.content.length} paragraphs)`
-      );
+      const [{ max_num }] = await tx`
+        SELECT COALESCE(MAX(number), 0)::int AS max_num
+        FROM chapters
+        WHERE novel_slug = ${args.slug}
+      `;
 
-      if (args.dryRun) {
-        console.log("[dry-run] Skipping PostgreSQL insert.");
-      } else {
-        await sql`
-          INSERT INTO chapters (novel_slug, number, title, content, updated_at, is_published)
-          VALUES (${args.slug}, ${parsed.number}, ${parsed.title}, ${sql.json(parsed.content)}, ${parsed.updatedAt}, ${parsed.isPublished})
-          ON CONFLICT (novel_slug, number) DO UPDATE SET
-            title = EXCLUDED.title,
-            content = EXCLUDED.content,
-            updated_at = EXCLUDED.updated_at,
-            is_published = EXCLUDED.is_published
-        `;
-        await sql`UPDATE novels SET updated_at = NOW() WHERE slug = ${args.slug}`;
-        console.log(
-          `Posted Chương ${parsed.number} to "${novel.title}" (${parsed.isPublished ? "Đã xuất bản" : "Nháp"})!`
-        );
+      let nextChapterNum = Number(max_num) + 1;
+      const cdpEndpoint = resolveCdpEndpoint(args.cdpUrl);
+      console.log(`Connecting to Chrome at: ${cdpEndpoint}`);
+
+      const browser = await chromium.connectOverCDP(cdpEndpoint);
+      try {
+        const context = browser.contexts()[0];
+        if (!context) {
+          throw new Error("No open Chrome browser context found.");
+        }
+
+        let page =
+          context.pages().find((p) => p.url().startsWith(args.chatUrl)) ||
+          context.pages()[0];
+        if (!page) {
+          page = await context.newPage();
+        }
+        if (!page.url().startsWith(args.chatUrl)) {
+          console.log(`Opening ${args.chatUrl}...`);
+          await page.goto(args.chatUrl, { waitUntil: "domcontentloaded" });
+        }
+
+        const textbox = page.getByRole("textbox", { name: "Send a Message" });
+        await textbox.waitFor({ state: "visible", timeout: 20_000 });
+
+        for (let i = 0; i < args.count; i++) {
+          const targetNum = nextChapterNum + i;
+          const prompt =
+            args.customPrompt ||
+            `Hãy viết tiếp Chương ${targetNum} cho truyện "${novel.title}" (nối tiếp ngay sau Chương ${targetNum - 1}, giữ đúng văn phong, nhân vật và mạch truyện). Dòng đầu tiên ghi đúng định dạng: # Chương ${targetNum}: <Tiêu đề chương>, sau đó viết toàn văn chương.`;
+
+          const beforeText = await getLatestAssistantText(page);
+          console.log(`\n[${i + 1}/${args.count}] Sending prompt for Chương ${targetNum}...`);
+          await textbox.click();
+          await textbox.fill(prompt);
+
+          const sendBtn = page.getByRole("button", { name: "Send Message" });
+          await sendBtn.waitFor({ state: "visible", timeout: 10_000 });
+          await sendBtn.click();
+
+          console.log("Waiting for Z.ai to finish generating...");
+          const responseText = await waitForZaiResponse(page, beforeText);
+          const parsed = parseChapterOutput(responseText, targetNum, !args.draft);
+
+          if (!parsed) {
+            throw new Error(`Could not parse generated chapter ${targetNum} from Z.ai response.`);
+          }
+
+          console.log(
+            `Parsed Chương ${parsed.number}: "${parsed.title}" (${parsed.content.length} paragraphs)`
+          );
+
+          if (args.dryRun) {
+            console.log("[dry-run] Skipping PostgreSQL insert.");
+          } else {
+            const inserted = await tx`
+              INSERT INTO chapters (novel_slug, number, title, content, updated_at, is_published)
+              VALUES (${args.slug}, ${parsed.number}, ${parsed.title}, ${tx.json(parsed.content)}, ${parsed.updatedAt}, ${parsed.isPublished})
+              ON CONFLICT (novel_slug, number) DO NOTHING
+              RETURNING number
+            `;
+            if (inserted.length === 0) {
+              throw new Error(`Chapter ${parsed.number} for "${args.slug}" already exists; skipped overwrite.`);
+            }
+            await tx`UPDATE novels SET updated_at = NOW() WHERE slug = ${args.slug}`;
+            console.log(
+              `Posted Chương ${parsed.number} to "${novel.title}" (${parsed.isPublished ? "Đã xuất bản" : "Nháp"})!`
+            );
+          }
+        }
+      } finally {
+        await browser.disconnect().catch(() => {});
       }
-    }
+    });
   } finally {
-    await browser.close().catch(() => {});
     await sql.end();
   }
 }
