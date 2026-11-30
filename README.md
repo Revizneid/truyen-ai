@@ -108,7 +108,17 @@ chrome.exe --remote-debugging-port=9222
 npm.cmd run auto:zai -- --count 1 --slug vox-famiglia
 ```
 
-Các tùy chọn script hiện có: `--slug`, `--chat-url`, `--cdp-url`, `--count`, `--prompt`, `--draft`, `--dry-run`, `--timeout-ms` (mặc định 300.000 ms). Script không gọi `browser.close()` và chỉ ngắt kết nối Playwright/CDP khi process kết thúc, không đóng Chrome của bạn.
+Các tùy chọn script: `--slug`, `--chat-url`, `--cdp-url`, `--count`, `--prompt`, `--draft`, `--dry-run`, `--timeout-ms` (mặc định 300.000 ms), `--watch`, `--api-base`, `--poll-seconds`, `--max-jobs`, `--once`. Script không gọi `browser.close()` và chỉ ngắt kết nối Playwright/CDP khi process kết thúc, không đóng Chrome của bạn.
+
+Chế độ thường vẫn lấy số chương tiếp theo từ PostgreSQL và ghi trực tiếp. Chế độ mới `--watch` claim job `local` qua worker API, heartbeat mỗi 60 giây, yêu cầu tóm tắt lần hai và submit kết quả qua server:
+
+```powershell
+npm.cmd run auto:zai -- --watch --once
+npm.cmd run auto:zai -- --watch --api-base https://mocvan.vercel.app --poll-seconds 15 --max-jobs 5
+npm.cmd run auto:zai -- --watch --dry-run --once
+```
+
+Cần `FACTORY_WORKER_TOKEN` trong `.env.local` ở chế độ watch thật. `--watch --dry-run` không cần token và không claim/nộp job.
 
 Script hiện lấy số chương tiếp theo từ PostgreSQL, yêu cầu Z.ai sinh nội dung, parse tiêu đề/nội dung rồi ghi chương. Luồng này chưa tự lấy và cập nhật `pending` jobs trong hàng đợi.
 

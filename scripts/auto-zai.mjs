@@ -3,6 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import pg from "postgres";
 import { chromium } from "playwright-core";
+import { randomUUID } from "node:crypto";
 
 const DEFAULT_CHAT_URL =
   "https://chat.z.ai/c/838cfb03-6604-4356-afcf-2cb41f9753b9";
@@ -28,6 +29,11 @@ function parseArgs(argv) {
     dryRun: false,
     customPrompt: "",
     timeoutMs: Number(process.env.ZAI_RESPONSE_TIMEOUT_MS) || 300_000,
+    watch: false,
+    apiBase: process.env.FACTORY_API_BASE || "https://mocvan.vercel.app",
+    pollSeconds: Number(process.env.ZAI_POLL_SECONDS) || 15,
+    maxJobs: 0,
+    once: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -37,9 +43,14 @@ function parseArgs(argv) {
     else if (a === "--cdp-url" && argv[i + 1]) args.cdpUrl = argv[++i];
     else if (a === "--count" && argv[i + 1]) args.count = Math.max(1, Number(argv[++i]) || 1);
     else if (a === "--prompt" && argv[i + 1]) args.customPrompt = argv[++i];
-    else if (a === "--timeout-ms" && argv[i + 1]) args.timeoutMs = Math.max(30_000, Number(argv[++i]) || 300_000);
     else if (a === "--draft") args.draft = true;
     else if (a === "--dry-run") args.dryRun = true;
+    else if (a === "--timeout-ms" && argv[i + 1]) args.timeoutMs = Math.max(30_000, Number(argv[++i]) || 300_000);
+    else if (a === "--watch") args.watch = true;
+    else if (a === "--api-base" && argv[i + 1]) args.apiBase = argv[++i].replace(/\/$/, "");
+    else if (a === "--poll-seconds" && argv[i + 1]) args.pollSeconds = Math.max(2, Number(argv[++i]) || 15);
+    else if (a === "--max-jobs" && argv[i + 1]) args.maxJobs = Math.max(0, Number(argv[++i]) || 0);
+    else if (a === "--once") args.once = true;
   }
   return args;
 }
@@ -168,8 +179,186 @@ async function waitForZaiResponse(page, previousText, timeoutMs = 300_000) {
   throw new Error("TIMEOUT: Timed out waiting for Z.ai response to finish streaming.");
 }
 
+async function workerRequest(apiBase, token, method, pathname, body) {
+  const response = await fetch(`${apiBase}${pathname}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok) {
+    const detail = payload?.error ? `: ${payload.error}` : "";
+    throw new Error(`Worker API ${response.status}${detail}`);
+  }
+  return payload;
+}
+
+async function sendZaiPrompt(page, prompt) {
+  const textbox = page.getByRole("textbox", { name: "Send a Message" });
+  await textbox.waitFor({ state: "visible", timeout: 20_000 });
+  await textbox.click();
+  await textbox.fill(prompt);
+  const sendBtn = page.getByRole("button", { name: "Send Message" });
+  await sendBtn.waitFor({ state: "visible", timeout: 10_000 });
+  await sendBtn.click();
+}
+
+function classifyInfraError(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.startsWith("LOGIN_REQUIRED")) return ["LOGIN_REQUIRED", message];
+  if (message.startsWith("RATE_LIMITED")) return ["RATE_LIMITED", message];
+  if (message.startsWith("TIMEOUT")) return ["TIMEOUT", message];
+  if (/connect|cdp|chrome|closed|target/i.test(message)) return ["CDP_UNAVAILABLE", message];
+  if (/truncated|cụt|cut off/i.test(message)) return ["TRUNCATED", message];
+  if (/empty|rỗng/i.test(message)) return ["EMPTY_RESPONSE", message];
+  return ["TIMEOUT", message];
+}
+
+async function runWatch(args) {
+  if (args.dryRun) {
+    console.log("[dry-run] Watch mode: không claim job, không gửi worker request và không nộp kết quả.");
+    console.log(`[dry-run] API: ${args.apiBase}; poll=${args.pollSeconds}s; runner=local`);
+    return;
+  }
+
+  const token = process.env.FACTORY_WORKER_TOKEN?.trim();
+  if (!token) throw new Error("FACTORY_WORKER_TOKEN is required for --watch.");
+
+  const workerId = `local-${randomUUID()}`;
+  let activeJob = null;
+  let stopping = false;
+  let heartbeatTimer = null;
+  let processed = 0;
+
+  const releaseActiveJob = async (code = "TIMEOUT", message = "Worker stopped by signal.") => {
+    if (!activeJob) return;
+    try {
+      await workerRequest(
+        args.apiBase,
+        token,
+        "POST",
+        `/api/worker/factory/jobs/${activeJob.id}/fail`,
+        { workerId, code, message, infra: true }
+      );
+      console.log(`[worker] Released job ${activeJob.id} back to pending.`);
+    } catch (error) {
+      console.error("Could not release active job:", error instanceof Error ? error.message : error);
+    } finally {
+      activeJob = null;
+    }
+  };
+
+  const stop = () => {
+    stopping = true;
+  };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+
+  const cdpEndpoint = resolveCdpEndpoint(args.cdpUrl);
+  console.log(`Connecting to Chrome at: ${cdpEndpoint}`);
+  const browser = await chromium.connectOverCDP(cdpEndpoint);
+
+  try {
+    const context = browser.contexts()[0];
+    if (!context) throw new Error("CDP_UNAVAILABLE: No open Chrome browser context found.");
+
+    let page = context.pages().find((p) => p.url().startsWith(args.chatUrl)) || context.pages()[0];
+    if (!page) page = await context.newPage();
+    if (!page.url().startsWith(args.chatUrl)) {
+      console.log(`Opening ${args.chatUrl}...`);
+      await page.goto(args.chatUrl, { waitUntil: "domcontentloaded" });
+    }
+
+    while (!stopping && (args.maxJobs === 0 || processed < args.maxJobs)) {
+      const claim = await workerRequest(
+        args.apiBase,
+        token,
+        "POST",
+        "/api/worker/factory/claim",
+        { workerId, runner: "local" }
+      );
+
+      if (!claim?.job) {
+        if (args.once) break;
+        await new Promise((resolve) => setTimeout(resolve, args.pollSeconds * 1000));
+        continue;
+      }
+
+      activeJob = claim.job;
+      console.log(`[worker] Claimed Chương ${activeJob.targetChapter} (job ${activeJob.id}).`);
+
+      heartbeatTimer = setInterval(async () => {
+        if (!activeJob) return;
+        try {
+          await workerRequest(args.apiBase, token, "POST", `/api/worker/factory/jobs/${activeJob.id}/heartbeat`, { workerId });
+        } catch (error) {
+          console.error("Heartbeat failed:", error instanceof Error ? error.message : error);
+        }
+      }, 60_000);
+
+      try {
+        const beforeText = await getLatestAssistantText(page);
+        await sendZaiPrompt(page, activeJob.promptUsed);
+        console.log("Waiting for Z.ai chapter response...");
+        const chapterText = await waitForZaiResponse(page, beforeText, args.timeoutMs);
+
+        const summaryBefore = await getLatestAssistantText(page);
+        await sendZaiPrompt(
+          page,
+          `Hãy tóm tắt chương vừa viết trong 150–250 chữ tiếng Việt. Chỉ trả về phần tóm tắt, không thêm lời chào hoặc giải thích.`
+        );
+        console.log("Waiting for Z.ai summary response...");
+        const summary = await waitForZaiResponse(page, summaryBefore, args.timeoutMs);
+
+        const submit = await workerRequest(
+          args.apiBase,
+          token,
+          "POST",
+          `/api/worker/factory/jobs/${activeJob.id}/submit`,
+          { workerId, content: chapterText, summary }
+        );
+        console.log(`[worker] Submitted job ${activeJob.id}: ${submit.status}.`);
+        processed += 1;
+        activeJob = null;
+      } catch (error) {
+        const [code, message] = classifyInfraError(error);
+        await workerRequest(args.apiBase, token, "POST", `/api/worker/factory/jobs/${activeJob.id}/fail`, {
+          workerId,
+          code,
+          message,
+          infra: true,
+        });
+        console.error(`[worker] Infrastructure failure ${code}: ${message}`);
+        processed += 1;
+        activeJob = null;
+      } finally {
+        if (heartbeatTimer) clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+
+      if (args.once) break;
+    }
+  } finally {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    await releaseActiveJob();
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (args.watch) {
+    await runWatch(args);
+    return;
+  }
+
   if (!process.env.DATABASE_URL) {
     throw new Error("Missing DATABASE_URL in .env.local or environment.");
   }
@@ -216,9 +405,6 @@ async function main() {
           await page.goto(args.chatUrl, { waitUntil: "domcontentloaded" });
         }
 
-        const textbox = page.getByRole("textbox", { name: "Send a Message" });
-        await textbox.waitFor({ state: "visible", timeout: 20_000 });
-
         for (let i = 0; i < args.count; i++) {
           const targetNum = nextChapterNum + i;
           const prompt =
@@ -227,12 +413,7 @@ async function main() {
 
           const beforeText = await getLatestAssistantText(page);
           console.log(`\n[${i + 1}/${args.count}] Sending prompt for Chương ${targetNum}...`);
-          await textbox.click();
-          await textbox.fill(prompt);
-
-          const sendBtn = page.getByRole("button", { name: "Send Message" });
-          await sendBtn.waitFor({ state: "visible", timeout: 10_000 });
-          await sendBtn.click();
+          await sendZaiPrompt(page, prompt);
 
           console.log("Waiting for Z.ai to finish generating...");
           const responseText = await waitForZaiResponse(page, beforeText, args.timeoutMs);
