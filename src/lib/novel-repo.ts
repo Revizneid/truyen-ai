@@ -1,13 +1,13 @@
-import { NOVELS } from "@/data/novels";
-import { GENRE_OPTIONS, reindexChapters } from "@/lib/novels";
-import { ensureSchema, getSql, isDatabaseConfigured } from "@/lib/db";
+import { NOVELS } from "../data/novels.ts";
+import { GENRE_OPTIONS, reindexChapters } from "./novels.ts";
+import { ensureSchema, getSql, isDatabaseConfigured } from "./db.ts";
 import type {
   Chapter,
   ChapterRevision,
   Genre,
   Novel,
   NovelStatus,
-} from "@/types/novel";
+} from "../types/novel.ts";
 
 interface NovelRow {
   slug: string;

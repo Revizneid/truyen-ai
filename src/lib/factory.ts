@@ -1,4 +1,4 @@
-import type { ChapterSummary, StoryBible } from "@/types/novel";
+import type { ChapterSummary, StoryBible } from "../types/novel.ts";
 
 export const FACTORY_JOB_STATUSES = [
   "pending",
