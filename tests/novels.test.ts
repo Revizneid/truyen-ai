@@ -171,6 +171,20 @@ describe("admin catalog helpers", () => {
       ),
       false
     );
+    assert.equal(
+      isChapterVisible(
+        {
+          number: 3,
+          title: "C",
+          content: ["x"],
+          updatedAt: "2026-11-29",
+          isPublished: true,
+          publishAt: "2026-12-01T00:00:00Z",
+        },
+        Date.parse("2026-12-01T00:00:01Z")
+      ),
+      true
+    );
   });
 
   it("splits bulk text into multiple chapters and reindexes cleanly", () => {

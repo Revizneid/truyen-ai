@@ -1,9 +1,19 @@
 // Docs check 2026-11-30:
-// Gemini REST generateContent: https://ai.google.dev/gemini-api/docs/text-generation
-// Z.ai: https://docs.z.ai/ — exact chat-completions page CHƯA XÁC MINH
+// Z.ai API: https://docs.z.ai/api-reference/introduction
+// Z.ai chat completions: https://docs.z.ai/api-reference/introduction#call-examples
+// Gemini REST/keys/rate limits: https://aistudio.google.com/docs/text-generation, https://aistudio.google.com/docs/api-key, https://aistudio.google.com/docs/rate-limits
 // Vercel maxDuration: https://vercel.com/docs/functions/configuring-functions/duration
+
 export interface LlmProvider {
   generate(prompt: string, options: { signal: AbortSignal; timeoutMs: number }): Promise<string>;
+}
+
+function zaiApiBaseUrl(): string {
+  return (process.env.ZAI_API_BASE_URL?.trim() || "https://api.z.ai/api/paas/v4").replace(/\/$/, "");
+}
+
+function geminiApiBaseUrl(): string {
+  return (process.env.GEMINI_API_BASE_URL?.trim() || "https://generativelanguage.googleapis.com/v1beta").replace(/\/$/, "");
 }
 
 async function fetchWithRetry(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
@@ -31,7 +41,7 @@ async function fetchWithRetry(url: string, init: RequestInit, timeoutMs: number)
 export class ZaiLlmProvider implements LlmProvider {
   private apiKey: string;
   private model: string;
-  constructor(apiKey: string, model = "glm-4.5") {
+  constructor(apiKey: string, model = "glm-5.3") {
     this.apiKey = apiKey;
     this.model = model;
   }
@@ -39,7 +49,7 @@ export class ZaiLlmProvider implements LlmProvider {
   async generate(prompt: string, options: { signal: AbortSignal; timeoutMs: number }): Promise<string> {
     void options.signal;
     const response = await fetchWithRetry(
-      "https://api.z.ai/api/paas/v4/chat/completions",
+      `${zaiApiBaseUrl()}/chat/completions`,
       {
         method: "POST",
         headers: {
@@ -72,7 +82,7 @@ export class GeminiLlmProvider implements LlmProvider {
 
   async generate(prompt: string, options: { signal: AbortSignal; timeoutMs: number }): Promise<string> {
     void options.signal;
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`;
+    const url = `${geminiApiBaseUrl()}/models/${encodeURIComponent(this.model)}:generateContent`;
     const response = await fetchWithRetry(
       url,
       {
