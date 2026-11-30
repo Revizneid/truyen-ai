@@ -316,6 +316,40 @@ export function parseVietnamLocalTime(value: string): { hour: number; minute: nu
   return { hour: Number(match[1]), minute: Number(match[2]) };
 }
 
+export function formatVietnamDateKey(date: Date | string): string {
+  const value = date instanceof Date ? date : new Date(date);
+  if (!Number.isFinite(value.getTime())) throw new Error("Ngày không hợp lệ.");
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(value);
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+export function parseVietnamLocalInput(value: string): string {
+  const match = value.trim().match(/^([0-9]{4})-([0-9]{2})-([0-9]{2})T([01]\d|2[0-3]):([0-5]\d)$/);
+  if (!match) throw new Error("publishAt phải có định dạng YYYY-MM-DDTHH:mm.");
+  const [, year, month, day, hour, minute] = match;
+  const utcForVietnam = Date.UTC(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    Number(hour) - 7,
+    Number(minute),
+    0,
+    0
+  );
+  const result = new Date(utcForVietnam);
+  if (formatVietnamDateKey(result) !== `${year}-${month}-${day}`) {
+    throw new Error("Giờ xuất bản Việt Nam không hợp lệ.");
+  }
+  return result.toISOString();
+}
+
 export function formatUtcIso(date: Date): string {
   return date.toISOString().replace(/\.000Z$/, ".000Z");
 }

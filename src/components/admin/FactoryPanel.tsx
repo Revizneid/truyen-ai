@@ -92,6 +92,21 @@ export function FactoryPanel({
   const [sumChapter, setSumChapter] = useState(1);
   const [sumText, setSumText] = useState("");
 
+  const [scheduleDays, setScheduleDays] = useState<Array<{
+    date: string;
+    entries: Array<{
+      kind: "chapter" | "job";
+      novelSlug: string;
+      chapterNumber: number;
+      title: string;
+      publishAt: string;
+    }>;
+    empty: boolean;
+  }>>([]);
+  const [scheduleLoading, setScheduleLoading] = useState(false);
+  const [scheduleUpdating, setScheduleUpdating] = useState(false);
+  const [scheduleDraftAt, setScheduleDraftAt] = useState<Record<number, string>>({});
+
   const syncFormForNovel = (
     slug: string,
     nextPipelines: FactoryPipeline[],
@@ -142,8 +157,30 @@ export function FactoryPanel({
       setJobs(data.jobs ?? []);
       setSummaries(data.summaries ?? []);
       syncFormForNovel(selectedSlug, nextPipelines, nextBibles);
+      void loadSchedule(selectedSlug);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadSchedule = async (slug = selectedSlug) => {
+    if (!slug) {
+      setScheduleDays([]);
+      return;
+    }
+    setScheduleLoading(true);
+    try {
+      const res = await fetch(
+        `/api/admin/factory/schedule?novelSlug=${encodeURIComponent(slug)}`
+      );
+      if (!res.ok) {
+        setScheduleDays([]);
+        return;
+      }
+      const data = (await res.json()) as { days?: typeof scheduleDays };
+      setScheduleDays(data.days ?? []);
+    } finally {
+      setScheduleLoading(false);
     }
   };
 
@@ -168,6 +205,7 @@ export function FactoryPanel({
           setJobs(data.jobs ?? []);
           setSummaries(data.summaries ?? []);
           syncFormForNovel(selectedSlug, nextPipelines, nextBibles);
+          void loadSchedule(selectedSlug);
         }
       )
       .catch(() => {})
@@ -428,6 +466,47 @@ export function FactoryPanel({
     }
   };
 
+  const handleUpdateSchedule = async (chapterNumber: number, publishAt: string) => {
+    setScheduleUpdating(true);
+    try {
+      const res = await fetch("/api/admin/factory/schedule", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          novelSlug: selectedSlug,
+          chapterNumber,
+          publishAt,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        onNotice(data.error || "Không thể đổi giờ xuất bản.");
+        return;
+      }
+      onNotice(`Đã đổi giờ xuất bản Chương ${chapterNumber}.`);
+      await loadSchedule(selectedSlug);
+    } finally {
+      setScheduleUpdating(false);
+    }
+  };
+
+  function toVietnamDateTimeInput(value: string): string {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return "";
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(date);
+    const get = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((part) => part.type === type)?.value ?? "";
+    return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
+  }
+
   if (loadError) {
     return (
       <div className="py-14 text-center">
@@ -467,6 +546,7 @@ export function FactoryPanel({
               const nextSlug = e.target.value;
               setSelectedSlug(nextSlug);
               syncFormForNovel(nextSlug, pipelines, bibles);
+              void loadSchedule(nextSlug);
             }}
             className="rounded-md border border-hairline bg-page px-3 py-1.5 text-sm font-serif font-medium text-ink focus:border-ink focus:outline-none"
           >
@@ -936,6 +1016,116 @@ export function FactoryPanel({
               </li>
             ))}
           </ul>
+        )}
+      </section>
+
+      {/* Publishing Schedule */}
+      <section className="rounded-lg border border-hairline bg-elevated/50 p-5">
+        <div className="mb-4 flex items-center gap-2">
+          <Clock className="h-4 w-4 text-muted" />
+          <h3 className="font-serif text-base font-semibold text-ink">
+            Lịch xuất bản
+          </h3>
+        </div>
+
+        {scheduleLoading ? (
+          <p className="py-4 text-center text-xs text-muted">
+            Đang tải lịch xuất bản...
+          </p>
+        ) : (
+          <div>
+            {scheduleDays.length === 0 ? (
+              <p className="py-4 text-center text-xs text-muted">
+                Chưa có lịch xuất bản nào. Nhấn &quot;Đặt hàng&quot; ở trên để tạo
+                lịch mới.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {scheduleDays.map((day) => (
+                  <div
+                    key={day.date}
+                    className="rounded-lg border border-hairline bg-page p-4"
+                  >
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="font-mono text-sm text-muted">
+                        {new Date(day.date).toLocaleDateString("vi-VN", {
+                          weekday: "short",
+                          year: "numeric",
+                          month: "numeric",
+                          day: "numeric",
+                        })}
+                      </span>
+                      <span className="rounded bg-accent px-2 py-0.5 text-[10px] text-accent-contrast">
+                        {day.empty ? "Trống" : "Có lịch"}
+                      </span>
+                    </div>
+
+                    {!day.empty && (
+                      <div className="space-y-2">
+                        {day.entries.map((entry) => (
+                          <div
+                            key={`${entry.kind}-${entry.novelSlug}-${entry.chapterNumber}`}
+                            className="rounded border border-hairline bg-surface p-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <span className="block font-mono text-xs text-muted">
+                                  {entry.kind === "chapter"
+                                    ? `Chương ${entry.chapterNumber}`
+                                    : `Job Chương ${entry.chapterNumber}`}
+                                </span>
+                                <span className="block font-serif text-sm text-ink">
+                                  {entry.title}
+                                </span>
+                              </div>
+                              <span className="text-[11px] text-muted">
+                                {new Date(entry.publishAt).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })}
+                              </span>
+                            </div>
+                            {entry.kind === "chapter" && (
+                              <div className="mt-2 flex items-center gap-2">
+                                <input
+                                  type="datetime-local"
+                                  value={scheduleDraftAt[entry.chapterNumber] ?? toVietnamDateTimeInput(entry.publishAt)}
+                                  onChange={(e) => setScheduleDraftAt((current) => ({
+                                    ...current,
+                                    [entry.chapterNumber]: e.target.value,
+                                  }))}
+                                  className="min-w-0 flex-1 rounded border border-hairline bg-page px-2 py-1 text-xs text-ink"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={scheduleUpdating}
+                                  onClick={() => handleUpdateSchedule(
+                                    entry.chapterNumber,
+                                    scheduleDraftAt[entry.chapterNumber] ?? toVietnamDateTimeInput(entry.publishAt)
+                                  )}
+                                  className="rounded border border-hairline px-2 py-1 text-xs text-ink disabled:opacity-50 cursor-pointer"
+                                >
+                                  Đổi giờ
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="mt-4 flex justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => void loadSchedule(selectedSlug)}
+                className="inline-flex items-center gap-1 rounded-md border border-hairline px-3 py-1 text-xs text-ink hover:bg-surface cursor-pointer"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Làm mới lịch</span>
+              </button>
+            </div>
+          </div>
         )}
       </section>
     </div>

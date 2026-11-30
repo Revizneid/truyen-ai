@@ -9,6 +9,8 @@ import {
   evaluateChapterQuality,
   isValidFactoryJobTransition,
   parseFactoryChapter,
+  formatVietnamDateKey,
+  parseVietnamLocalInput,
 } from "../src/lib/factory.ts";
 
 describe("story factory helpers", () => {
@@ -219,6 +221,12 @@ describe("factory job state and worker helpers", () => {
       publishTimeLocal: "20:00",
     });
     assert.equal(slot, "2026-11-30T13:00:00.000Z");
+  });
+
+  it("formats Vietnam dates and parses local schedule inputs", () => {
+    assert.equal(formatVietnamDateKey("2026-11-30T13:00:00.000Z"), "2026-11-30");
+    assert.equal(parseVietnamLocalInput("2026-11-30T20:00"), "2026-11-30T13:00:00.000Z");
+    assert.throws(() => parseVietnamLocalInput("invalid"), /publishAt/);
   });
 });
 

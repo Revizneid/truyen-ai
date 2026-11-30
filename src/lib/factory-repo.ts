@@ -1047,3 +1047,158 @@ export async function rejectFactoryDraftDb(id: number, note?: string): Promise<v
   });
 }
 
+export interface FactoryScheduleEntry {
+  kind: "chapter" | "job";
+  novelSlug: string;
+  chapterNumber: number;
+  title: string;
+  publishAt: string;
+}
+
+export interface FactoryScheduleDay {
+  date: string;
+  entries: FactoryScheduleEntry[];
+  empty: boolean;
+}
+
+export async function getFactoryScheduleDb(
+  novelSlug: string,
+  now = new Date()
+): Promise<{ from: string; to: string; days: FactoryScheduleDay[] }> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
+  await ensureSchema();
+  const sql = getSql();
+
+  const vnParts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const getPart = (type: Intl.DateTimeFormatPartTypes) =>
+    vnParts.find((part) => part.type === type)?.value ?? "";
+  const startDateUtc = Date.UTC(
+    Number(getPart("year")),
+    Number(getPart("month")) - 1,
+    Number(getPart("day")),
+    0,
+    0,
+    0
+  );
+  const dayKeys: string[] = [];
+  for (let i = 0; i < 7; i += 1) {
+    dayKeys.push(new Date(startDateUtc + i * 24 * 60 * 60 * 1000).toISOString().slice(0, 10));
+  }
+
+  const fromUtc = new Date(startDateUtc - 7 * 60 * 60 * 1000).toISOString();
+  const toUtc = new Date(startDateUtc + 7 * 24 * 60 * 60 * 1000 - 7 * 60 * 60 * 1000).toISOString();
+
+  const chapterRows = await sql<Array<{ novel_slug: string; number: number; title: string; publish_at: string }>>`
+    SELECT novel_slug, number, title, publish_at
+    FROM chapters
+    WHERE novel_slug = ${novelSlug}
+      AND publish_at IS NOT NULL
+      AND publish_at::timestamptz >= ${fromUtc}::timestamptz
+      AND publish_at::timestamptz < ${toUtc}::timestamptz
+    ORDER BY publish_at::timestamptz ASC, number ASC
+  `;
+
+  const jobRows = await sql<Array<{ novel_slug: string; target_chapter: number; scheduled_publish_at: string }>>`
+    SELECT novel_slug, target_chapter, scheduled_publish_at
+    FROM factory_jobs
+    WHERE novel_slug = ${novelSlug}
+      AND status IN ('pending', 'running', 'qa_review')
+      AND scheduled_publish_at IS NOT NULL
+      AND scheduled_publish_at::timestamptz >= ${fromUtc}::timestamptz
+      AND scheduled_publish_at::timestamptz < ${toUtc}::timestamptz
+    ORDER BY scheduled_publish_at::timestamptz ASC, target_chapter ASC
+  `;
+
+  const entries: FactoryScheduleEntry[] = [
+    ...chapterRows.map((row) => ({
+      kind: "chapter" as const,
+      novelSlug: row.novel_slug,
+      chapterNumber: row.number,
+      title: row.title,
+      publishAt: new Date(row.publish_at).toISOString(),
+    })),
+    ...jobRows.map((row) => ({
+      kind: "job" as const,
+      novelSlug: row.novel_slug,
+      chapterNumber: row.target_chapter,
+      title: `Chương ${row.target_chapter}`,
+      publishAt: new Date(row.scheduled_publish_at).toISOString(),
+    })),
+  ];
+
+  const dateKey = (value: Date | string) => {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(value instanceof Date ? value : new Date(value));
+    const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? "";
+    return `${get("year")}-${get("month")}-${get("day")}`;
+  };
+
+  const days = dayKeys.map((date) => {
+    const dayEntries = entries
+      .filter((entry) => dateKey(entry.publishAt) === date)
+      .sort((a, b) => Date.parse(a.publishAt) - Date.parse(b.publishAt));
+    return { date, entries: dayEntries, empty: dayEntries.length === 0 };
+  });
+
+  return { from: fromUtc, to: toUtc, days };
+}
+
+export async function updateScheduledChapterDb(
+  novelSlug: string,
+  chapterNumber: number,
+  publishAt: string,
+  now = new Date()
+): Promise<void> {
+  await ensureSchema();
+  const sql = getSql();
+  const normalized = new Date(publishAt);
+  if (!Number.isFinite(normalized.getTime())) throw new FactoryJobConflictError("publishAt không hợp lệ.");
+  if (normalized.getTime() <= now.getTime()) throw new FactoryJobConflictError("Không thể đặt lịch trong quá khứ.");
+
+  await sql.begin(async (tx) => {
+    const [chapter] = await tx<Array<{ publish_at: string | null }>>`
+      SELECT publish_at FROM chapters
+      WHERE novel_slug = ${novelSlug} AND number = ${chapterNumber}
+      FOR UPDATE
+    `;
+    if (!chapter) throw new FactoryJobConflictError("Chương không tồn tại.");
+    if (!chapter.publish_at) throw new FactoryJobConflictError("Chương này chưa được hẹn giờ.");
+
+    const collisionChapter = await tx<Array<{ number: number }>>`
+      SELECT number FROM chapters
+      WHERE novel_slug = ${novelSlug}
+        AND number <> ${chapterNumber}
+        AND publish_at IS NOT NULL
+        AND publish_at::timestamptz = ${normalized.toISOString()}::timestamptz
+      LIMIT 1
+    `;
+    if (collisionChapter.length > 0) throw new FactoryJobConflictError("Slot xuất bản đã có chương khác.");
+
+    const collisionJob = await tx<Array<{ id: number }>>`
+      SELECT id FROM factory_jobs
+      WHERE novel_slug = ${novelSlug}
+        AND target_chapter <> ${chapterNumber}
+        AND status IN ('pending', 'running', 'qa_review')
+        AND scheduled_publish_at IS NOT NULL
+        AND scheduled_publish_at::timestamptz = ${normalized.toISOString()}::timestamptz
+      LIMIT 1
+    `;
+    if (collisionJob.length > 0) throw new FactoryJobConflictError("Slot xuất bản đã có job khác.");
+
+    await tx`
+      UPDATE chapters
+      SET publish_at = ${normalized.toISOString()}, is_published = false, updated_at = NOW()
+      WHERE novel_slug = ${novelSlug} AND number = ${chapterNumber}
+    `;
+  });
+}
+
