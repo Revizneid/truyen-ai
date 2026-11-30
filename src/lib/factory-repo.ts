@@ -508,7 +508,8 @@ export async function recoverExpiredFactoryLeasesDb(options?: {
 
 export async function claimFactoryJobDb(
   runner: "local" | "cloud",
-  workerId: string
+  workerId: string,
+  novelSlug?: string
 ): Promise<ClaimedFactoryJob | null> {
   await ensureSchema();
   await recoverExpiredFactoryLeasesDb();
@@ -536,6 +537,7 @@ export async function claimFactoryJobDb(
       FROM factory_jobs candidate
       WHERE candidate.status = 'pending'
         AND candidate.runner = ${runner}
+        AND (${novelSlug ?? null}::text IS NULL OR candidate.novel_slug = ${novelSlug ?? null}::text)
         AND (candidate.next_retry_at IS NULL OR candidate.next_retry_at <= NOW())
         AND NOT EXISTS (
           SELECT 1

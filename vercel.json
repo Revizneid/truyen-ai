@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/factory",
+      "schedule": "0 21 * * *"
+    }
+  ]
+}
