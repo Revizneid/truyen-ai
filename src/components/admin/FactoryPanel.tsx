@@ -79,6 +79,15 @@ export function FactoryPanel({
   const [enqueueCount, setEnqueueCount] = useState(1);
   const [enqueueRunner, setEnqueueRunner] = useState<"local" | "cloud">("local");
   const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
+  const [draftLoadingId, setDraftLoadingId] = useState<number | null>(null);
+  const [draftActionId, setDraftActionId] = useState<number | null>(null);
+  const [draftNote, setDraftNote] = useState("");
+  const [draftEditor, setDraftEditor] = useState<{
+    title: string;
+    content: string[];
+    summary: string;
+    qaJson: unknown;
+  } | null>(null);
 
   const [sumChapter, setSumChapter] = useState(1);
   const [sumText, setSumText] = useState("");
@@ -335,6 +344,87 @@ export function FactoryPanel({
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleToggleDraft = async (job: FactoryJob) => {
+    if (expandedJobId === job.id) {
+      setExpandedJobId(null);
+      setDraftEditor(null);
+      setDraftNote("");
+      return;
+    }
+
+    setExpandedJobId(job.id);
+    setDraftEditor(null);
+    setDraftNote("");
+    if (job.status !== "qa_review") return;
+
+    setDraftLoadingId(job.id);
+    try {
+      const res = await fetch(`/api/admin/factory/jobs/${job.id}/draft`);
+      if (!res.ok) {
+        onNotice("Không thể tải bản nháp QA.");
+        return;
+      }
+      const data = (await res.json()) as {
+        draft?: {
+          title: string;
+          content: string[];
+          summary: string;
+          qaJson: unknown;
+        };
+      };
+      if (data.draft) {
+        setDraftEditor({
+          title: data.draft.title,
+          content: data.draft.content,
+          summary: data.draft.summary,
+          qaJson: data.draft.qaJson,
+        });
+      }
+    } finally {
+      setDraftLoadingId(null);
+    }
+  };
+
+  const handleDraftAction = async (
+    jobId: number,
+    action: "approve" | "rewrite" | "reject"
+  ) => {
+    setDraftActionId(jobId);
+    try {
+      const body: Record<string, unknown> = { action, note: draftNote.trim() || undefined };
+      if (action === "approve" && draftEditor) {
+        body.title = draftEditor.title;
+        body.content = draftEditor.content;
+        body.summary = draftEditor.summary;
+      }
+
+      const res = await fetch(`/api/admin/factory/jobs/${jobId}/draft`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        onNotice(data.error || "Không thể thực hiện hành động QA.");
+        return;
+      }
+
+      setExpandedJobId(null);
+      setDraftEditor(null);
+      setDraftNote("");
+      await loadFactory();
+      onNotice(
+        action === "approve"
+          ? "Đã duyệt và lưu chương."
+          : action === "rewrite"
+            ? "Đã trả bản nháp về hàng đợi để viết lại."
+            : "Đã từ chối bản nháp."
+      );
+    } finally {
+      setDraftActionId(null);
     }
   };
 
@@ -664,14 +754,14 @@ export function FactoryPanel({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        setExpandedJobId(
-                          expandedJobId === job.id ? null : job.id
-                        )
-                      }
+                      onClick={() => handleToggleDraft(job)}
                       className="rounded border border-hairline px-2 py-1 text-[11px] text-muted hover:text-ink cursor-pointer"
                     >
-                      {expandedJobId === job.id ? "Ẩn prompt" : "Xem prompt"}
+                      {expandedJobId === job.id
+                        ? "Ẩn chi tiết"
+                        : job.status === "qa_review"
+                          ? "Xem bản nháp QA"
+                          : "Xem prompt"}
                     </button>
                     {job.status === "failed" && (
                       <button
@@ -704,9 +794,89 @@ export function FactoryPanel({
                 </div>
 
                 {expandedJobId === job.id && (
-                  <pre className="mt-3 max-h-48 overflow-y-auto whitespace-pre-wrap rounded border border-hairline bg-surface p-3 font-mono text-[11px] text-ink/90">
-                    {job.promptUsed}
-                  </pre>
+                  <div className="mt-3">
+                    {job.status === "qa_review" ? (
+                      draftLoadingId === job.id ? (
+                        <p className="py-4 text-xs text-muted">Đang tải bản nháp QA...</p>
+                      ) : draftEditor ? (
+                        <div className="space-y-3 rounded border border-hairline bg-surface p-3">
+                          <div>
+                            <label className="mb-1 block text-[11px] text-muted">Tiêu đề</label>
+                            <input
+                              value={draftEditor.title}
+                              onChange={(e) => setDraftEditor({ ...draftEditor, title: e.target.value })}
+                              maxLength={200}
+                              className="w-full rounded border border-hairline bg-page px-3 py-2 text-sm text-ink"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-muted">Nội dung</label>
+                            <textarea
+                              value={draftEditor.content.join("\n\n")}
+                              onChange={(e) => setDraftEditor({
+                                ...draftEditor,
+                                content: e.target.value.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean),
+                              })}
+                              rows={10}
+                              className="w-full rounded border border-hairline bg-page px-3 py-2 font-serif text-sm leading-relaxed text-ink"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-muted">Tóm tắt</label>
+                            <textarea
+                              value={draftEditor.summary}
+                              onChange={(e) => setDraftEditor({ ...draftEditor, summary: e.target.value })}
+                              rows={3}
+                              maxLength={5000}
+                              className="w-full rounded border border-hairline bg-page px-3 py-2 text-sm text-ink"
+                            />
+                          </div>
+                          <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap rounded border border-hairline bg-page p-2 text-[10px] text-muted">
+                            Điểm/lý do QA: {JSON.stringify(draftEditor.qaJson)}
+                          </pre>
+                          <input
+                            value={draftNote}
+                            onChange={(e) => setDraftNote(e.target.value)}
+                            maxLength={2000}
+                            placeholder="Ghi chú cho viết lại hoặc từ chối (tuỳ chọn)"
+                            className="w-full rounded border border-hairline bg-page px-3 py-2 text-xs text-ink"
+                          />
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={draftActionId === job.id}
+                              onClick={() => handleDraftAction(job.id, "approve")}
+                              className="rounded bg-ink px-3 py-1.5 text-xs text-page disabled:opacity-50 cursor-pointer"
+                            >
+                              Duyệt & lưu chương
+                            </button>
+                            <button
+                              type="button"
+                              disabled={draftActionId === job.id}
+                              onClick={() => handleDraftAction(job.id, "rewrite")}
+                              className="rounded border border-hairline px-3 py-1.5 text-xs text-ink disabled:opacity-50 cursor-pointer"
+                            >
+                              Viết lại
+                            </button>
+                            <button
+                              type="button"
+                              disabled={draftActionId === job.id}
+                              onClick={() => handleDraftAction(job.id, "reject")}
+                              className="rounded border border-red-300 px-3 py-1.5 text-xs text-red-700 disabled:opacity-50 cursor-pointer"
+                            >
+                              Từ chối
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="py-4 text-xs text-muted">Chưa có bản nháp QA.</p>
+                      )
+                    ) : (
+                      <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded border border-hairline bg-surface p-3 font-mono text-[11px] text-ink/90">
+                        {job.promptUsed}
+                      </pre>
+                    )}
+                  </div>
                 )}
 
                 {(job.lastError || job.errorLog) && (

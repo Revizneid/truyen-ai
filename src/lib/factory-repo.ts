@@ -923,3 +923,127 @@ export async function submitJobResultDb(
   });
 }
 
+export async function approveFactoryDraftDb(
+  id: number,
+  input: { title?: string; content?: string[]; summary?: string; publishNow?: boolean }
+): Promise<{ qaScore: number; qaNotes: string }> {
+  await ensureSchema();
+  const sql = getSql();
+  return sql.begin(async (tx) => {
+    const [job] = await tx<Array<{ id: number; novel_slug: string; target_chapter: number; status: string; scheduled_publish_at: string | null }>>`
+      SELECT id, novel_slug, target_chapter, status, scheduled_publish_at
+      FROM factory_jobs WHERE id = ${id} FOR UPDATE
+    `;
+    if (!job) throw new FactoryJobConflictError("Job không tồn tại.");
+    if (job.status !== "qa_review") throw new FactoryJobConflictError("Job không ở trạng thái qa_review.");
+
+    const [draft] = await tx<Array<{ title: string; content: string[] | string; summary: string }>>`
+      SELECT title, content, summary FROM factory_job_drafts WHERE job_id = ${id}
+    `;
+    if (!draft) throw new FactoryJobConflictError("Không có bản nháp để duyệt.");
+
+    let content = input.content ?? (Array.isArray(draft.content) ? draft.content : []);
+    if (!Array.isArray(content) || content.length === 0) {
+      throw new FactoryJobConflictError("Nội dung nháp rỗng.");
+    }
+    content = content.map((part) => part.trim()).filter(Boolean);
+
+    const title = input.title?.trim() || draft.title;
+    const summary = input.summary?.trim() ?? draft.summary;
+
+    const [pipeline] = await tx<Array<{ min_words: number; max_words: number }>>`
+      SELECT min_words, max_words FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}
+    `;
+    const titleForQa = /^#\s*Chương\s+\d+\s*:/i.test(title)
+      ? title
+      : `# Chương ${job.target_chapter}: ${title}`;
+    const qa = evaluateChapterQuality({
+      title: titleForQa,
+      content,
+      summary,
+      expectedNumber: job.target_chapter,
+      minWords: pipeline?.min_words ?? 1500,
+      maxWords: pipeline?.max_words ?? 4000,
+    });
+    if (qa.hardErrors.length > 0) {
+      throw new FactoryJobConflictError(`Lỗi QA cứng: ${qa.hardErrors.join("; ")}`);
+    }
+
+    await tx`
+      UPDATE factory_job_drafts
+      SET title = ${title}, content = ${tx.json(content)}, summary = ${summary},
+          qa_json = ${tx.json({ hardErrors: qa.hardErrors, softWarnings: qa.softWarnings, score: qa.score, wordCount: qa.wordCount })}, updated_at = NOW()
+      WHERE job_id = ${id}
+    `;
+
+    const scheduled = input.publishNow ? null : job.scheduled_publish_at;
+    const [inserted] = await tx<{ novel_slug: string }[]>`
+      INSERT INTO chapters (novel_slug, number, title, content, updated_at, is_published, publish_at, source)
+      VALUES (
+        ${job.novel_slug}, ${job.target_chapter},
+        ${title.replace(/^#\s*Chương\s+\d+\s*:\s*/i, "") || `Chương ${job.target_chapter}`},
+        ${tx.json(content)}, NOW()::text,
+        ${scheduled ? false : true}, ${scheduled}, 'factory-job'
+      )
+      ON CONFLICT (novel_slug, number) DO NOTHING
+      RETURNING novel_slug
+    `;
+    if (!inserted) throw new FactoryJobConflictError("Chương đã tồn tại; không ghi đè.");
+
+    await tx`
+      INSERT INTO chapter_summaries (novel_slug, chapter_number, summary, key_events, character_states)
+      VALUES (${job.novel_slug}, ${job.target_chapter}, ${summary}, '', '')
+      ON CONFLICT (novel_slug, chapter_number) DO UPDATE SET summary = EXCLUDED.summary, key_events = '', character_states = '', created_at = NOW()
+    `;
+    await tx`
+      UPDATE factory_jobs SET status = 'completed', qa_score = ${qa.score},
+        qa_notes = ${qa.softWarnings.join("; ") || "Admin duyệt QA 1-click."},
+        worker_id = NULL, locked_at = NULL, lease_expires_at = NULL,
+        finished_at = NOW(), updated_at = NOW()
+      WHERE id = ${id}
+    `;
+    return { qaScore: qa.score, qaNotes: qa.softWarnings.join("; ") || "Admin duyệt QA 1-click." };
+  });
+}
+
+export async function rewriteFactoryDraftDb(id: number, note?: string): Promise<void> {
+  await ensureSchema();
+  const sql = getSql();
+  await sql.begin(async (tx) => {
+    const [job] = await tx<Array<{ status: string }>>`
+      SELECT status FROM factory_jobs WHERE id = ${id} FOR UPDATE
+    `;
+    if (!job) throw new FactoryJobConflictError("Job không tồn tại.");
+    if (job.status !== "qa_review") throw new FactoryJobConflictError("Job không ở trạng thái qa_review.");
+    assertFactoryJobTransition(job.status as FactoryJobStatusValue, "pending");
+    await tx`
+      UPDATE factory_jobs SET status = 'pending', attempts = attempts + 1,
+        qa_notes = ${note?.trim() || "Admin yêu cầu viết lại."}, last_error = ${note?.trim() || null},
+        worker_id = NULL, locked_at = NULL, lease_expires_at = NULL,
+        next_retry_at = NOW() + interval '30 seconds', finished_at = NULL, updated_at = NOW()
+      WHERE id = ${id}
+    `;
+  });
+}
+
+export async function rejectFactoryDraftDb(id: number, note?: string): Promise<void> {
+  await ensureSchema();
+  const sql = getSql();
+  await sql.begin(async (tx) => {
+    const [job] = await tx<Array<{ status: string }>>`
+      SELECT status FROM factory_jobs WHERE id = ${id} FOR UPDATE
+    `;
+    if (!job) throw new FactoryJobConflictError("Job không tồn tại.");
+    if (job.status !== "qa_review") throw new FactoryJobConflictError("Job không ở trạng thái qa_review.");
+    assertFactoryJobTransition(job.status as FactoryJobStatusValue, "failed");
+    const message = note?.trim() || "Admin từ chối bản nháp.";
+    await tx`
+      UPDATE factory_jobs SET status = 'failed', qa_notes = ${message},
+        error_log = ${message}, last_error = ${message},
+        worker_id = NULL, locked_at = NULL, lease_expires_at = NULL,
+        next_retry_at = NULL, finished_at = NOW(), updated_at = NOW()
+      WHERE id = ${id}
+    `;
+  });
+}
+
