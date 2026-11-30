@@ -12,10 +12,11 @@ export function isDatabaseConfigured(): boolean {
 }
 
 export function getSql(): Sql {
-  const url = process.env.DATABASE_URL?.trim();
-  if (!url) {
+  const configuredUrl = process.env.DATABASE_URL?.trim();
+  if (!configuredUrl) {
     throw new Error("DATABASE_URL is not configured");
   }
+  const url = normalizePostgresUrl(configuredUrl);
   if (!globalThis.__mocvanSql) {
     globalThis.__mocvanSql = postgres(url, {
       max: 5,
@@ -259,5 +260,17 @@ async function initSchemaAndSeed(): Promise<void> {
         `;
       }
     }
+  }
+}
+
+export function normalizePostgresUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.delete("channel_binding");
+    return parsed.toString();
+  } catch {
+    return url
+      .replace(/([?&])channel_binding=[^&#]*(?:&)?/gi, (match, separator: string) => separator === "?" ? "" : "")
+      .replace(/\?&/, "?");
   }
 }
