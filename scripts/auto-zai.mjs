@@ -8,6 +8,16 @@ const DEFAULT_CHAT_URL =
   "https://chat.z.ai/c/838cfb03-6604-4356-afcf-2cb41f9753b9";
 const DEFAULT_SLUG = "vox-famiglia";
 
+const ZAI_DOM = {
+  assistantCandidates:
+    '[data-message-author-role="assistant"], .markdown-prose, [class*="assistant"]',
+  stopButton:
+    'button[aria-label*="Stop" i], button[aria-label*="Dừng" i], button[aria-label*="Ngừng" i]',
+  loginText: /đăng nhập|login required|session (expired|invalid)|phiên đăng nhập|hết phiên/i,
+  rateLimitText:
+    /rate limit|too many requests|quota (exceeded|limit)|vượt (quá )?giới hạn|thử lại sau|please try again later/i,
+};
+
 function parseArgs(argv) {
   const args = {
     slug: process.env.ZAI_NOVEL_SLUG || DEFAULT_SLUG,
@@ -17,6 +27,7 @@ function parseArgs(argv) {
     draft: false,
     dryRun: false,
     customPrompt: "",
+    timeoutMs: Number(process.env.ZAI_RESPONSE_TIMEOUT_MS) || 300_000,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -26,6 +37,7 @@ function parseArgs(argv) {
     else if (a === "--cdp-url" && argv[i + 1]) args.cdpUrl = argv[++i];
     else if (a === "--count" && argv[i + 1]) args.count = Math.max(1, Number(argv[++i]) || 1);
     else if (a === "--prompt" && argv[i + 1]) args.customPrompt = argv[++i];
+    else if (a === "--timeout-ms" && argv[i + 1]) args.timeoutMs = Math.max(30_000, Number(argv[++i]) || 300_000);
     else if (a === "--draft") args.draft = true;
     else if (a === "--dry-run") args.dryRun = true;
   }
@@ -105,30 +117,34 @@ function parseChapterOutput(rawText, fallbackNumber, isPublished) {
 }
 
 async function getLatestAssistantText(page) {
-  return page.evaluate(() => {
-    const candidates = Array.from(
-      document.querySelectorAll(
-        '[data-message-author-role="assistant"], .markdown-prose, [class*="assistant"]'
-      )
-    );
+  return page.evaluate((selector) => {
+    const candidates = Array.from(document.querySelectorAll(selector));
     if (candidates.length === 0) return "";
     const last = candidates[candidates.length - 1];
     return (last.innerText || last.textContent || "").trim();
-  });
+  }, ZAI_DOM.assistantCandidates);
 }
 
-async function waitForZaiResponse(page, previousText, timeoutMs = 180_000) {
+async function waitForZaiResponse(page, previousText, timeoutMs = 300_000) {
   const start = Date.now();
   let lastText = previousText;
   let stableSince = Date.now();
+  let lastProgressLog = 0;
 
   while (Date.now() - start < timeoutMs) {
     await page.waitForTimeout(1500);
     const currentText = await getLatestAssistantText(page);
     const stopVisible = await page
-      .locator('button[aria-label*="Stop" i], button[aria-label*="Dừng" i]')
+      .locator(ZAI_DOM.stopButton)
       .isVisible()
       .catch(() => false);
+
+    if (ZAI_DOM.loginText.test(currentText)) {
+      throw new Error("LOGIN_REQUIRED: Phiên Z.ai đã hết hạn hoặc yêu cầu đăng nhập.");
+    }
+    if (ZAI_DOM.rateLimitText.test(currentText)) {
+      throw new Error("RATE_LIMITED: Z.ai đang giới hạn yêu cầu.");
+    }
 
     if (currentText && currentText !== lastText) {
       lastText = currentText;
@@ -141,9 +157,15 @@ async function waitForZaiResponse(page, previousText, timeoutMs = 180_000) {
     ) {
       return currentText;
     }
+
+    const elapsed = Date.now() - start;
+    if (elapsed - lastProgressLog >= 30_000) {
+      console.log(`Still waiting for Z.ai (${Math.floor(elapsed / 1000)}s elapsed)...`);
+      lastProgressLog = elapsed;
+    }
   }
 
-  throw new Error("Timed out waiting for Z.ai response to finish streaming.");
+  throw new Error("TIMEOUT: Timed out waiting for Z.ai response to finish streaming.");
 }
 
 async function main() {
@@ -213,7 +235,7 @@ async function main() {
           await sendBtn.click();
 
           console.log("Waiting for Z.ai to finish generating...");
-          const responseText = await waitForZaiResponse(page, beforeText);
+          const responseText = await waitForZaiResponse(page, beforeText, args.timeoutMs);
           const parsed = parseChapterOutput(responseText, targetNum, !args.draft);
 
           if (!parsed) {
@@ -243,7 +265,8 @@ async function main() {
           }
         }
       } finally {
-        await browser.disconnect().catch(() => {});
+        // connectOverCDP không mở Chrome mới. Kết nối được ngắt khi process kết thúc.
+        // Không gọi browser.close() để tránh đóng Chrome của người dùng.
       }
     });
   } finally {

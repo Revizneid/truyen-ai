@@ -108,7 +108,7 @@ chrome.exe --remote-debugging-port=9222
 npm.cmd run auto:zai -- --count 1 --slug vox-famiglia
 ```
 
-Các tùy chọn script hiện có: `--slug`, `--chat-url`, `--cdp-url`, `--count`, `--prompt`, `--draft`, `--dry-run`.
+Các tùy chọn script hiện có: `--slug`, `--chat-url`, `--cdp-url`, `--count`, `--prompt`, `--draft`, `--dry-run`, `--timeout-ms` (mặc định 300.000 ms). Script không gọi `browser.close()` và chỉ ngắt kết nối Playwright/CDP khi process kết thúc, không đóng Chrome của bạn.
 
 Script hiện lấy số chương tiếp theo từ PostgreSQL, yêu cầu Z.ai sinh nội dung, parse tiêu đề/nội dung rồi ghi chương. Luồng này chưa tự lấy và cập nhật `pending` jobs trong hàng đợi.
 
