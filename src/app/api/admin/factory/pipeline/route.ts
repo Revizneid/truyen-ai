@@ -1,11 +1,11 @@
-import { NextResponse } from "next/server";
-import { isAdminOrWorkerAuthenticated } from "@/lib/auth";
+﻿import { NextResponse } from "next/server";
+import { isAdminAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
 import { upsertFactoryPipelineDb } from "@/lib/factory-repo";
 import type { FactoryPipeline } from "@/types/novel";
 
 export async function POST(req: Request) {
-  if (!(await isAdminOrWorkerAuthenticated(req))) {
+  if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (!isDatabaseConfigured()) {
@@ -26,6 +26,7 @@ export async function POST(req: Request) {
       chatUrl: body.chatUrl ?? "",
       autoPublish: body.autoPublish ?? true,
       publishIntervalHours: Number(body.publishIntervalHours) || 0,
+      publishTimeLocal: typeof body.publishTimeLocal === "string" ? body.publishTimeLocal : "20:00",
       minWords: Number(body.minWords) || 1500,
       maxWords: Number(body.maxWords) || 4000,
     });
@@ -35,4 +36,5 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Database error" }, { status: 500 });
   }
 }
+
 

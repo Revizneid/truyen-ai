@@ -1,15 +1,16 @@
 import { NextResponse } from "next/server";
-import { isAdminOrWorkerAuthenticated } from "@/lib/auth";
+import { isAdminAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
 import {
   deleteFactoryJobDb,
   enqueueFactoryJobsDb,
+  FactoryJobConflictError,
   updateFactoryJobDb,
 } from "@/lib/factory-repo";
 import type { FactoryJobStatus } from "@/types/novel";
 
 export async function POST(req: Request) {
-  if (!(await isAdminOrWorkerAuthenticated(req))) {
+  if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (!isDatabaseConfigured()) {
@@ -33,7 +34,7 @@ export async function POST(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  if (!(await isAdminOrWorkerAuthenticated(req))) {
+  if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (!isDatabaseConfigured()) {
@@ -58,12 +59,15 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("PATCH /api/admin/factory/jobs failed:", err);
+    if (err instanceof FactoryJobConflictError) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
     return NextResponse.json({ error: "Database error" }, { status: 500 });
   }
 }
 
 export async function DELETE(req: Request) {
-  if (!(await isAdminOrWorkerAuthenticated(req))) {
+  if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (!isDatabaseConfigured()) {
