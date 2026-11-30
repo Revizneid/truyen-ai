@@ -132,7 +132,7 @@ async function initSchemaAndSeed(): Promise<void> {
       enabled BOOLEAN NOT NULL DEFAULT false,
       provider TEXT NOT NULL DEFAULT 'zai-web',
       chat_url TEXT NOT NULL DEFAULT '',
-      auto_publish BOOLEAN NOT NULL DEFAULT true,
+      auto_publish BOOLEAN NOT NULL DEFAULT false,
       publish_interval_hours INTEGER NOT NULL DEFAULT 0,
       min_words INTEGER NOT NULL DEFAULT 1500,
       max_words INTEGER NOT NULL DEFAULT 4000,
@@ -170,6 +170,7 @@ async function initSchemaAndSeed(): Promise<void> {
     await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ`;
 
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS publish_time_local TEXT NOT NULL DEFAULT '20:00'`;
+    await tx`ALTER TABLE factory_pipelines ALTER COLUMN auto_publish SET DEFAULT false`;
     await tx`ALTER TABLE chapters ADD COLUMN IF NOT EXISTS source TEXT`;
 
     await tx`

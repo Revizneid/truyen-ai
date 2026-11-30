@@ -51,6 +51,7 @@ export function FactoryPanel({
   const [selectedSlug, setSelectedSlug] = useState(defaultSlug);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState("");
 
   const [bibles, setBibles] = useState<StoryBible[]>([]);
   const [pipelines, setPipelines] = useState<FactoryPipeline[]>([]);
@@ -63,7 +64,7 @@ export function FactoryPanel({
   const [chatUrl, setChatUrl] = useState(
     "https://chat.z.ai/c/838cfb03-6604-4356-afcf-2cb41f9753b9"
   );
-  const [autoPublish, setAutoPublish] = useState(true);
+  const [autoPublish, setAutoPublish] = useState(false);
   const [publishIntervalHours, setPublishIntervalHours] = useState(0);
   const [minWords, setMinWords] = useState(1500);
   const [maxWords, setMaxWords] = useState(4000);
@@ -76,6 +77,7 @@ export function FactoryPanel({
   const [targetWords, setTargetWords] = useState(2500);
 
   const [enqueueCount, setEnqueueCount] = useState(1);
+  const [enqueueRunner, setEnqueueRunner] = useState<"local" | "cloud">("local");
   const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
 
   const [sumChapter, setSumChapter] = useState(1);
@@ -95,7 +97,7 @@ export function FactoryPanel({
           ? "https://chat.z.ai/c/838cfb03-6604-4356-afcf-2cb41f9753b9"
           : "")
     );
-    setAutoPublish(p?.autoPublish ?? true);
+    setAutoPublish(p?.autoPublish ?? false);
     setPublishIntervalHours(p?.publishIntervalHours ?? 0);
     setMinWords(p?.minWords ?? 1500);
     setMaxWords(p?.maxWords ?? 4000);
@@ -111,9 +113,13 @@ export function FactoryPanel({
 
   const loadFactory = async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const res = await fetch("/api/admin/factory");
-      if (!res.ok) return;
+      if (!res.ok) {
+        setLoadError("Không thể tải dữ liệu Nhà máy AI.");
+        return;
+      }
       const data = (await res.json()) as {
         bibles: StoryBible[];
         pipelines: FactoryPipeline[];
@@ -253,6 +259,7 @@ export function FactoryPanel({
         body: JSON.stringify({
           novelSlug: selectedSlug,
           count: enqueueCount,
+          runner: enqueueRunner,
         }),
       });
       const data = (await res.json()) as { jobs?: FactoryJob[] };
@@ -312,6 +319,40 @@ export function FactoryPanel({
     }
   };
 
+  const handleReleaseRunningJob = async (id: number) => {
+    setSaving(true);
+    try {
+      const res = await fetch("/api/admin/factory/jobs", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, status: "pending", errorLog: "Admin trả job về hàng đợi." }),
+      });
+      if (res.ok) {
+        await loadFactory();
+        onNotice(`Đã trả Job #${id} về hàng đợi.`);
+      } else {
+        onNotice("Không thể trả job về hàng đợi.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loadError) {
+    return (
+      <div className="py-14 text-center">
+        <p className="text-xs text-muted">{loadError}</p>
+        <button
+          type="button"
+          onClick={loadFactory}
+          className="mt-3 rounded border border-hairline px-3 py-1.5 text-xs text-ink hover:bg-surface cursor-pointer"
+        >
+          Thử lại
+        </button>
+      </div>
+    );
+  }
+
   if (loading) {
     return (
       <div className="py-14 text-center text-xs text-muted">
@@ -357,6 +398,14 @@ export function FactoryPanel({
             className="w-16 rounded-md border border-hairline bg-page px-2.5 py-1.5 text-center font-mono text-ink"
             aria-label="Số chương cần tạo"
           />
+          <select
+            value={enqueueRunner}
+            onChange={(e) => setEnqueueRunner(e.target.value as "local" | "cloud")}
+            className="rounded-md border border-hairline bg-page px-3 py-1.5 text-sm font-serif font-medium text-ink focus:border-ink focus:outline-none"
+          >
+            <option value="local">Chạy tại chỗ</option>
+            <option value="cloud">Chạy trên đám mây</option>
+          </select>
           <button
             type="button"
             disabled={saving || !selectedSlug}
@@ -587,7 +636,7 @@ export function FactoryPanel({
                       Chương {job.targetChapter}
                     </span>
                     <span className="rounded border border-hairline bg-surface px-2 py-0.5 font-mono text-[10px] text-ink">
-                      {JOB_STATUS_LABEL[job.status]}
+                      {job.status === "qa_review" ? `Đang chờ duyệt Chương ${job.targetChapter}` : JOB_STATUS_LABEL[job.status]}
                     </span>
                     {job.scheduledPublishAt && (
                       <span className="inline-flex items-center gap-1 text-[11px] text-muted">
@@ -595,6 +644,19 @@ export function FactoryPanel({
                         {new Date(job.scheduledPublishAt).toLocaleString(
                           "vi-VN"
                         )}
+                      </span>
+                    )}
+                    <span className="rounded border border-hairline px-2 py-0.5 text-[10px] text-muted">
+                      {job.runner === "cloud" ? "Cloud" : "Local"}
+                    </span>
+                    {job.status === "running" && job.leaseExpiresAt && (
+                      <span className="text-[10px] text-muted">
+                        Lease đến {new Date(job.leaseExpiresAt).toLocaleString("vi-VN")}
+                      </span>
+                    )}
+                    {job.nextRetryAt && (
+                      <span className="text-[10px] text-muted">
+                        Retry {new Date(job.nextRetryAt).toLocaleString("vi-VN")}
                       </span>
                     )}
                   </div>
@@ -620,6 +682,16 @@ export function FactoryPanel({
                         Chạy lại
                       </button>
                     )}
+                    {job.status === "running" && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => handleReleaseRunningJob(job.id)}
+                        className="rounded border border-hairline px-2 py-1 text-[11px] text-ink hover:bg-surface disabled:opacity-50 cursor-pointer"
+                      >
+                        Trả về hàng đợi
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleDeleteJob(job.id)}
@@ -635,6 +707,12 @@ export function FactoryPanel({
                   <pre className="mt-3 max-h-48 overflow-y-auto whitespace-pre-wrap rounded border border-hairline bg-surface p-3 font-mono text-[11px] text-ink/90">
                     {job.promptUsed}
                   </pre>
+                )}
+
+                {(job.lastError || job.errorLog) && (
+                  <p className="mt-2 rounded border border-hairline bg-surface px-3 py-2 text-[11px] text-muted">
+                    Lỗi gần nhất: {job.lastError || job.errorLog}
+                  </p>
                 )}
               </li>
             ))}

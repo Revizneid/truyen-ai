@@ -211,7 +211,8 @@ export async function upsertFactoryPipelineDb(
 
 export async function enqueueFactoryJobsDb(
   slug: string,
-  count: number
+  count: number,
+  requestedRunner?: "local" | "cloud"
 ): Promise<FactoryJob[]> {
   await ensureSchema();
   const sql = getSql();
@@ -324,7 +325,7 @@ export async function enqueueFactoryJobsDb(
           publishTimeLocal: pipelineRow?.publish_time_local || "20:00",
           intervalHours: 0,
         });
-    const runner = pipelineRow?.provider === "zai-web" ? "local" : "cloud";
+    const runner = requestedRunner ?? (pipelineRow?.provider === "zai-web" ? "local" : "cloud");
 
     const [inserted] = await sql<
       Array<{
@@ -422,6 +423,10 @@ export async function updateFactoryJobDb(
       error_log = COALESCE(${patch.errorLog ?? null}, error_log),
       last_error = COALESCE(${patch.errorLog ?? null}, last_error),
       finished_at = CASE WHEN ${isFinished} THEN NOW() ELSE finished_at END,
+      worker_id = CASE WHEN ${patch.status === "pending"} THEN NULL ELSE worker_id END,
+      locked_at = CASE WHEN ${patch.status === "pending"} THEN NULL ELSE locked_at END,
+      lease_expires_at = CASE WHEN ${patch.status === "pending"} THEN NULL ELSE lease_expires_at END,
+      next_retry_at = CASE WHEN ${patch.status === "pending"} THEN NOW() ELSE next_retry_at END,
       updated_at = NOW()
     WHERE id = ${id}
   `;

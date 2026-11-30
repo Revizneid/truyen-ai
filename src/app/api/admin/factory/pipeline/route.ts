@@ -24,7 +24,7 @@ export async function POST(req: Request) {
       enabled: Boolean(body.enabled),
       provider: body.provider || "zai-web",
       chatUrl: body.chatUrl ?? "",
-      autoPublish: body.autoPublish ?? true,
+      autoPublish: body.autoPublish ?? false,
       publishIntervalHours: Number(body.publishIntervalHours) || 0,
       publishTimeLocal: typeof body.publishTimeLocal === "string" ? body.publishTimeLocal : "20:00",
       minWords: Number(body.minWords) || 1500,

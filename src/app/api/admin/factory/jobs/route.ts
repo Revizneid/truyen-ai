@@ -20,12 +20,19 @@ export async function POST(req: Request) {
     );
   }
   try {
-    const body = (await req.json()) as { novelSlug?: string; count?: number };
+    const body = (await req.json()) as {
+      novelSlug?: string;
+      count?: number;
+      runner?: "local" | "cloud";
+    };
     if (!body?.novelSlug) {
       return NextResponse.json({ error: "Missing novelSlug" }, { status: 400 });
     }
+    if (body.runner && body.runner !== "local" && body.runner !== "cloud") {
+      return NextResponse.json({ error: "Invalid runner" }, { status: 400 });
+    }
     const count = Math.min(20, Math.max(1, Number(body.count) || 1));
-    const jobs = await enqueueFactoryJobsDb(body.novelSlug, count);
+    const jobs = await enqueueFactoryJobsDb(body.novelSlug, count, body.runner);
     return NextResponse.json({ ok: true, jobs });
   } catch (err) {
     console.error("POST /api/admin/factory/jobs failed:", err);
