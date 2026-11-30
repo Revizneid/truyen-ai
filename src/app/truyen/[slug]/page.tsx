@@ -15,14 +15,9 @@ export async function generateMetadata({
   params,
 }: PageProps<"/truyen/[slug]">): Promise<Metadata> {
   const { slug } = await params;
-  const { novel } = await getNovelFromStore(slug);
-  if (!novel) {
-    return { title: "Chi tiết truyện" };
-  }
-  return {
-    title: novel.title,
-    description: novel.synopsis,
-  };
+  const novel = NOVELS.find((item) => item.slug === slug);
+  if (!novel) return { title: "Chi tiết truyện" };
+  return { title: novel.title, description: novel.synopsis };
 }
 
 async function NovelDetailContent({ slug }: { slug: string }) {

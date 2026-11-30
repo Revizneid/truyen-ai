@@ -259,9 +259,9 @@ export function evaluateChapterQuality(input: ChapterQualityInput): ChapterQuali
   if (!summary) {
     softWarnings.push("Thiếu tóm tắt chương.");
   } else {
-    const summaryWords = countVietnameseWords(summary);
-    if (summaryWords < 150 || summaryWords > 250) {
-      softWarnings.push(`Tóm tắt dài ${summaryWords} chữ, ngoài khoảng 150-250.`);
+    const summaryLength = summary.normalize("NFC").length;
+    if (summaryLength < 150 || summaryLength > 250) {
+      softWarnings.push(`Tóm tắt dài ${summaryLength} ký tự, ngoài khoảng 150-250.`);
     }
   }
 

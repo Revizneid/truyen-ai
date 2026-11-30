@@ -1,3 +1,7 @@
+// Docs check 2026-11-30:
+// Gemini REST generateContent: https://ai.google.dev/gemini-api/docs/text-generation
+// Z.ai: https://docs.z.ai/ — exact chat-completions page CHƯA XÁC MINH
+// Vercel maxDuration: https://vercel.com/docs/functions/configuring-functions/duration
 export interface LlmProvider {
   generate(prompt: string, options: { signal: AbortSignal; timeoutMs: number }): Promise<string>;
 }

@@ -217,170 +217,120 @@ export async function enqueueFactoryJobsDb(
   await ensureSchema();
   const sql = getSql();
   const { novel } = await getNovelFromStore(slug);
-  if (!novel) {
-    throw new Error(`Novel "${slug}" not found`);
-  }
+  if (!novel) throw new Error(`Novel "${slug}" not found`);
 
-  const [{ max_ch }] = await sql<[{ max_ch: number }]>`
-    SELECT COALESCE(MAX(number), 0)::int AS max_ch
-    FROM chapters
-    WHERE novel_slug = ${slug}
-  `;
-  const [{ max_job }] = await sql<[{ max_job: number }]>`
-    SELECT COALESCE(MAX(target_chapter), 0)::int AS max_job
-    FROM factory_jobs
-    WHERE novel_slug = ${slug} AND status IN ('pending', 'running', 'qa_review')
-  `;
+  return sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext('mocvan-factory-enqueue:' || ${slug}))`;
 
-  const startChapter = Math.max(Number(max_ch), Number(max_job)) + 1;
+    const [{ max_ch }] = await tx<[{ max_ch: number }]>`
+      SELECT COALESCE(MAX(number), 0)::int AS max_ch
+      FROM chapters WHERE novel_slug = ${slug}
+    `;
+    const [{ max_job }] = await tx<[{ max_job: number }]>`
+      SELECT COALESCE(MAX(target_chapter), 0)::int AS max_job
+      FROM factory_jobs
+      WHERE novel_slug = ${slug} AND status IN ('pending', 'running', 'qa_review', 'failed')
+    `;
+    const startChapter = Math.max(Number(max_ch), Number(max_job)) + 1;
 
-  const [bibleRow] = await sql<
-    Array<{
-      novel_slug: string;
-      world_rules: string;
-      characters: string;
-      plot_outline: string;
-      style_guide: string;
-      current_arc: string;
-      target_words: number;
-      updated_at: Date;
-    }>
-  >`SELECT * FROM story_bibles WHERE novel_slug = ${slug}`;
+    const [bibleRow] = await tx<Array<{
+      novel_slug: string; world_rules: string; characters: string; plot_outline: string;
+      style_guide: string; current_arc: string; target_words: number; updated_at: Date;
+    }>>`SELECT * FROM story_bibles WHERE novel_slug = ${slug}`;
 
-  const [pipelineRow] = await sql<
-    Array<{
-      publish_interval_hours: number;
-      publish_time_local: string;
-      provider: string;
-      auto_publish: boolean;
-    }>
-  >`SELECT publish_interval_hours, publish_time_local, provider, auto_publish FROM factory_pipelines WHERE novel_slug = ${slug}`;
+    const [pipelineRow] = await tx<Array<{
+      publish_interval_hours: number; publish_time_local: string; provider: string; auto_publish: boolean;
+    }>>`SELECT publish_interval_hours, publish_time_local, provider, auto_publish FROM factory_pipelines WHERE novel_slug = ${slug}`;
 
-  const summaryRows = await sql<
-    Array<{
-      novel_slug: string;
-      chapter_number: number;
-      summary: string;
-      key_events: string;
-      character_states: string;
-      created_at: Date;
-    }>
-  >`
-    SELECT * FROM chapter_summaries
-    WHERE novel_slug = ${slug}
-    ORDER BY chapter_number DESC
-    LIMIT 5
-  `;
+    const summaryRows = await tx<Array<{
+      novel_slug: string; chapter_number: number; summary: string; key_events: string;
+      character_states: string; created_at: Date;
+    }>>`SELECT * FROM chapter_summaries WHERE novel_slug = ${slug} ORDER BY chapter_number DESC LIMIT 5`;
 
-  const bible: StoryBible | null = bibleRow
-    ? {
-        novelSlug: bibleRow.novel_slug,
-        worldRules: bibleRow.world_rules,
-        characters: bibleRow.characters,
-        plotOutline: bibleRow.plot_outline,
-        styleGuide: bibleRow.style_guide,
-        currentArc: bibleRow.current_arc,
-        targetWords: bibleRow.target_words,
-        updatedAt: bibleRow.updated_at.toISOString(),
-      }
-    : null;
+    const bible: StoryBible | null = bibleRow ? {
+      novelSlug: bibleRow.novel_slug,
+      worldRules: bibleRow.world_rules,
+      characters: bibleRow.characters,
+      plotOutline: bibleRow.plot_outline,
+      styleGuide: bibleRow.style_guide,
+      currentArc: bibleRow.current_arc,
+      targetWords: bibleRow.target_words,
+      updatedAt: bibleRow.updated_at.toISOString(),
+    } : null;
 
-  const summaries: ChapterSummary[] = summaryRows
-    .map((r) => ({
-      novelSlug: r.novel_slug,
-      chapterNumber: r.chapter_number,
-      summary: r.summary,
-      keyEvents: r.key_events,
-      characterStates: r.character_states,
-      createdAt: r.created_at.toISOString(),
-    }))
-    .reverse();
+    const summaries: ChapterSummary[] = summaryRows
+      .map((r) => ({
+        novelSlug: r.novel_slug,
+        chapterNumber: r.chapter_number,
+        summary: r.summary,
+        keyEvents: r.key_events,
+        characterStates: r.character_states,
+        createdAt: r.created_at.toISOString(),
+      }))
+      .reverse();
 
-  const lastChapter =
-    novel.chapters.length > 0
+    const lastChapter = novel.chapters.length > 0
       ? [...novel.chapters].sort((a, b) => a.number - b.number).pop()
       : undefined;
-  const previousChapterTail = lastChapter
-    ? lastChapter.content.slice(-3).join("\n\n")
-    : "";
+    const previousChapterTail = lastChapter ? lastChapter.content.slice(-3).join("\n\n") : "";
+    const intervalHours = pipelineRow?.publish_interval_hours ?? 0;
+    const now = new Date();
+    const created: FactoryJob[] = [];
 
-  const intervalHours = pipelineRow?.publish_interval_hours ?? 0;
-  const now = new Date();
-  const created: FactoryJob[] = [];
+    for (let i = 0; i < count; i++) {
+      const targetChapter = startChapter + i;
+      const promptUsed = buildFactoryPrompt({
+        novelTitle: novel.title,
+        targetChapter,
+        bible,
+        recentSummaries: summaries,
+        previousChapterTail: i === 0 ? previousChapterTail : "",
+        targetWords: bible?.targetWords ?? 2500,
+      });
+      const scheduledPublishAt = intervalHours > 0
+        ? computeScheduledPublishAt(now, i, intervalHours)
+        : computeNextPublishSlot({ now, publishTimeLocal: pipelineRow?.publish_time_local || "20:00", intervalHours: 0 });
+      const runner = requestedRunner ?? (pipelineRow?.provider === "zai-web" ? "local" : "cloud");
 
-  for (let i = 0; i < count; i++) {
-    const targetChapter = startChapter + i;
-    const promptUsed = buildFactoryPrompt({
-      novelTitle: novel.title,
-      targetChapter,
-      bible,
-      recentSummaries: summaries,
-      previousChapterTail: i === 0 ? previousChapterTail : "",
-      targetWords: bible?.targetWords ?? 2500,
-    });
-    const scheduledPublishAt = intervalHours > 0
-      ? computeScheduledPublishAt(now, i, intervalHours)
-      : computeNextPublishSlot({
-          now,
-          publishTimeLocal: pipelineRow?.publish_time_local || "20:00",
-          intervalHours: 0,
-        });
-    const runner = requestedRunner ?? (pipelineRow?.provider === "zai-web" ? "local" : "cloud");
+      const [inserted] = await tx<Array<{
+        id: number; novel_slug: string; target_chapter: number; chapter_number: number | null;
+        runner: string; status: string; prompt_used: string; qa_score: number | null; qa_notes: string | null;
+        attempts: number; scheduled_publish_at: string | null; error_log: string | null;
+        locked_at: Date | string | null; lease_expires_at: Date | string | null; worker_id: string | null;
+        updated_at: Date | string; last_error: string | null; next_retry_at: Date | string | null;
+        created_at: Date | string; finished_at: Date | string | null;
+      }>>`
+        INSERT INTO factory_jobs (novel_slug, target_chapter, chapter_number, runner, status, prompt_used, scheduled_publish_at)
+        VALUES (${slug}, ${targetChapter}, ${targetChapter}, ${runner}, 'pending', ${promptUsed}, ${scheduledPublishAt})
+        RETURNING *
+      `;
 
-    const [inserted] = await sql<
-      Array<{
-        id: number;
-        novel_slug: string;
-        target_chapter: number;
-        chapter_number: number | null;
-        runner: string;
-        status: string;
-        prompt_used: string;
-        qa_score: number | null;
-        qa_notes: string | null;
-        attempts: number;
-        scheduled_publish_at: string | null;
-        error_log: string | null;
-        locked_at: Date | string | null;
-        lease_expires_at: Date | string | null;
-        worker_id: string | null;
-        updated_at: Date | string;
-        last_error: string | null;
-        next_retry_at: Date | string | null;
-        created_at: Date | string;
-        finished_at: Date | string | null;
-      }>
-    >`
-      INSERT INTO factory_jobs (novel_slug, target_chapter, chapter_number, runner, status, prompt_used, scheduled_publish_at)
-      VALUES (${slug}, ${targetChapter}, ${targetChapter}, ${runner}, 'pending', ${promptUsed}, ${scheduledPublishAt})
-      RETURNING *
-    `;
+      created.push({
+        id: inserted.id,
+        novelSlug: inserted.novel_slug,
+        targetChapter: inserted.target_chapter,
+        chapterNumber: inserted.chapter_number ?? inserted.target_chapter,
+        status: inserted.status as FactoryJobStatus,
+        promptUsed: inserted.prompt_used,
+        qaScore: inserted.qa_score,
+        qaNotes: inserted.qa_notes,
+        attempts: inserted.attempts,
+        scheduledPublishAt: inserted.scheduled_publish_at,
+        errorLog: inserted.error_log,
+        lastError: null,
+        nextRetryAt: null,
+        runner: inserted.runner === "cloud" ? "cloud" : "local",
+        workerId: null,
+        lockedAt: null,
+        leaseExpiresAt: null,
+        updatedAt: inserted.created_at instanceof Date ? inserted.created_at.toISOString() : String(inserted.created_at),
+        createdAt: inserted.created_at instanceof Date ? inserted.created_at.toISOString() : String(inserted.created_at),
+        finishedAt: inserted.finished_at instanceof Date ? inserted.finished_at.toISOString() : inserted.finished_at ? String(inserted.finished_at) : null,
+      });
+    }
 
-    created.push({
-      id: inserted.id,
-      novelSlug: inserted.novel_slug,
-      targetChapter: inserted.target_chapter,
-      chapterNumber: inserted.chapter_number ?? inserted.target_chapter,
-      status: inserted.status as FactoryJobStatus,
-      promptUsed: inserted.prompt_used,
-      qaScore: inserted.qa_score,
-      qaNotes: inserted.qa_notes,
-      attempts: inserted.attempts,
-      scheduledPublishAt: inserted.scheduled_publish_at,
-      errorLog: inserted.error_log,
-      lastError: null,
-      nextRetryAt: null,
-      runner: inserted.runner === "cloud" ? "cloud" : "local",
-      workerId: null,
-      lockedAt: null,
-      leaseExpiresAt: null,
-      updatedAt: inserted.created_at instanceof Date ? inserted.created_at.toISOString() : String(inserted.created_at),
-      createdAt: inserted.created_at instanceof Date ? inserted.created_at.toISOString() : String(inserted.created_at),
-      finishedAt: inserted.finished_at instanceof Date ? inserted.finished_at.toISOString() : inserted.finished_at ? String(inserted.finished_at) : null,
-    });
-  }
-
-  return created;
+    return created;
+  });
 }
 
 export async function updateFactoryJobDb(

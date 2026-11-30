@@ -196,6 +196,16 @@ describe("factory job state and worker helpers", () => {
     });
     assert.ok(result.softWarnings.some((issue) => issue.includes("Số chữ")));
     assert.ok(result.softWarnings.some((issue) => issue.includes("tóm tắt")));
+
+    const characterResult = evaluateChapterQuality({
+      title: "# Chương 8: Dư âm",
+      content: "Một chương có nội dung đủ dài để kiểm tra quy tắc tóm tắt theo ký tự.",
+      summary: "Tóm tắt ngắn",
+      expectedNumber: 8,
+      minWords: 1,
+      maxWords: 400,
+    });
+    assert.ok(characterResult.softWarnings.some((issue) => issue.includes("ký tự") && issue.includes("150-250")));
   });
 
   it("schedules 20:00 Vietnam time and avoids busy slots", () => {
