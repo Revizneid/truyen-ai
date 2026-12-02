@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isAdminAuthenticated } from "@/lib/auth";
+import { isAdminAuthenticated, isAdminOrWorkerAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
 import {
   deleteFactoryJobDb,
@@ -10,7 +10,7 @@ import {
 import type { FactoryJobStatus } from "@/types/novel";
 
 export async function POST(req: Request) {
-  if (!(await isAdminAuthenticated())) {
+  if (!(await isAdminOrWorkerAuthenticated(req))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (!isDatabaseConfigured()) {
