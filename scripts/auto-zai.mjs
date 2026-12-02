@@ -13,7 +13,7 @@ const ZAI_DOM = {
   assistantCandidates:
     '[data-message-author-role="assistant"], .markdown-prose, [class*="assistant"]',
   stopButton:
-    'button[aria-label*="Stop" i], button[aria-label*="Dừng" i], button[aria-label*="Ngừng" i]',
+    'button[aria-label*="Stop" i], button[aria-label*="Dừng" i], button[aria-label*="Ngừng" i], button[data-state="loading"], [class*="stop"]',
   loginText: /đăng nhập|login required|session (expired|invalid)|phiên đăng nhập|hết phiên/i,
   rateLimitText:
     /rate limit|too many requests|quota (exceeded|limit)|vượt (quá )?giới hạn|thử lại sau|please try again later/i,
@@ -130,10 +130,26 @@ function parseChapterOutput(rawText, fallbackNumber, isPublished) {
 async function getLatestAssistantText(page) {
   return page.evaluate((selector) => {
     const candidates = Array.from(document.querySelectorAll(selector));
-    if (candidates.length === 0) return "";
-    const last = candidates[candidates.length - 1];
-    return (last.innerText || last.textContent || "").trim();
-  }, ZAI_DOM.assistantCandidates);
+    const texts = candidates
+      .map((node) => (node.innerText || node.textContent || "").trim())
+      .filter((text) => text.length > 0);
+    if (texts.length === 0) return "";
+
+    return texts.sort((a, b) => b.length - a.length)[0] === texts[texts.length - 1]
+      ? texts[texts.length - 1]
+      : texts[texts.length - 1];
+  }, `${ZAI_DOM.assistantCandidates}, [data-message-author-role="assistant"] [data-message-part], [class*="message-content"]`);
+}
+
+async function isZaiSendReady(page) {
+  return page.evaluate(() => {
+    const send = Array.from(document.querySelectorAll('button')).find((button) => {
+      const label = (button.getAttribute("aria-label") || button.innerText || "").toLowerCase();
+      return /send message|send a message|gửi|submit/.test(label);
+    });
+    if (!send) return false;
+    return !send.hasAttribute("disabled") && !(send instanceof HTMLButtonElement && send.disabled);
+  });
 }
 
 async function waitForZaiResponse(page, previousText, timeoutMs = 300_000) {
@@ -157,6 +173,8 @@ async function waitForZaiResponse(page, previousText, timeoutMs = 300_000) {
       throw new Error("RATE_LIMITED: Z.ai đang giới hạn yêu cầu.");
     }
 
+    const sendReady = await isZaiSendReady(page);
+
     if (currentText && currentText !== lastText) {
       lastText = currentText;
       stableSince = Date.now();
@@ -164,7 +182,8 @@ async function waitForZaiResponse(page, previousText, timeoutMs = 300_000) {
       currentText &&
       currentText !== previousText &&
       !stopVisible &&
-      Date.now() - stableSince >= 4000
+      sendReady &&
+      Date.now() - stableSince >= 6000
     ) {
       return currentText;
     }
