@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  isWorkerAuthenticated,
   signSessionToken,
   verifyPasswordMatch,
   verifySessionToken,
@@ -24,5 +25,47 @@ describe("admin auth helpers", () => {
       false
     );
     assert.equal(verifySessionToken("malformed", secret, now), false);
+  });
+});
+
+describe("worker auth helpers", () => {
+  it("returns missing-config, unauthorized, and authorized states", () => {
+    const oldToken = process.env.FACTORY_WORKER_TOKEN;
+    try {
+      delete process.env.FACTORY_WORKER_TOKEN;
+      assert.deepEqual(
+        isWorkerAuthenticated(
+          new Request("http://localhost/api/worker/factory/claim")
+        ),
+        { ok: false, reason: "missing-config" }
+      );
+
+      process.env.FACTORY_WORKER_TOKEN = "worker-secret";
+      assert.deepEqual(
+        isWorkerAuthenticated(
+          new Request("http://localhost/api/worker/factory/claim")
+        ),
+        { ok: false, reason: "unauthorized" }
+      );
+      assert.deepEqual(
+        isWorkerAuthenticated(
+          new Request("http://localhost/api/worker/factory/claim", {
+            headers: { Authorization: "Bearer wrong" },
+          })
+        ),
+        { ok: false, reason: "unauthorized" }
+      );
+      assert.deepEqual(
+        isWorkerAuthenticated(
+          new Request("http://localhost/api/worker/factory/claim", {
+            headers: { Authorization: "Bearer worker-secret" },
+          })
+        ),
+        { ok: true }
+      );
+    } finally {
+      if (oldToken === undefined) delete process.env.FACTORY_WORKER_TOKEN;
+      else process.env.FACTORY_WORKER_TOKEN = oldToken;
+    }
   });
 });

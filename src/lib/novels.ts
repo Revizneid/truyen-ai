@@ -4,7 +4,7 @@ import type {
   Novel,
   NovelStatus,
   QualityIssue,
-} from "@/types/novel";
+} from "../types/novel.ts";
 
 /**
  * Normalize Vietnamese text for diacritic-insensitive search.

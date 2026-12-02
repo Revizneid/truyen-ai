@@ -20,6 +20,7 @@ import {
   slugifyTitle,
   splitBulkChapters,
 } from "../src/lib/novels.ts";
+import { normalizePostgresUrl } from "../src/lib/db.ts";
 
 describe("normalizeVietnamese", () => {
   it("strips Vietnamese diacritics and lowercases text", () => {
@@ -171,6 +172,20 @@ describe("admin catalog helpers", () => {
       ),
       false
     );
+    assert.equal(
+      isChapterVisible(
+        {
+          number: 3,
+          title: "C",
+          content: ["x"],
+          updatedAt: "2026-11-29",
+          isPublished: true,
+          publishAt: "2026-12-01T00:00:00Z",
+        },
+        Date.parse("2026-12-01T00:00:01Z")
+      ),
+      true
+    );
   });
 
   it("splits bulk text into multiple chapters and reindexes cleanly", () => {
@@ -218,6 +233,16 @@ describe("admin catalog helpers", () => {
       "Sáng hôm sau trời quang.",
       "Hạo Nhiên mở cửa phòng máy.",
     ]);
+  });
+});
+
+describe("PostgreSQL URL normalization", () => {
+  it("removes unsupported channel_binding while preserving SSL mode", () => {
+    const normalized = normalizePostgresUrl(
+      "postgresql://user:pass@branch.example/db?sslmode=require&channel_binding=require"
+    );
+    assert.equal(normalized.includes("channel_binding"), false);
+    assert.equal(normalized.includes("sslmode=require"), true);
   });
 });
 

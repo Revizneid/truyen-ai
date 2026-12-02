@@ -40,3 +40,14 @@ export function verifySessionToken(
   return timingSafeEqual(a, b);
 }
 
+export function isWorkerAuthenticated(req: Request): { ok: true } | { ok: false; reason: "missing-config" | "unauthorized" } {
+  const workerToken = process.env.FACTORY_WORKER_TOKEN?.trim();
+  if (!workerToken) return { ok: false, reason: "missing-config" };
+  const authHeader = req.headers.get("authorization") ?? "";
+  if (!authHeader.startsWith("Bearer ")) return { ok: false, reason: "unauthorized" };
+  const candidate = authHeader.slice(7).trim();
+  return verifyPasswordMatch(candidate, workerToken)
+    ? { ok: true }
+    : { ok: false, reason: "unauthorized" };
+}
+

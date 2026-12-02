@@ -1,12 +1,13 @@
 import { cookies } from "next/headers";
 import {
   ADMIN_COOKIE_NAME,
+  isWorkerAuthenticated,
   signSessionToken,
   verifyPasswordMatch,
   verifySessionToken,
-} from "@/lib/auth-token";
+} from "./auth-token.ts";
 
-export { ADMIN_COOKIE_NAME, verifyPasswordMatch };
+export { ADMIN_COOKIE_NAME, isWorkerAuthenticated, verifyPasswordMatch };
 
 export function isAdminAuthEnabled(): boolean {
   return Boolean(process.env.ADMIN_PASSWORD?.trim());
@@ -35,15 +36,9 @@ export async function isAdminAuthenticated(): Promise<boolean> {
 export async function isAdminOrWorkerAuthenticated(
   req?: Request
 ): Promise<boolean> {
-  const workerToken = process.env.FACTORY_WORKER_TOKEN?.trim();
-  if (workerToken && req) {
-    const authHeader = req.headers.get("authorization") ?? "";
-    if (authHeader.startsWith("Bearer ")) {
-      const candidate = authHeader.slice(7).trim();
-      if (verifyPasswordMatch(candidate, workerToken)) {
-        return true;
-      }
-    }
+  if (req) {
+    const workerAuth = isWorkerAuthenticated(req);
+    if (workerAuth.ok) return true;
   }
   return isAdminAuthenticated();
 }

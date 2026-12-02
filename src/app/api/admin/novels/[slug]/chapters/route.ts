@@ -3,6 +3,7 @@ import { isAdminAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
 import { upsertChapterDb } from "@/lib/novel-repo";
 import type { Chapter } from "@/types/novel";
+import { revalidatePath } from "next/cache";
 
 export async function POST(
   req: Request,
@@ -28,6 +29,10 @@ export async function POST(
       return NextResponse.json({ error: "Invalid chapter payload" }, { status: 400 });
     }
     await upsertChapterDb(slug, body.chapter, body.originalNumber);
+    revalidatePath("/");
+    revalidatePath("/tu-sach");
+    revalidatePath(`/truyen/${slug}`, "page");
+    revalidatePath(`/truyen/${slug}/${body.chapter.number}`, "page");
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("POST /api/admin/novels/[slug]/chapters failed:", err);

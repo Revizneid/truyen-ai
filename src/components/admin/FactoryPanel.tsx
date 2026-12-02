@@ -51,6 +51,7 @@ export function FactoryPanel({
   const [selectedSlug, setSelectedSlug] = useState(defaultSlug);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState("");
 
   const [bibles, setBibles] = useState<StoryBible[]>([]);
   const [pipelines, setPipelines] = useState<FactoryPipeline[]>([]);
@@ -63,7 +64,7 @@ export function FactoryPanel({
   const [chatUrl, setChatUrl] = useState(
     "https://chat.z.ai/c/838cfb03-6604-4356-afcf-2cb41f9753b9"
   );
-  const [autoPublish, setAutoPublish] = useState(true);
+  const [autoPublish, setAutoPublish] = useState(false);
   const [publishIntervalHours, setPublishIntervalHours] = useState(0);
   const [minWords, setMinWords] = useState(1500);
   const [maxWords, setMaxWords] = useState(4000);
@@ -76,10 +77,35 @@ export function FactoryPanel({
   const [targetWords, setTargetWords] = useState(2500);
 
   const [enqueueCount, setEnqueueCount] = useState(1);
+  const [enqueueRunner, setEnqueueRunner] = useState<"local" | "cloud">("local");
   const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
+  const [draftLoadingId, setDraftLoadingId] = useState<number | null>(null);
+  const [draftActionId, setDraftActionId] = useState<number | null>(null);
+  const [draftNote, setDraftNote] = useState("");
+  const [draftEditor, setDraftEditor] = useState<{
+    title: string;
+    content: string[];
+    summary: string;
+    qaJson: unknown;
+  } | null>(null);
 
   const [sumChapter, setSumChapter] = useState(1);
   const [sumText, setSumText] = useState("");
+
+  const [scheduleDays, setScheduleDays] = useState<Array<{
+    date: string;
+    entries: Array<{
+      kind: "chapter" | "job";
+      novelSlug: string;
+      chapterNumber: number;
+      title: string;
+      publishAt: string;
+    }>;
+    empty: boolean;
+  }>>([]);
+  const [scheduleLoading, setScheduleLoading] = useState(false);
+  const [scheduleUpdating, setScheduleUpdating] = useState(false);
+  const [scheduleDraftAt, setScheduleDraftAt] = useState<Record<number, string>>({});
 
   const syncFormForNovel = (
     slug: string,
@@ -95,7 +121,7 @@ export function FactoryPanel({
           ? "https://chat.z.ai/c/838cfb03-6604-4356-afcf-2cb41f9753b9"
           : "")
     );
-    setAutoPublish(p?.autoPublish ?? true);
+    setAutoPublish(p?.autoPublish ?? false);
     setPublishIntervalHours(p?.publishIntervalHours ?? 0);
     setMinWords(p?.minWords ?? 1500);
     setMaxWords(p?.maxWords ?? 4000);
@@ -111,9 +137,13 @@ export function FactoryPanel({
 
   const loadFactory = async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const res = await fetch("/api/admin/factory");
-      if (!res.ok) return;
+      if (!res.ok) {
+        setLoadError("Không thể tải dữ liệu Nhà máy AI.");
+        return;
+      }
       const data = (await res.json()) as {
         bibles: StoryBible[];
         pipelines: FactoryPipeline[];
@@ -127,8 +157,30 @@ export function FactoryPanel({
       setJobs(data.jobs ?? []);
       setSummaries(data.summaries ?? []);
       syncFormForNovel(selectedSlug, nextPipelines, nextBibles);
+      void loadSchedule(selectedSlug);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadSchedule = async (slug = selectedSlug) => {
+    if (!slug) {
+      setScheduleDays([]);
+      return;
+    }
+    setScheduleLoading(true);
+    try {
+      const res = await fetch(
+        `/api/admin/factory/schedule?novelSlug=${encodeURIComponent(slug)}`
+      );
+      if (!res.ok) {
+        setScheduleDays([]);
+        return;
+      }
+      const data = (await res.json()) as { days?: typeof scheduleDays };
+      setScheduleDays(data.days ?? []);
+    } finally {
+      setScheduleLoading(false);
     }
   };
 
@@ -153,6 +205,7 @@ export function FactoryPanel({
           setJobs(data.jobs ?? []);
           setSummaries(data.summaries ?? []);
           syncFormForNovel(selectedSlug, nextPipelines, nextBibles);
+          void loadSchedule(selectedSlug);
         }
       )
       .catch(() => {})
@@ -253,6 +306,7 @@ export function FactoryPanel({
         body: JSON.stringify({
           novelSlug: selectedSlug,
           count: enqueueCount,
+          runner: enqueueRunner,
         }),
       });
       const data = (await res.json()) as { jobs?: FactoryJob[] };
@@ -312,6 +366,162 @@ export function FactoryPanel({
     }
   };
 
+  const handleReleaseRunningJob = async (id: number) => {
+    setSaving(true);
+    try {
+      const res = await fetch("/api/admin/factory/jobs", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, status: "pending", errorLog: "Admin trả job về hàng đợi." }),
+      });
+      if (res.ok) {
+        await loadFactory();
+        onNotice(`Đã trả Job #${id} về hàng đợi.`);
+      } else {
+        onNotice("Không thể trả job về hàng đợi.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleDraft = async (job: FactoryJob) => {
+    if (expandedJobId === job.id) {
+      setExpandedJobId(null);
+      setDraftEditor(null);
+      setDraftNote("");
+      return;
+    }
+
+    setExpandedJobId(job.id);
+    setDraftEditor(null);
+    setDraftNote("");
+    if (job.status !== "qa_review") return;
+
+    setDraftLoadingId(job.id);
+    try {
+      const res = await fetch(`/api/admin/factory/jobs/${job.id}/draft`);
+      if (!res.ok) {
+        onNotice("Không thể tải bản nháp QA.");
+        return;
+      }
+      const data = (await res.json()) as {
+        draft?: {
+          title: string;
+          content: string[];
+          summary: string;
+          qaJson: unknown;
+        };
+      };
+      if (data.draft) {
+        setDraftEditor({
+          title: data.draft.title,
+          content: data.draft.content,
+          summary: data.draft.summary,
+          qaJson: data.draft.qaJson,
+        });
+      }
+    } finally {
+      setDraftLoadingId(null);
+    }
+  };
+
+  const handleDraftAction = async (
+    jobId: number,
+    action: "approve" | "rewrite" | "reject"
+  ) => {
+    setDraftActionId(jobId);
+    try {
+      const body: Record<string, unknown> = { action, note: draftNote.trim() || undefined };
+      if (action === "approve" && draftEditor) {
+        body.title = draftEditor.title;
+        body.content = draftEditor.content;
+        body.summary = draftEditor.summary;
+      }
+
+      const res = await fetch(`/api/admin/factory/jobs/${jobId}/draft`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        onNotice(data.error || "Không thể thực hiện hành động QA.");
+        return;
+      }
+
+      setExpandedJobId(null);
+      setDraftEditor(null);
+      setDraftNote("");
+      await loadFactory();
+      onNotice(
+        action === "approve"
+          ? "Đã duyệt và lưu chương."
+          : action === "rewrite"
+            ? "Đã trả bản nháp về hàng đợi để viết lại."
+            : "Đã từ chối bản nháp."
+      );
+    } finally {
+      setDraftActionId(null);
+    }
+  };
+
+  const handleUpdateSchedule = async (chapterNumber: number, publishAt: string) => {
+    setScheduleUpdating(true);
+    try {
+      const res = await fetch("/api/admin/factory/schedule", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          novelSlug: selectedSlug,
+          chapterNumber,
+          publishAt,
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        onNotice(data.error || "Không thể đổi giờ xuất bản.");
+        return;
+      }
+      onNotice(`Đã đổi giờ xuất bản Chương ${chapterNumber}.`);
+      await loadSchedule(selectedSlug);
+    } finally {
+      setScheduleUpdating(false);
+    }
+  };
+
+  function toVietnamDateTimeInput(value: string): string {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return "";
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(date);
+    const get = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((part) => part.type === type)?.value ?? "";
+    return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
+  }
+
+  if (loadError) {
+    return (
+      <div className="py-14 text-center">
+        <p className="text-xs text-muted">{loadError}</p>
+        <button
+          type="button"
+          onClick={loadFactory}
+          className="mt-3 rounded border border-hairline px-3 py-1.5 text-xs text-ink hover:bg-surface cursor-pointer"
+        >
+          Thử lại
+        </button>
+      </div>
+    );
+  }
+
   if (loading) {
     return (
       <div className="py-14 text-center text-xs text-muted">
@@ -336,6 +546,7 @@ export function FactoryPanel({
               const nextSlug = e.target.value;
               setSelectedSlug(nextSlug);
               syncFormForNovel(nextSlug, pipelines, bibles);
+              void loadSchedule(nextSlug);
             }}
             className="rounded-md border border-hairline bg-page px-3 py-1.5 text-sm font-serif font-medium text-ink focus:border-ink focus:outline-none"
           >
@@ -357,6 +568,14 @@ export function FactoryPanel({
             className="w-16 rounded-md border border-hairline bg-page px-2.5 py-1.5 text-center font-mono text-ink"
             aria-label="Số chương cần tạo"
           />
+          <select
+            value={enqueueRunner}
+            onChange={(e) => setEnqueueRunner(e.target.value as "local" | "cloud")}
+            className="rounded-md border border-hairline bg-page px-3 py-1.5 text-sm font-serif font-medium text-ink focus:border-ink focus:outline-none"
+          >
+            <option value="local">Chạy tại chỗ</option>
+            <option value="cloud">Chạy trên đám mây</option>
+          </select>
           <button
             type="button"
             disabled={saving || !selectedSlug}
@@ -587,7 +806,7 @@ export function FactoryPanel({
                       Chương {job.targetChapter}
                     </span>
                     <span className="rounded border border-hairline bg-surface px-2 py-0.5 font-mono text-[10px] text-ink">
-                      {JOB_STATUS_LABEL[job.status]}
+                      {job.status === "qa_review" ? `Đang chờ duyệt Chương ${job.targetChapter}` : JOB_STATUS_LABEL[job.status]}
                     </span>
                     {job.scheduledPublishAt && (
                       <span className="inline-flex items-center gap-1 text-[11px] text-muted">
@@ -597,19 +816,32 @@ export function FactoryPanel({
                         )}
                       </span>
                     )}
+                    <span className="rounded border border-hairline px-2 py-0.5 text-[10px] text-muted">
+                      {job.runner === "cloud" ? "Cloud" : "Local"}
+                    </span>
+                    {job.status === "running" && job.leaseExpiresAt && (
+                      <span className="text-[10px] text-muted">
+                        Lease đến {new Date(job.leaseExpiresAt).toLocaleString("vi-VN")}
+                      </span>
+                    )}
+                    {job.nextRetryAt && (
+                      <span className="text-[10px] text-muted">
+                        Retry {new Date(job.nextRetryAt).toLocaleString("vi-VN")}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        setExpandedJobId(
-                          expandedJobId === job.id ? null : job.id
-                        )
-                      }
+                      onClick={() => handleToggleDraft(job)}
                       className="rounded border border-hairline px-2 py-1 text-[11px] text-muted hover:text-ink cursor-pointer"
                     >
-                      {expandedJobId === job.id ? "Ẩn prompt" : "Xem prompt"}
+                      {expandedJobId === job.id
+                        ? "Ẩn chi tiết"
+                        : job.status === "qa_review"
+                          ? "Xem bản nháp QA"
+                          : "Xem prompt"}
                     </button>
                     {job.status === "failed" && (
                       <button
@@ -618,6 +850,16 @@ export function FactoryPanel({
                         className="rounded border border-hairline px-2 py-1 text-[11px] text-ink hover:bg-surface cursor-pointer"
                       >
                         Chạy lại
+                      </button>
+                    )}
+                    {job.status === "running" && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => handleReleaseRunningJob(job.id)}
+                        className="rounded border border-hairline px-2 py-1 text-[11px] text-ink hover:bg-surface disabled:opacity-50 cursor-pointer"
+                      >
+                        Trả về hàng đợi
                       </button>
                     )}
                     <button
@@ -632,9 +874,95 @@ export function FactoryPanel({
                 </div>
 
                 {expandedJobId === job.id && (
-                  <pre className="mt-3 max-h-48 overflow-y-auto whitespace-pre-wrap rounded border border-hairline bg-surface p-3 font-mono text-[11px] text-ink/90">
-                    {job.promptUsed}
-                  </pre>
+                  <div className="mt-3">
+                    {job.status === "qa_review" ? (
+                      draftLoadingId === job.id ? (
+                        <p className="py-4 text-xs text-muted">Đang tải bản nháp QA...</p>
+                      ) : draftEditor ? (
+                        <div className="space-y-3 rounded border border-hairline bg-surface p-3">
+                          <div>
+                            <label className="mb-1 block text-[11px] text-muted">Tiêu đề</label>
+                            <input
+                              value={draftEditor.title}
+                              onChange={(e) => setDraftEditor({ ...draftEditor, title: e.target.value })}
+                              maxLength={200}
+                              className="w-full rounded border border-hairline bg-page px-3 py-2 text-sm text-ink"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-muted">Nội dung</label>
+                            <textarea
+                              value={draftEditor.content.join("\n\n")}
+                              onChange={(e) => setDraftEditor({
+                                ...draftEditor,
+                                content: e.target.value.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean),
+                              })}
+                              rows={10}
+                              className="w-full rounded border border-hairline bg-page px-3 py-2 font-serif text-sm leading-relaxed text-ink"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-muted">Tóm tắt</label>
+                            <textarea
+                              value={draftEditor.summary}
+                              onChange={(e) => setDraftEditor({ ...draftEditor, summary: e.target.value })}
+                              rows={3}
+                              maxLength={5000}
+                              className="w-full rounded border border-hairline bg-page px-3 py-2 text-sm text-ink"
+                            />
+                          </div>
+                          <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap rounded border border-hairline bg-page p-2 text-[10px] text-muted">
+                            Điểm/lý do QA: {JSON.stringify(draftEditor.qaJson)}
+                          </pre>
+                          <input
+                            value={draftNote}
+                            onChange={(e) => setDraftNote(e.target.value)}
+                            maxLength={2000}
+                            placeholder="Ghi chú cho viết lại hoặc từ chối (tuỳ chọn)"
+                            className="w-full rounded border border-hairline bg-page px-3 py-2 text-xs text-ink"
+                          />
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={draftActionId === job.id}
+                              onClick={() => handleDraftAction(job.id, "approve")}
+                              className="rounded bg-ink px-3 py-1.5 text-xs text-page disabled:opacity-50 cursor-pointer"
+                            >
+                              Duyệt & lưu chương
+                            </button>
+                            <button
+                              type="button"
+                              disabled={draftActionId === job.id}
+                              onClick={() => handleDraftAction(job.id, "rewrite")}
+                              className="rounded border border-hairline px-3 py-1.5 text-xs text-ink disabled:opacity-50 cursor-pointer"
+                            >
+                              Viết lại
+                            </button>
+                            <button
+                              type="button"
+                              disabled={draftActionId === job.id}
+                              onClick={() => handleDraftAction(job.id, "reject")}
+                              className="rounded border border-red-300 px-3 py-1.5 text-xs text-red-700 disabled:opacity-50 cursor-pointer"
+                            >
+                              Từ chối
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="py-4 text-xs text-muted">Chưa có bản nháp QA.</p>
+                      )
+                    ) : (
+                      <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded border border-hairline bg-surface p-3 font-mono text-[11px] text-ink/90">
+                        {job.promptUsed}
+                      </pre>
+                    )}
+                  </div>
+                )}
+
+                {(job.lastError || job.errorLog) && (
+                  <p className="mt-2 rounded border border-hairline bg-surface px-3 py-2 text-[11px] text-muted">
+                    Lỗi gần nhất: {job.lastError || job.errorLog}
+                  </p>
                 )}
               </li>
             ))}
@@ -688,6 +1016,116 @@ export function FactoryPanel({
               </li>
             ))}
           </ul>
+        )}
+      </section>
+
+      {/* Publishing Schedule */}
+      <section className="rounded-lg border border-hairline bg-elevated/50 p-5">
+        <div className="mb-4 flex items-center gap-2">
+          <Clock className="h-4 w-4 text-muted" />
+          <h3 className="font-serif text-base font-semibold text-ink">
+            Lịch xuất bản
+          </h3>
+        </div>
+
+        {scheduleLoading ? (
+          <p className="py-4 text-center text-xs text-muted">
+            Đang tải lịch xuất bản...
+          </p>
+        ) : (
+          <div>
+            {scheduleDays.length === 0 ? (
+              <p className="py-4 text-center text-xs text-muted">
+                Chưa có lịch xuất bản nào. Nhấn &quot;Đặt hàng&quot; ở trên để tạo
+                lịch mới.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {scheduleDays.map((day) => (
+                  <div
+                    key={day.date}
+                    className="rounded-lg border border-hairline bg-page p-4"
+                  >
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="font-mono text-sm text-muted">
+                        {new Date(day.date).toLocaleDateString("vi-VN", {
+                          weekday: "short",
+                          year: "numeric",
+                          month: "numeric",
+                          day: "numeric",
+                        })}
+                      </span>
+                      <span className="rounded bg-accent px-2 py-0.5 text-[10px] text-accent-contrast">
+                        {day.empty ? "Trống" : "Có lịch"}
+                      </span>
+                    </div>
+
+                    {!day.empty && (
+                      <div className="space-y-2">
+                        {day.entries.map((entry) => (
+                          <div
+                            key={`${entry.kind}-${entry.novelSlug}-${entry.chapterNumber}`}
+                            className="rounded border border-hairline bg-surface p-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <span className="block font-mono text-xs text-muted">
+                                  {entry.kind === "chapter"
+                                    ? `Chương ${entry.chapterNumber}`
+                                    : `Job Chương ${entry.chapterNumber}`}
+                                </span>
+                                <span className="block font-serif text-sm text-ink">
+                                  {entry.title}
+                                </span>
+                              </div>
+                              <span className="text-[11px] text-muted">
+                                {new Date(entry.publishAt).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })}
+                              </span>
+                            </div>
+                            {entry.kind === "chapter" && (
+                              <div className="mt-2 flex items-center gap-2">
+                                <input
+                                  type="datetime-local"
+                                  value={scheduleDraftAt[entry.chapterNumber] ?? toVietnamDateTimeInput(entry.publishAt)}
+                                  onChange={(e) => setScheduleDraftAt((current) => ({
+                                    ...current,
+                                    [entry.chapterNumber]: e.target.value,
+                                  }))}
+                                  className="min-w-0 flex-1 rounded border border-hairline bg-page px-2 py-1 text-xs text-ink"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={scheduleUpdating}
+                                  onClick={() => handleUpdateSchedule(
+                                    entry.chapterNumber,
+                                    scheduleDraftAt[entry.chapterNumber] ?? toVietnamDateTimeInput(entry.publishAt)
+                                  )}
+                                  className="rounded border border-hairline px-2 py-1 text-xs text-ink disabled:opacity-50 cursor-pointer"
+                                >
+                                  Đổi giờ
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="mt-4 flex justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => void loadSchedule(selectedSlug)}
+                className="inline-flex items-center gap-1 rounded-md border border-hairline px-3 py-1 text-xs text-ink hover:bg-surface cursor-pointer"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Làm mới lịch</span>
+              </button>
+            </div>
+          </div>
         )}
       </section>
     </div>

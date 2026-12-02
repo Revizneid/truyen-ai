@@ -4,6 +4,13 @@ import {
   buildFactoryPrompt,
   cleanGeneratedProse,
   computeScheduledPublishAt,
+  assertFactoryJobTransition,
+  computeNextPublishSlot,
+  evaluateChapterQuality,
+  isValidFactoryJobTransition,
+  parseFactoryChapter,
+  formatVietnamDateKey,
+  parseVietnamLocalInput,
 } from "../src/lib/factory.ts";
 
 describe("story factory helpers", () => {
@@ -47,17 +54,189 @@ describe("story factory helpers", () => {
     assert.equal(cleaned, `# Chương 8: Dư âm\n\nNội dung chính.`);
   });
 
-  it("computes scheduled publish timestamps", () => {
+  it("computes legacy scheduled publish timestamps", () => {
     const base = new Date("2026-11-29T10:00:00.000Z");
     assert.equal(computeScheduledPublishAt(base, 0, 0), null);
-    assert.equal(
-      computeScheduledPublishAt(base, 0, 24),
-      "2026-11-30T10:00:00.000Z"
+    assert.equal(computeScheduledPublishAt(base, 0, 24), "2026-11-30T10:00:00.000Z");
+    assert.equal(computeScheduledPublishAt(base, 1, 24), "2026-12-01T10:00:00.000Z");
+  });
+
+  it("asserts factory job transition", () => {
+    assert.doesNotThrow(() =>
+      assertFactoryJobTransition("pending", "running")
     );
-    assert.equal(
-      computeScheduledPublishAt(base, 1, 24),
-      "2026-12-01T10:00:00.000Z"
+    assert.throws(() =>
+      assertFactoryJobTransition("completed", "pending")
     );
+  });
+
+  it("validates factory job transition", () => {
+    assert.equal(isValidFactoryJobTransition("pending", "running"), true);
+    assert.equal(isValidFactoryJobTransition("completed", "pending"), false);
+  });
+
+  it("parses factory chapter", () => {
+    const parsed = parseFactoryChapter(
+      "# Chương 8: Dư âm\n\nNội dung chính.",
+      8
+    );
+
+    assert.ok(parsed);
+    assert.equal(parsed.title, "Dư âm");
+    assert.deepEqual(parsed.content, ["Nội dung chính."]);
+    assert.equal(parsed.number, 8);
+  });
+
+  it("computes next publish slot", () => {
+    const base = new Date("2026-11-29T10:00:00.000Z");
+    assert.equal(
+      computeNextPublishSlot({ now: base, publishTimeLocal: "20:00", intervalHours: 24 }),
+      "2026-11-29T13:00:00.000Z"
+    );
+  });
+
+  it("evaluates chapter quality", () => {
+    const result = evaluateChapterQuality({
+      title: "# Chương 8: Dư âm",
+      content: "Nội dung chương chất lượng cao.",
+      summary: "Tóm tắt chương có nội dung rõ ràng và đủ ý.",
+      expectedNumber: 8,
+      minWords: 10,
+      maxWords: 100,
+    });
+
+    assert.equal(result.hardErrors.length, 0);
+  });
+});
+
+describe("factory job state and worker helpers", () => {
+  it("allows only declared status transitions", () => {
+    assert.equal(isValidFactoryJobTransition("pending", "running"), true);
+    assert.equal(isValidFactoryJobTransition("running", "pending"), true);
+    assert.equal(isValidFactoryJobTransition("qa_review", "completed"), true);
+    assert.equal(isValidFactoryJobTransition("failed", "pending"), true);
+    assert.equal(isValidFactoryJobTransition("completed", "pending"), false);
+    assert.throws(
+      () => assertFactoryJobTransition("completed", "running"),
+      /Invalid factory job transition/
+    );
+  });
+
+  it("parses a strict factory chapter heading", () => {
+    const parsed = parseFactoryChapter(
+      "# Chương 8: Dư âm Long địa\n\nSáng hôm sau trời quang.",
+      8
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.title, "Dư âm Long địa");
+    assert.deepEqual(parsed.content, ["Sáng hôm sau trời quang."]);
+    assert.equal(parsed.number, 8);
+  });
+
+  it("rejects missing or mismatched chapter heading", () => {
+    assert.equal(parseFactoryChapter("Chương 8\nNội dung.", 8), null);
+    const result = evaluateChapterQuality({
+      title: "# Chương 9: Sai số",
+      content: "Nội dung chương dài đủ câu. ".repeat(60),
+      summary: "Tóm tắt.".repeat(40),
+      expectedNumber: 8,
+      minWords: 100,
+      maxWords: 400,
+    });
+    assert.ok(result.hardErrors.some((issue) => issue.includes("không khớp")));
+  });
+
+  it("passes a complete Vietnamese chapter in range", () => {
+    const body = Array.from({ length: 12 }, (_, i) =>
+      `Câu kể thứ ${i + 1} của Tuệ Minh trong căn phòng yên tĩnh."`
+    ).join(" ");
+    const summary = Array.from({ length: 180 }, (_, i) => `ý${i + 1}`).join(" ");
+    const result = evaluateChapterQuality({
+      title: "# Chương 8: Dư âm",
+      content: body,
+      summary,
+      expectedNumber: 8,
+      minWords: 100,
+      maxWords: 400,
+    });
+    assert.equal(result.hardErrors.length, 0);
+  });
+
+  it("flags truncation and chatbot refusal", () => {
+    const truncated = evaluateChapterQuality({
+      title: "# Chương 8: Dư âm",
+      content: "Tuệ Minh bước tới cửa và dừng lại trước khi " + "một câu chưa hoàn chỉnh ".repeat(20),
+      summary: "Tóm tắt".repeat(180),
+      expectedNumber: 8,
+      minWords: 100,
+      maxWords: 400,
+    });
+    assert.ok(truncated.hardErrors.length > 0);
+
+    const refused = evaluateChapterQuality({
+      title: "# Chương 8: Dư âm",
+      content: "Xin lỗi, tôi không thể viết chương truyện này.",
+      summary: "Tóm tắt",
+      expectedNumber: 8,
+      minWords: 100,
+      maxWords: 400,
+    });
+    assert.ok(refused.hardErrors.some((issue) => issue.includes("từ chối")));
+  });
+
+  it("warns for short, long, duplicate or missing summary content", () => {
+    const result = evaluateChapterQuality({
+      title: "# Chương 8: Dư âm",
+      content: "Dòng lặp lại. Dòng lặp lại.",
+      summary: "",
+      expectedNumber: 8,
+      minWords: 150,
+      maxWords: 400,
+      previousEnding: "Dòng lặp lại.",
+    });
+    assert.ok(result.softWarnings.some((issue) => issue.includes("Số chữ")));
+    assert.ok(result.softWarnings.some((issue) => issue.includes("tóm tắt")));
+
+    const characterResult = evaluateChapterQuality({
+      title: "# Chương 8: Dư âm",
+      content: "Một chương có nội dung đủ dài để kiểm tra quy tắc tóm tắt theo ký tự.",
+      summary: "Tóm tắt ngắn",
+      expectedNumber: 8,
+      minWords: 1,
+      maxWords: 400,
+    });
+    assert.ok(characterResult.softWarnings.some((issue) => issue.includes("ký tự") && issue.includes("150-250")));
+  });
+
+  it("schedules 20:00 Vietnam time and avoids busy slots", () => {
+    const morning = computeNextPublishSlot({
+      now: new Date("2026-11-30T03:00:00.000Z"),
+      publishTimeLocal: "20:00",
+    });
+    assert.equal(morning, "2026-11-30T13:00:00.000Z");
+
+    const busy = computeNextPublishSlot({
+      now: new Date("2026-11-30T03:00:00.000Z"),
+      lastBusyAt: "2026-11-30T13:00:00.000Z",
+      existingPublishAt: ["2026-11-30T13:00:00.000Z"],
+      publishTimeLocal: "20:00",
+    });
+    assert.equal(busy, "2026-12-01T13:00:00.000Z");
+  });
+
+  it("keeps legacy interval-hour scheduling", () => {
+    const slot = computeNextPublishSlot({
+      now: new Date("2026-11-30T10:00:00.000Z"),
+      intervalHours: 24,
+      publishTimeLocal: "20:00",
+    });
+    assert.equal(slot, "2026-11-30T13:00:00.000Z");
+  });
+
+  it("formats Vietnam dates and parses local schedule inputs", () => {
+    assert.equal(formatVietnamDateKey("2026-11-30T13:00:00.000Z"), "2026-11-30");
+    assert.equal(parseVietnamLocalInput("2026-11-30T20:00"), "2026-11-30T13:00:00.000Z");
+    assert.throws(() => parseVietnamLocalInput("invalid"), /publishAt/);
   });
 });
 

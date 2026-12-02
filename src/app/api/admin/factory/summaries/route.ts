@@ -1,11 +1,11 @@
-import { NextResponse } from "next/server";
-import { isAdminOrWorkerAuthenticated } from "@/lib/auth";
+﻿import { NextResponse } from "next/server";
+import { isAdminAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
 import { upsertChapterSummaryDb } from "@/lib/factory-repo";
 import type { ChapterSummary } from "@/types/novel";
 
 export async function POST(req: Request) {
-  if (!(await isAdminOrWorkerAuthenticated(req))) {
+  if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (!isDatabaseConfigured()) {
@@ -32,4 +32,5 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Database error" }, { status: 500 });
   }
 }
+
 

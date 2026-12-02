@@ -1,6 +1,6 @@
 import postgres, { type Sql } from "postgres";
-import { NOVELS } from "@/data/novels";
-import { GENRE_OPTIONS } from "@/lib/novels";
+import { NOVELS } from "../data/novels.ts";
+import { GENRE_OPTIONS } from "./novels.ts";
 
 declare global {
   var __mocvanSql: Sql | undefined;
@@ -12,10 +12,11 @@ export function isDatabaseConfigured(): boolean {
 }
 
 export function getSql(): Sql {
-  const url = process.env.DATABASE_URL?.trim();
-  if (!url) {
+  const configuredUrl = process.env.DATABASE_URL?.trim();
+  if (!configuredUrl) {
     throw new Error("DATABASE_URL is not configured");
   }
+  const url = normalizePostgresUrl(configuredUrl);
   if (!globalThis.__mocvanSql) {
     globalThis.__mocvanSql = postgres(url, {
       max: 5,
@@ -132,7 +133,7 @@ async function initSchemaAndSeed(): Promise<void> {
       enabled BOOLEAN NOT NULL DEFAULT false,
       provider TEXT NOT NULL DEFAULT 'zai-web',
       chat_url TEXT NOT NULL DEFAULT '',
-      auto_publish BOOLEAN NOT NULL DEFAULT true,
+      auto_publish BOOLEAN NOT NULL DEFAULT false,
       publish_interval_hours INTEGER NOT NULL DEFAULT 0,
       min_words INTEGER NOT NULL DEFAULT 1500,
       max_words INTEGER NOT NULL DEFAULT 4000,
@@ -156,6 +157,74 @@ async function initSchemaAndSeed(): Promise<void> {
       finished_at TIMESTAMPTZ
     )
   `;
+
+  await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext('mocvan-factory-sprint2-schema'))`;
+
+    await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS locked_at TIMESTAMPTZ`;
+    await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ`;
+    await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS worker_id TEXT`;
+    await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS runner TEXT NOT NULL DEFAULT 'local'`;
+    await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`;
+    await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS chapter_number INTEGER`;
+    await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS last_error TEXT`;
+    await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ`;
+
+    await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS publish_time_local TEXT NOT NULL DEFAULT '20:00'`;
+    await tx`ALTER TABLE factory_pipelines ALTER COLUMN auto_publish SET DEFAULT false`;
+    await tx`ALTER TABLE chapters ADD COLUMN IF NOT EXISTS source TEXT`;
+
+    await tx`
+      UPDATE factory_jobs
+      SET chapter_number = target_chapter
+      WHERE chapter_number IS NULL
+    `;
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS factory_job_drafts (
+        job_id INTEGER PRIMARY KEY REFERENCES factory_jobs(id) ON DELETE CASCADE,
+        title TEXT NOT NULL DEFAULT '',
+        content JSONB NOT NULL DEFAULT '[]'::jsonb,
+        summary TEXT NOT NULL DEFAULT '',
+        qa_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await tx`
+      CREATE INDEX IF NOT EXISTS factory_jobs_status_retry_idx
+      ON factory_jobs(status, next_retry_at)
+    `;
+
+    const [{ violations }] = await tx<{ violations: number }[]>`
+      SELECT COUNT(*)::int AS violations
+      FROM (
+        SELECT novel_slug, target_chapter
+        FROM factory_jobs
+        WHERE status IN ('pending', 'running', 'qa_review', 'completed')
+        GROUP BY novel_slug, target_chapter
+        HAVING COUNT(*) > 1
+      ) duplicates
+    `;
+
+    if (Number(violations) === 0) {
+      await tx`
+        CREATE UNIQUE INDEX IF NOT EXISTS factory_jobs_active_chapter_unique
+        ON factory_jobs(novel_slug, target_chapter)
+        WHERE status IN ('pending', 'running', 'qa_review', 'completed')
+      `;
+    } else {
+      console.warn("Factory migration: skipped partial UNIQUE index because duplicate active jobs exist.");
+    }
+
+    await tx`
+      CREATE INDEX IF NOT EXISTS factory_jobs_claim_idx
+      ON factory_jobs(status, runner, next_retry_at, created_at, target_chapter)
+    `;
+  }).catch((error) => {
+    console.warn("Factory Sprint 2 schema migration warning:", error instanceof Error ? error.message : "unknown migration error");
+  });
 
   const [{ genreCount }] = await sql<[{ genreCount: string }]>`
     SELECT COUNT(*)::text AS "genreCount" FROM genres
@@ -191,5 +260,17 @@ async function initSchemaAndSeed(): Promise<void> {
         `;
       }
     }
+  }
+}
+
+export function normalizePostgresUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.delete("channel_binding");
+    return parsed.toString();
+  } catch {
+    return url
+      .replace(/([?&])channel_binding=[^&#]*(?:&)?/gi, (match, separator: string) => separator === "?" ? "" : "")
+      .replace(/\?&/, "?");
   }
 }

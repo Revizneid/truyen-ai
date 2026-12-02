@@ -1,6 +1,6 @@
 # Báo cáo Hiện trạng & Phương án Tổng thể: Nhà máy Sáng tác & Đăng truyện Tự động Mộc Văn
 
-**Ngày cập nhật**: 2026-11-29  
+**Ngày cập nhật**: 2026-11-30  
 **Production URL**: https://mocvan.vercel.app  
 **Trang Quản trị / Nhà máy AI**: https://mocvan.vercel.app/admin  
 **Repository**: https://github.com/Revizneid/truyen-ai (nhánh `main`)  
@@ -66,4 +66,17 @@
 ### Sprint 3 — Cloud Cron & Duyệt QA 1-click trên Web
 - Bổ sung `/api/cron/factory` hỗ trợ gọi Z.ai API / Gemini API trực tiếp trên Vercel Cron.
 - Bổ sung nút **Duyệt & Đăng** ngay trên danh sách job `qa_review` và chế độ **Lịch xuất bản 7 ngày tới** trong tab **Nhà máy AI**.
+
+---
+
+## A. Trạng thái Sprint 2–3 đã triển khai
+
+- ✅ Worker local `--watch` claim atomically, lease/heartbeat, submit, retry hạ tầng và phát hành lại job treo.
+- ✅ Provider interface cloud Z.ai API/Gemini; cron 1 lần/ngày cho pipeline `runner='cloud'`.
+- ✅ QA tổng hợp trong một transaction, bản nháp riêng, duyệt/viết lại/từ chối 1-click.
+- ✅ Lịch 7 ngày theo giờ Việt Nam; thay đổi chương hẹn giờ qua route admin và kiểm tra trùng slot/quá khứ.
+- ✅ `autoPublish=false` là mặc định. Chương đạt QA và không auto publish đi vào `qa_review`.
+- ✅ Trường hẹn giờ hiện hành là `publishAt` trong model và `publish_at` trong database. Không dùng tên `scheduledPublishAt` cho Chapter.
+
+Các mục QA retry/cloud cron/local watch đã có source và test; migration database Production chưa được thực hiện trong môi trường chưa xác nhận nhánh thử.
 

@@ -1,15 +1,16 @@
 import { NextResponse } from "next/server";
-import { isAdminOrWorkerAuthenticated } from "@/lib/auth";
+import { isAdminAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
 import {
   deleteFactoryJobDb,
   enqueueFactoryJobsDb,
+  FactoryJobConflictError,
   updateFactoryJobDb,
 } from "@/lib/factory-repo";
 import type { FactoryJobStatus } from "@/types/novel";
 
 export async function POST(req: Request) {
-  if (!(await isAdminOrWorkerAuthenticated(req))) {
+  if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (!isDatabaseConfigured()) {
@@ -19,12 +20,19 @@ export async function POST(req: Request) {
     );
   }
   try {
-    const body = (await req.json()) as { novelSlug?: string; count?: number };
+    const body = (await req.json()) as {
+      novelSlug?: string;
+      count?: number;
+      runner?: "local" | "cloud";
+    };
     if (!body?.novelSlug) {
       return NextResponse.json({ error: "Missing novelSlug" }, { status: 400 });
     }
+    if (body.runner && body.runner !== "local" && body.runner !== "cloud") {
+      return NextResponse.json({ error: "Invalid runner" }, { status: 400 });
+    }
     const count = Math.min(20, Math.max(1, Number(body.count) || 1));
-    const jobs = await enqueueFactoryJobsDb(body.novelSlug, count);
+    const jobs = await enqueueFactoryJobsDb(body.novelSlug, count, body.runner);
     return NextResponse.json({ ok: true, jobs });
   } catch (err) {
     console.error("POST /api/admin/factory/jobs failed:", err);
@@ -33,7 +41,7 @@ export async function POST(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  if (!(await isAdminOrWorkerAuthenticated(req))) {
+  if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (!isDatabaseConfigured()) {
@@ -58,12 +66,15 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("PATCH /api/admin/factory/jobs failed:", err);
+    if (err instanceof FactoryJobConflictError) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
     return NextResponse.json({ error: "Database error" }, { status: 500 });
   }
 }
 
 export async function DELETE(req: Request) {
-  if (!(await isAdminOrWorkerAuthenticated(req))) {
+  if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (!isDatabaseConfigured()) {
