@@ -16,6 +16,7 @@ import {
   FileText,
   History,
   Info,
+  KeyRound,
   ListOrdered,
   LogOut,
   Pencil,
@@ -99,6 +100,12 @@ export function AdminClient({
   >(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [passwordResetConfirm, setPasswordResetConfirm] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -557,6 +564,60 @@ export function AdminClient({
     router.refresh();
   };
 
+  const handleChangePassword = async () => {
+    if (!currentPassword || !newPassword) {
+      showNotice("Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      showNotice("Mật khẩu xác nhận không khớp.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showNotice(data.error || "Không thể đổi mật khẩu.");
+        return;
+      }
+      setPasswordModalOpen(false);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      router.push("/admin/login");
+      router.refresh();
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetPassword = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/auth/reset", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showNotice(data.error || "Không thể reset mật khẩu.");
+        return;
+      }
+      setPasswordResetConfirm(false);
+      setPasswordModalOpen(false);
+      router.push("/admin/login");
+      router.refresh();
+    } catch {
+      showNotice("Không thể kết nối máy chủ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!dbConnected && !hydrated) {
     return (
       <div className="mx-auto w-full max-w-4xl px-4 py-16 text-center text-xs text-muted">
@@ -668,6 +729,20 @@ export function AdminClient({
             >
               <LogOut className="h-3.5 w-3.5" />
               <span>Thoát</span>
+            </button>
+          )}
+
+          {authEnabled && dbConnected && (
+            <button
+              type="button"
+              onClick={() => {
+                setPasswordResetConfirm(false);
+                setPasswordModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-elevated px-3 py-1.5 text-xs text-ink transition-colors hover:bg-surface cursor-pointer"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>Đổi mật khẩu</span>
             </button>
           )}
         </div>
@@ -1245,6 +1320,103 @@ export function AdminClient({
           onClose={() => setRevisionChapterNum(null)}
           onRestore={handleRestoreRevision}
         />
+      )}
+
+      {passwordModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+          <div className="w-full max-w-md rounded-lg border border-hairline bg-elevated p-5 shadow-xl">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <p className="font-mono text-[10px] uppercase tracking-widest text-muted">
+                  Bảo mật quản trị
+                </p>
+                <h2 className="mt-1 font-serif text-lg font-semibold text-ink">
+                  Đổi hoặc reset mật khẩu
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasswordModalOpen(false)}
+                className="rounded-md p-1.5 text-muted hover:bg-surface hover:text-ink cursor-pointer"
+                aria-label="Đóng"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <label className="block text-xs text-muted">
+                Mật khẩu hiện tại
+                <input
+                  type="password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  autoComplete="current-password"
+                  className="mt-1.5 w-full rounded-md border border-hairline bg-page px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
+                />
+              </label>
+              <label className="block text-xs text-muted">
+                Mật khẩu mới
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  autoComplete="new-password"
+                  className="mt-1.5 w-full rounded-md border border-hairline bg-page px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
+                />
+              </label>
+              <label className="block text-xs text-muted">
+                Nhập lại mật khẩu mới
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  autoComplete="new-password"
+                  className="mt-1.5 w-full rounded-md border border-hairline bg-page px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
+                />
+              </label>
+            </div>
+
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-between">
+              {!passwordResetConfirm ? (
+                <button
+                  type="button"
+                  onClick={() => setPasswordResetConfirm(true)}
+                  className="rounded-md border border-hairline px-3 py-2 text-xs text-muted hover:bg-surface hover:text-ink cursor-pointer"
+                >
+                  Reset về ADMIN_PASSWORD
+                </button>
+              ) : (
+                <div className="flex items-center gap-2 text-xs text-ink">
+                  <span>Xác nhận reset?</span>
+                  <button
+                    type="button"
+                    onClick={handleResetPassword}
+                    className="rounded-md bg-accent px-2.5 py-1.5 text-accent-contrast cursor-pointer"
+                  >
+                    Đồng ý
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPasswordResetConfirm(false)}
+                    className="text-muted hover:text-ink cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleChangePassword}
+                disabled={busy}
+                className="rounded-md bg-accent px-4 py-2 text-xs font-medium text-accent-contrast hover:opacity-85 disabled:opacity-60 cursor-pointer"
+              >
+                Lưu mật khẩu mới
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -179,3 +179,7 @@ Kết quả mong đợi:
 - [ ] Worker local watch test được.
 - [ ] Cron thiếu secret/key không có tác dụng phụ.
 - [ ] Public visibility pass QA.
+
+## Thay đổi về bảng credential Admin
+
+- `admin_credentials`: chỉ lưu hash/salt/revision, không lưu mật khẩu rõ; reset về `ADMIN_PASSWORD` không ghi secret ra database.

@@ -3,7 +3,7 @@ import {
   ADMIN_COOKIE_NAME,
   createAdminSessionCookieValue,
   isAdminAuthEnabled,
-  verifyPasswordMatch,
+  verifyAdminPassword,
 } from "@/lib/auth";
 
 export async function POST(req: Request) {
@@ -14,16 +14,15 @@ export async function POST(req: Request) {
   try {
     const body = (await req.json()) as { password?: string };
     const candidate = body.password ?? "";
-    const expected = process.env.ADMIN_PASSWORD?.trim() ?? "";
 
-    if (!verifyPasswordMatch(candidate, expected)) {
+    if (!(await verifyAdminPassword(candidate))) {
       return NextResponse.json(
         { error: "Mật khẩu quản trị không chính xác." },
         { status: 401 }
       );
     }
 
-    const token = createAdminSessionCookieValue();
+    const token = await createAdminSessionCookieValue();
     const res = NextResponse.json({ ok: true, authEnabled: true });
     res.cookies.set(ADMIN_COOKIE_NAME, token, {
       httpOnly: true,

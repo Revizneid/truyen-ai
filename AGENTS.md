@@ -60,6 +60,8 @@ Giữ việc truy cập database trong `src/lib/db.ts` và các repository modul
 - Không trả secret hoặc dữ liệu quản trị trong public route.
 - Mutation `/api/admin/**` phải kiểm tra authentication; route worker dùng `isAdminOrWorkerAuthenticated()` khi được phép.
 - Với route nhận số lượng, giới hạn và validate đầu vào trước khi ghi hàng loạt.
+- Mật khẩu Admin đổi qua giao diện được lưu hash scrypt trong `admin_credentials`; reset trả về `ADMIN_PASSWORD`.
+- Route đổi/reset mật khẩu phải duy trì auth session và vô hiệu session cũ bằng credential revision.
 
 ## Quy tắc xuất bản
 

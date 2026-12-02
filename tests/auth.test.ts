@@ -5,6 +5,8 @@ import {
   signSessionToken,
   verifyPasswordMatch,
   verifySessionToken,
+  hashPassword,
+  verifyStoredPassword,
 } from "../src/lib/auth-token.ts";
 
 describe("admin auth helpers", () => {
@@ -25,6 +27,18 @@ describe("admin auth helpers", () => {
       false
     );
     assert.equal(verifySessionToken("malformed", secret, now), false);
+  });
+
+  it("hashes and verifies stored passwords", () => {
+    const credential = hashPassword("admin-new-secret");
+    assert.equal(
+      verifyStoredPassword("admin-new-secret", credential.hash, credential.salt),
+      true
+    );
+    assert.equal(
+      verifyStoredPassword("wrong-secret", credential.hash, credential.salt),
+      false
+    );
   });
 });
 

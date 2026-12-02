@@ -134,18 +134,19 @@ Database được tự khởi tạo khi repository được gọi và `DATABASE_
 - `factory_pipelines`
 - `factory_jobs`
 - `factory_job_drafts`
+- `admin_credentials`
 
 Nếu database trống, dữ liệu catalog mẫu trong `src/data/novels.ts` được seed lần đầu.
 
 ## Kiểm thử
 
-Hiện có 40 unit test cho auth, helper truyện/catalog, Nhà máy AI và cloud LLM:
+Hiện có 41 unit test cho auth, helper truyện/catalog, Nhà máy AI và cloud LLM:
 
 ```bash
 npm test
 ```
 
-Kết quả kiểm tra lần cuối: 40/40 test pass, ESLint không báo lỗi và Next.js production build thành công.
+Kết quả kiểm tra lần cuối: 41/41 test pass, ESLint không báo lỗi và Next.js production build thành công.
 
 ## Quy ước phát triển
 
@@ -166,3 +167,12 @@ Kết quả kiểm tra lần cuối: 40/40 test pass, ESLint không báo lỗi v
 - ⚠️ Migration/database thật chỉ được chạy sau khi xác nhận Neon branch thử. Không chạy worker/cron migration bằng DATABASE_URL Production.
 
 Vercel Hobby giới hạn cron dày. Dự án chỉ giữ một cron ngày: `0 21 * * *` (04:00 giờ VN). Cron chỉ tạo nháp/QA; thời điểm xuất bản thực tế do `publishAt` quyết định.
+
+## Đổi và reset mật khẩu quản trị
+
+Khi `DATABASE_URL` và `ADMIN_PASSWORD` đều được cấu hình, trang `/admin` có nút **Đổi mật khẩu**:
+
+- Mật khẩu mới tối thiểu 8 ký tự và được lưu dưới dạng hash scrypt + salt trong PostgreSQL.
+- Sau đổi hoặc reset, toàn bộ phiên Admin hiện tại bị vô hiệu và cần đăng nhập lại.
+- **Reset về ADMIN_PASSWORD** xóa override trong database và sử dụng lại giá trị `ADMIN_PASSWORD` trong biến môi trường.
+- Chức năng đổi/reset không hoạt động khi không có PostgreSQL hoặc chưa cấu hình `ADMIN_PASSWORD`.
