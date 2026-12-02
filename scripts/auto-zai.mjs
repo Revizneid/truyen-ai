@@ -232,6 +232,15 @@ async function runWatch(args) {
   const token = process.env.FACTORY_WORKER_TOKEN?.trim();
   if (!token) throw new Error("FACTORY_WORKER_TOKEN is required for --watch.");
 
+  console.log("Checking Factory API and worker authentication...");
+  await workerRequest(
+    args.apiBase,
+    token,
+    "GET",
+    `/api/admin/factory?novelSlug=${encodeURIComponent(args.slug)}&limit=1`
+  );
+  console.log("Factory API authentication and database check passed.");
+
   const workerId = `local-${randomUUID()}`;
   let activeJob = null;
   let stopping = false;
