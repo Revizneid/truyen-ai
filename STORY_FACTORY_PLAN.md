@@ -1,13 +1,13 @@
 # Báo cáo Hiện trạng & Phương án Tổng thể: Nhà máy Sáng tác & Đăng truyện Tự động Mộc Văn
 
-**Ngày cập nhật**: 2026-11-30  
+**Ngày cập nhật**: 2026-12-02  
 **Production URL**: https://mocvan.vercel.app  
 **Trang Quản trị / Nhà máy AI**: https://mocvan.vercel.app/admin  
 **Repository**: https://github.com/Revizneid/truyen-ai (nhánh `main`)  
 
 ---
 
-## 1. Báo cáo Hiện trạng Hệ thống (Đã hoàn thành đến hết Sprint 1)
+## 1. Báo cáo Hiện trạng Hệ thống (Đã hoàn thành Sprint 1–3)
 
 ### 1.1. Hạ tầng Webapp & Database
 - **Frontend & Backend**: Next.js 16.4.6 (App Router, Turbopack), TypeScript, Tailwind CSS v4, deploy trên Vercel (`mocvan`).
@@ -56,16 +56,19 @@
 
 ---
 
-## 3. Lộ trình tiếp theo (Sprint 2 & Sprint 3)
+## 3. Lịch sử triển khai Sprint 2 & Sprint 3
 
-### Sprint 2 — Nâng cấp `auto-zai.mjs` thành Worker kết nối Hàng đợi & QA
-- Thêm chế độ `npm.cmd run auto:zai -- --watch` để worker tự poll `GET /api/admin/factory` (dùng `FACTORY_WORKER_TOKEN`).
-- Tự động lấy `promptUsed` từ job `pending`, chuyển trạng thái sang `running`, gửi lên `chat.z.ai`, chạy `cleanGeneratedProse` + kiểm tra `minWords`/`maxWords`.
-- Nếu đạt QA: đăng chương vào `/api/admin/novels/[slug]/chapters` (kèm `scheduledPublishAt`), yêu cầu Z.ai tóm tắt ngắn chương vừa viết để lưu vào `/api/admin/factory/summaries`, và đánh dấu job `completed`.
+Các hạng mục dưới đây là kế hoạch đã được triển khai, giữ lại để theo dõi phạm vi và quyết định kỹ thuật:
 
-### Sprint 3 — Cloud Cron & Duyệt QA 1-click trên Web
-- Bổ sung `/api/cron/factory` hỗ trợ gọi Z.ai API / Gemini API trực tiếp trên Vercel Cron.
-- Bổ sung nút **Duyệt & Đăng** ngay trên danh sách job `qa_review` và chế độ **Lịch xuất bản 7 ngày tới** trong tab **Nhà máy AI**.
+### Sprint 2 — Worker hàng đợi & QA (đã triển khai)
+- Chế độ `npm.cmd run auto:zai -- --watch` poll và claim job qua worker API bằng `FACTORY_WORKER_TOKEN`.
+- Job đi qua lease, heartbeat, submit, retry hạ tầng và phát hành lại khi hết lease.
+- Kết quả QA được nộp qua API; server tạo draft/chương/tóm tắt trong transaction.
+
+### Sprint 3 — Cloud Cron & Duyệt QA 1-click (đã triển khai)
+- `/api/cron/factory` hỗ trợ provider Z.ai API / Gemini API và chạy theo cron Vercel.
+- Trang quản trị hỗ trợ duyệt, viết lại và từ chối bản nháp QA 1-click.
+- Lịch xuất bản 7 ngày dùng giờ Việt Nam và trường `publishAt` thống nhất.
 
 ---
 

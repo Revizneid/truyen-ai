@@ -73,13 +73,14 @@ Giữ việc truy cập database trong `src/lib/db.ts` và các repository modul
 
 Trạng thái hiện tại:
 
-- Đã có Story Bible, pipeline, chapter summary và factory job trong database.
+- Đã có Story Bible, pipeline, chapter summary, factory job và factory job draft trong database.
 - Đã có prompt context ghép Bible, 5 summary gần nhất và đoạn cuối chương trước.
-- Đã có enqueue, xem/xóa/chạy lại job và lưu summary thủ công.
-- `scripts/auto-zai.mjs` hiện là MVP ghi chương trực tiếp; chưa phải worker hoàn chỉnh poll `factory_jobs`.
-- Khi phát triển tiếp, bảo toàn các trạng thái `pending`, `running`, `qa_review`, `completed`, `failed`.
-- Tính năng QA chưa hoàn chỉnh; không tuyên bố hoặc gọi tự động publish trước khi implement QA thực sự.
-- Sprint 3 cloud cron/API vẫn chưa tồn tại trong source hiện tại.
+- Đã có enqueue, xem/xóa/chạy lại job, lease/heartbeat/submit worker và lưu summary.
+- `scripts/auto-zai.mjs` hỗ trợ chế độ cũ ghi trực tiếp và chế độ `--watch` claim job qua API.
+- Đã có QA, bản nháp, duyệt/viết lại/từ chối 1-click và provider cloud Z.ai/Gemini.
+- `pending`, `running`, `qa_review`, `completed`, `failed` là các trạng thái cần bảo toàn.
+- `autoPublish=false` là mặc định; không tuyên bố hay gọi tự động publish khi pipeline chưa bật auto publish.
+- Cron cloud/API đã tồn tại trong source; migration Production chỉ thực hiện sau khi xác nhận trên Neon branch thử.
 
 Khi implement worker:
 
@@ -116,9 +117,12 @@ Trên PowerShell Windows, có thể dùng `npm.cmd test`, `npm.cmd run lint` và
 - `ADMIN_PASSWORD`
 - `ADMIN_SESSION_SECRET`
 - `FACTORY_WORKER_TOKEN`
-- `ZAI_CHAT_URL`
-- `ZAI_NOVEL_SLUG`
-- `CHROME_CDP_URL`
+- `CRON_SECRET`
+- `ZAI_API_KEY`
+- `GEMINI_API_KEY`
+- `LEASE_MINUTES`
+- `MAX_ATTEMPTS`
+- `FACTORY_CLOUD_PROVIDER`
 
 Không commit `.env.local`, token, cookie hoặc chuỗi kết nối database.
 

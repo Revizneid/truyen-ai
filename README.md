@@ -34,13 +34,14 @@
 
 Trạng thái triển khai hiện tại:
 
-- ✅ Schema PostgreSQL cho Bible, pipeline, summary và job.
+- ✅ Schema PostgreSQL cho Bible, pipeline, summary, job và bản nháp QA.
 - ✅ Ghép prompt từ Bible, năm tóm tắt gần nhất và đoạn cuối chương trước.
-- ✅ REST API quản lý pipeline, Bible, job và summary.
-- ✅ UI admin lập hàng đợi và xem prompt.
-- ⚠️ Worker Z.ai local hiện ghi chương trực tiếp vào PostgreSQL, chưa poll đầy đủ `factory_jobs`.
-- ⚠️ Hàng đợi có lịch xuất bản nhưng luồng worker chưa hoàn chỉnh.
-- ❌ Chưa có cron cloud, QA retry tự động hoặc duyệt QA 1-click.
+- ✅ REST API quản lý pipeline, Bible, job, summary và worker claim/heartbeat/submit.
+- ✅ UI admin lập hàng đợi, xem prompt, duyệt/viết lại/từ chối bản nháp và xem lịch xuất bản.
+- ✅ Worker Z.ai local hỗ trợ chế độ `--watch` với lease, heartbeat và nộp kết quả qua API.
+- ✅ Provider cloud Z.ai API/Gemini và cron Vercel `/api/cron/factory`.
+- ✅ Lịch xuất bản 7 ngày theo giờ Việt Nam; `autoPublish=false` mặc định.
+- ⚠️ Migration database Production chỉ chạy sau kiểm tra trên Neon branch thử.
 
 Các trạng thái job: `pending`, `running`, `qa_review`, `completed`, `failed`.
 
@@ -120,18 +121,6 @@ Các tùy chọn script: `--slug`, `--chat-url`, `--cdp-url`, `--count`, `--prom
 
 Chế độ thường giữ hành vi cũ có thể ghi trực tiếp. Chế độ `--watch` chỉ claim job `local`, không đọc hoặc ghi PostgreSQL trực tiếp; server nhận submit qua worker API, chạy QA và viết chapter/draft/summary trong transaction.
 
-Cảnh báo: chế độ `--watch` không đọc và không sử dụng `DATABASE_URL`, chỉ cần `--api-base` và `FACTORY_WORKER_TOKEN`. Chế độ không `--watch` (chế độ cũ) vẫn ghi thẳng PostgreSQL và bắt buộc `DATABASE_URL` trong `.env.local` hoặc environment khi chạy.
-
-```powershell
-npm.cmd run auto:zai -- --watch --once
-npm.cmd run auto:zai -- --watch --api-base https://mocvan.vercel.app --poll-seconds 15 --max-jobs 5
-npm.cmd run auto:zai -- --watch --dry-run --once
-```
-
-Cần `FACTORY_WORKER_TOKEN` trong `.env.local` ở chế độ watch thật. `--watch --dry-run` không cần token và không claim/nộp job.
-
-Script hiện lấy số chương tiếp theo từ PostgreSQL, yêu cầu Z.ai sinh nội dung, parse tiêu đề/nội dung rồi ghi chương. Luồng này chưa tự lấy và cập nhật `pending` jobs trong hàng đợi.
-
 ## Database
 
 Database được tự khởi tạo khi repository được gọi và `DATABASE_URL` đã được cấu hình. Các bảng chính:
@@ -144,18 +133,19 @@ Database được tự khởi tạo khi repository được gọi và `DATABASE_
 - `chapter_summaries`
 - `factory_pipelines`
 - `factory_jobs`
+- `factory_job_drafts`
 
 Nếu database trống, dữ liệu catalog mẫu trong `src/data/novels.ts` được seed lần đầu.
 
 ## Kiểm thử
 
-Hiện có 37 unit test cho auth, helper truyện/catalog và Nhà máy AI:
+Hiện có 40 unit test cho auth, helper truyện/catalog, Nhà máy AI và cloud LLM:
 
 ```bash
 npm test
 ```
 
-Kết quả kiểm tra gần nhất: 37/37 test pass và ESLint không báo lỗi.
+Kết quả kiểm tra lần cuối: 40/40 test pass, ESLint không báo lỗi và Next.js production build thành công.
 
 ## Quy ước phát triển
 

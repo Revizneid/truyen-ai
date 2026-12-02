@@ -1,6 +1,6 @@
 # Báo cáo hoàn thiện Mộc Văn — Admin Giai đoạn 1, 2 & 3
 
-**Ngày cập nhật**: 2026-11-29  
+**Ngày cập nhật**: 2026-12-02  
 **Repository**: https://github.com/Revizneid/truyen-ai (nhánh `main`)  
 **Production URL**: https://mocvan.vercel.app  
 **Trang Quản trị**: https://mocvan.vercel.app/admin  
@@ -34,6 +34,6 @@
 ---
 
 ## 4. Kết quả kiểm thử
-- `npm.cmd test`: **16/16** unit test pass (`tests/novels.test.ts`, `tests/auth.test.ts`).
+- `npm.cmd test`: **40/40** unit test pass (`tests/novels.test.ts`, `tests/auth.test.ts`, `tests/factory.test.ts`, `tests/factory-integration.test.ts`, `tests/llm-provider.test.ts`).
 - `npm.cmd run lint`: **0 lỗi**.
 - `npm.cmd run build`: Build production Next.js 16.4.6 thành công.
