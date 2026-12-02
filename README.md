@@ -118,7 +118,9 @@ npm.cmd run auto:zai -- --count 1 --slug vox-famiglia
 
 Các tùy chọn script: `--slug`, `--chat-url`, `--cdp-url`, `--count`, `--prompt`, `--draft`, `--dry-run`, `--timeout-ms` (mặc định 300.000 ms), `--watch`, `--api-base`, `--poll-seconds`, `--max-jobs`, `--once`. Script không gọi `browser.close()` và chỉ ngắt kết nối Playwright/CDP khi process kết thúc, không đóng Chrome của bạn.
 
-Chế độ thường giữ hành vi cũ có thể ghi trực tiếp. Chế độ `--watch` chỉ claim job `local`, không ghi PostgreSQL trực tiếp; server nhận submit qua worker API, chạy QA và viết chapter/draft/summary trong transaction.
+Chế độ thường giữ hành vi cũ có thể ghi trực tiếp. Chế độ `--watch` chỉ claim job `local`, không đọc hoặc ghi PostgreSQL trực tiếp; server nhận submit qua worker API, chạy QA và viết chapter/draft/summary trong transaction.
+
+Cảnh báo: chế độ `--watch` không đọc và không sử dụng `DATABASE_URL`, chỉ cần `--api-base` và `FACTORY_WORKER_TOKEN`. Chế độ không `--watch` (chế độ cũ) vẫn ghi thẳng PostgreSQL và bắt buộc `DATABASE_URL` trong `.env.local` hoặc environment khi chạy.
 
 ```powershell
 npm.cmd run auto:zai -- --watch --once
