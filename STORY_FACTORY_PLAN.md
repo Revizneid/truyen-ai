@@ -80,6 +80,8 @@ Các hạng mục dưới đây là kế hoạch đã được triển khai, gi�
 - ✅ Lịch 7 ngày theo giờ Việt Nam; thay đổi chương hẹn giờ qua route admin và kiểm tra trùng slot/quá khứ.
 - ✅ `autoPublish=false` là mặc định. Chương đạt QA và không auto publish đi vào `qa_review`.
 - ✅ Trường hẹn giờ hiện hành là `publishAt` trong model và `publish_at` trong database. Không dùng tên `scheduledPublishAt` cho Chapter.
+- ✅ Huyền Sử Gia Tộc (`vox-famiglia`) được khởi tạo Story Bible tối thiểu và pipeline `zai-web` an toàn.
+- ✅ Pipeline mặc định: giờ xuất bản 20:00, `autoPublish=false`, QA duyệt thủ công.
 
 Các mục QA retry/cloud cron/local watch đã có source và test; migration database Production chưa được thực hiện trong môi trường chưa xác nhận nhánh thử.
 

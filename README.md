@@ -176,3 +176,23 @@ Khi `DATABASE_URL` và `ADMIN_PASSWORD` đều được cấu hình, trang `/adm
 - Sau đổi hoặc reset, toàn bộ phiên Admin hiện tại bị vô hiệu và cần đăng nhập lại.
 - **Reset về ADMIN_PASSWORD** xóa override trong database và sử dụng lại giá trị `ADMIN_PASSWORD` trong biến môi trường.
 - Chức năng đổi/reset không hoạt động khi không có PostgreSQL hoặc chưa cấu hình `ADMIN_PASSWORD`.
+
+### Triển khai Huyền Sử Gia Tộc
+
+Khi database được kết nối, migration tự khởi tạo cấu hình an toàn cho truyện `vox-famiglia`:
+
+- `zai-web` local worker;
+- `enabled=true`;
+- `autoPublish=false`;
+- lịch hẹn mặc định 20:00 theo giờ Việt Nam;
+- mục tiêu 1.500–4.000 chữ;
+- tạo Story Bible tối thiểu để Admin tiếp tục điền lore, nhân vật và arc.
+
+Khởi động worker local:
+
+```powershell
+chrome.exe --remote-debugging-port=9222
+npm.cmd run auto:zai -- --watch --once
+```
+
+Worker sử dụng Z.ai chat mặc định của truyện. Job chỉ vào `qa_review` hoặc bản nháp khi đạt QA; Admin cần duyệt thủ công trước khi xuất bản.

@@ -271,6 +271,54 @@ async function initSchemaAndSeed(): Promise<void> {
       }
     }
   }
+
+  await sql`
+    INSERT INTO story_bibles (
+      novel_slug,
+      world_rules,
+      characters,
+      plot_outline,
+      style_guide,
+      current_arc,
+      target_words
+    )
+    SELECT
+      'vox-famiglia',
+      '',
+      '',
+      'Tiếp nối cốt truyện từ chương mới nhất và tránh làm thay đổi các sự kiện đã xuất bản.',
+      'Viết tiếng Việt văn chương liền mạch, nhất quán nhân vật và bố cục truyện.',
+      'Tiếp tục arc hiện tại sau chương mới nhất.',
+      2500
+    WHERE EXISTS (SELECT 1 FROM novels WHERE slug = 'vox-famiglia')
+    ON CONFLICT (novel_slug) DO NOTHING
+  `;
+
+  await sql`
+    INSERT INTO factory_pipelines (
+      novel_slug,
+      enabled,
+      provider,
+      chat_url,
+      auto_publish,
+      publish_interval_hours,
+      publish_time_local,
+      min_words,
+      max_words
+    )
+    SELECT
+      'vox-famiglia',
+      true,
+      'zai-web',
+      'https://chat.z.ai/c/838cfb03-6604-4356-afcf-2cb41f9753b9',
+      false,
+      24,
+      '20:00',
+      1500,
+      4000
+    WHERE EXISTS (SELECT 1 FROM novels WHERE slug = 'vox-famiglia')
+    ON CONFLICT (novel_slug) DO NOTHING
+  `;
 }
 
 export function normalizePostgresUrl(url: string): string {
