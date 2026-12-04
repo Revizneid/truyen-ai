@@ -128,28 +128,18 @@ function parseChapterOutput(rawText, fallbackNumber, isPublished) {
 }
 
 async function getLatestAssistantText(page) {
-  return page.evaluate((selector) => {
-    const candidates = Array.from(document.querySelectorAll(selector));
+  return page.evaluate((assistantCandidates) => {
+    const explicit = Array.from(document.querySelectorAll('[data-message-author-role="assistant"]'))
+      .map((node) => (node.innerText || node.textContent || "").trim())
+      .filter((text) => text.length > 0);
+    if (explicit.length > 0) return explicit[explicit.length - 1];
+
+    const candidates = Array.from(document.querySelectorAll(assistantCandidates));
     const texts = candidates
       .map((node) => (node.innerText || node.textContent || "").trim())
       .filter((text) => text.length > 0);
-    if (texts.length === 0) return "";
-
-    return texts.sort((a, b) => b.length - a.length)[0] === texts[texts.length - 1]
-      ? texts[texts.length - 1]
-      : texts[texts.length - 1];
-  }, `${ZAI_DOM.assistantCandidates}, [data-message-author-role="assistant"] [data-message-part], [class*="message-content"]`);
-}
-
-async function isZaiSendReady(page) {
-  return page.evaluate(() => {
-    const send = Array.from(document.querySelectorAll('button')).find((button) => {
-      const label = (button.getAttribute("aria-label") || button.innerText || "").toLowerCase();
-      return /send message|send a message|gửi|submit/.test(label);
-    });
-    if (!send) return false;
-    return !send.hasAttribute("disabled") && !(send instanceof HTMLButtonElement && send.disabled);
-  });
+    return texts.length > 0 ? texts[texts.length - 1] : "";
+  }, ZAI_DOM.assistantCandidates);
 }
 
 async function waitForZaiResponse(page, previousText, timeoutMs = 300_000) {
@@ -161,10 +151,6 @@ async function waitForZaiResponse(page, previousText, timeoutMs = 300_000) {
   while (Date.now() - start < timeoutMs) {
     await page.waitForTimeout(1500);
     const currentText = await getLatestAssistantText(page);
-    const stopVisible = await page
-      .locator(ZAI_DOM.stopButton)
-      .isVisible()
-      .catch(() => false);
 
     if (ZAI_DOM.loginText.test(currentText)) {
       throw new Error("LOGIN_REQUIRED: Phiên Z.ai đã hết hạn hoặc yêu cầu đăng nhập.");
@@ -173,17 +159,13 @@ async function waitForZaiResponse(page, previousText, timeoutMs = 300_000) {
       throw new Error("RATE_LIMITED: Z.ai đang giới hạn yêu cầu.");
     }
 
-    const sendReady = await isZaiSendReady(page);
-
     if (currentText && currentText !== lastText) {
       lastText = currentText;
       stableSince = Date.now();
     } else if (
       currentText &&
       currentText !== previousText &&
-      !stopVisible &&
-      sendReady &&
-      Date.now() - stableSince >= 6000
+      Date.now() - stableSince >= 8000
     ) {
       return currentText;
     }
