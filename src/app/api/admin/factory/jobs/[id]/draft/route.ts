@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/auth";
-import { ensureSchema, getSql, isDatabaseConfigured } from "@/lib/db";
-import { approveFactoryDraftDb, rejectFactoryDraftDb, rewriteFactoryDraftDb, FactoryJobConflictError } from "@/lib/factory-repo";
+import { isDatabaseConfigured } from "@/lib/db";
+import {
+  approveFactoryDraftDb,
+  FactoryJobConflictError,
+  getFactoryDraftContextDb,
+  rejectFactoryDraftDb,
+  rewriteFactoryDraftDb,
+} from "@/lib/factory-repo";
 import { revalidatePath } from "next/cache";
 
 export async function GET(
@@ -21,45 +27,21 @@ export async function GET(
     if (!Number.isInteger(jobId) || jobId <= 0) {
       return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
     }
-    await ensureSchema();
-    const sql = getSql();
-    const [draft] = await sql<
-      Array<{
-        job_id: number;
-        title: string;
-        content: string[] | string;
-        summary: string;
-        qa_json: string | Record<string, unknown>;
-        created_at: Date | string;
-        updated_at: Date | string;
-      }>
-    >`SELECT * FROM factory_job_drafts WHERE job_id = ${jobId}`;
-
-    if (!draft) {
+    const result = await getFactoryDraftContextDb(jobId);
+    if (!result) {
       return NextResponse.json({ draft: null }, { status: 404 });
     }
-
-    let content: string[] = [];
-    if (Array.isArray(draft.content)) content = draft.content;
-    else {
-      try {
-        const parsed = JSON.parse(draft.content);
-        content = Array.isArray(parsed) ? parsed : [];
-      } catch {
-        content = [];
-      }
-    }
-
-    const qa = typeof draft.qa_json === "string" ? JSON.parse(draft.qa_json) : draft.qa_json;
     return NextResponse.json({
-      draft: {
-        jobId: draft.job_id,
-        title: draft.title,
-        content,
-        summary: draft.summary,
-        qaJson: qa,
-        createdAt: draft.created_at instanceof Date ? draft.created_at.toISOString() : String(draft.created_at),
-        updatedAt: draft.updated_at instanceof Date ? draft.updated_at.toISOString() : String(draft.updated_at),
+      draft: result.draft,
+      context: {
+        novelSlug: result.context.novelSlug,
+        novelTitle: result.context.novelTitle,
+        targetChapter: result.context.targetChapter,
+        status: result.context.status,
+        previousEnding: result.context.previousEnding,
+        targetWords: result.context.targetWords,
+        minWords: result.context.minWords,
+        maxWords: result.context.maxWords,
       },
     });
   } catch (error) {

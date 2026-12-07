@@ -297,6 +297,51 @@ export function buildWordCountRevisionPrompt(options: {
   ].join("\n\n");
 }
 
+export function buildDraftPolishPrompt(options: {
+  novelTitle: string;
+  targetChapter: number;
+  targetWords: number;
+  minWords: number;
+  maxWords: number;
+  instruction: string;
+  currentTitle: string;
+  currentContent: string;
+  bible?: StoryBible | null;
+  previousEnding?: string;
+}): string {
+  const sections: string[] = [
+    `Hãy biên tập và chỉnh sửa bản nháp Chương ${options.targetChapter} của truyện "${options.novelTitle}" theo ĐÚNG chỉ dẫn của biên tập viên dưới đây.`,
+    `Yêu cầu chỉnh sửa từ biên tập viên:\n${options.instruction.trim()}`,
+    `Nguyên tắc biên tập bắt buộc:\n- Giữ nguyên những cảnh/chi tiết tốt không mâu thuẫn với yêu cầu.\n- Đảm bảo tính nhất quán về tên nhân vật, xưng hô, bối cảnh và mạch truyện.\n- Độ dài mục tiêu khoảng ${options.targetWords.toLocaleString("vi-VN")} chữ (nên nằm trong khoảng ${options.minWords.toLocaleString("vi-VN")}–${options.maxWords.toLocaleString("vi-VN")} chữ, trừ khi chỉ dẫn yêu cầu khác).\n- Dòng đầu tiên giữ định dạng: # Chương ${options.targetChapter}: <Tiêu đề chương>\n- Chỉ trả về toàn văn chương đã biên tập hoàn chỉnh, không giải thích hay thêm lời chào.`,
+  ];
+
+  if (options.bible) {
+    const bibleSummary = [
+      options.bible.worldRules && `- Quy tắc thế giới: ${options.bible.worldRules}`,
+      options.bible.characters && `- Nhân vật & xưng hô: ${options.bible.characters}`,
+      options.bible.styleGuide && `- Văn phong: ${options.bible.styleGuide}`,
+      options.bible.currentArc && `- Arc hiện tại: ${options.bible.currentArc}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    if (bibleSummary) {
+      sections.push(`## Tham chiếu Story Bible\n${bibleSummary}`);
+    }
+  }
+
+  if (options.previousEnding?.trim()) {
+    sections.push(
+      `## Kết thúc Chương ${options.targetChapter - 1} (để giữ móc nối đầu chương)\n${options.previousEnding.trim()}`
+    );
+  }
+
+  sections.push(
+    `## Bản nháp hiện tại (${options.currentTitle || `Chương ${options.targetChapter}`})\n${options.currentContent}`
+  );
+
+  return sections.join("\n\n");
+}
+
 export const FACTORY_WRITER_SYSTEM_INSTRUCTION =
   "Bạn là tiểu thuyết gia tiếng Việt chuyên nghiệp đang viết tiếp một bộ truyện dài kỳ. Hãy tuân thủ chặt chẽ Story Bible, trí nhớ tóm tắt các chương trước và nối mạch trực tiếp từ đoạn kết chương liền trước. Không bịa mâu thuẫn với sự kiện đã xảy ra, không thêm lời chào, ghi chú hậu trường hay giải thích ngoài nội dung chương.";
 

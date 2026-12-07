@@ -1,6 +1,7 @@
 import {
   buildChapterOutlinePrompt,
   buildChapterSummaryPrompt,
+  buildDraftPolishPrompt,
   buildStoryBibleSyncPrompt,
   buildWordCountRevisionPrompt,
   countVietnameseWords,
@@ -12,8 +13,11 @@ import {
   parseStoryBibleSyncOutput,
 } from "./factory.ts";
 import {
+  applyPolishedDraftDb,
   claimFactoryJobDb,
+  FactoryJobConflictError,
   failFactoryJobInfraDb,
+  getFactoryDraftContextDb,
   getFactoryOverviewFromStore,
   submitJobResultDb,
   upsertChapterSummaryDb,
@@ -79,32 +83,35 @@ export async function runSingleCloudFactoryJob(options: {
 
   const timeoutMs = options.timeoutMs ?? 120_000;
   try {
-    // Step 1: Outline Planner — locks scene structure and word budget before full prose generation.
-    const outlinePrompt = buildChapterOutlinePrompt({
-      novelTitle: job.novelSlug,
-      targetChapter: job.targetChapter,
-      targetWords: job.targetWords,
-      minWords: job.minWords,
-      maxWords: job.maxWords,
-      structureGuide: job.structureGuide,
-      contextPrompt: job.promptUsed,
-    });
+    let outline = "";
+    if (job.productionMode === "studio-quality") {
+      // Step 1 (Studio Quality): Outline Planner — locks scene structure and word budget before full prose generation.
+      const outlinePrompt = buildChapterOutlinePrompt({
+        novelTitle: job.novelSlug,
+        targetChapter: job.targetChapter,
+        targetWords: job.targetWords,
+        minWords: job.minWords,
+        maxWords: job.maxWords,
+        structureGuide: job.structureGuide,
+        contextPrompt: job.promptUsed,
+      });
 
-    const outline = await utilityProvider
-      .generate(outlinePrompt, {
-        signal: options.signal,
-        timeoutMs: Math.min(timeoutMs, 45_000),
-        systemInstruction:
-          "Bạn là biên tập viên lập dàn ý tiểu thuyết tiếng Việt. Hãy lập dàn ý phân cảnh chặt chẽ, giữ đúng mạch truyện và phân bổ số chữ chuẩn.",
-        temperature: 0.4,
-        maxOutputTokens: 2048,
-        thinkingBudget: 512,
-      })
-      .catch(() => "");
+      outline = await utilityProvider
+        .generate(outlinePrompt, {
+          signal: options.signal,
+          timeoutMs: Math.min(timeoutMs, 45_000),
+          systemInstruction:
+            "Bạn là biên tập viên lập dàn ý tiểu thuyết tiếng Việt. Hãy lập dàn ý phân cảnh chặt chẽ, giữ đúng mạch truyện và phân bổ số chữ chuẩn.",
+          temperature: 0.4,
+          maxOutputTokens: 2048,
+          thinkingBudget: 512,
+        })
+        .catch(() => "");
+    }
 
     const writerPrompt = outline.trim()
       ? `${job.promptUsed}\n\n## Dàn ý phân cảnh bắt buộc cho Chương ${job.targetChapter}\n${outline.trim()}`
-      : job.promptUsed;
+      : `${job.promptUsed}\n\n## Lưu ý chế độ viết\nTuân thủ ${job.structureGuide || "cấu trúc phân cảnh của truyện"}, đạt khoảng ${job.targetWords.toLocaleString("vi-VN")} chữ (${job.minWords.toLocaleString("vi-VN")}–${job.maxWords.toLocaleString("vi-VN")} chữ).`;
 
     // Step 2: Writer — generates full chapter using multi-tier context + outline.
     const rawChapter = await writerProvider.generate(writerPrompt, {
@@ -214,7 +221,7 @@ export async function runSingleCloudFactoryJob(options: {
 
 export async function pickAvailableCloudProvider(
   preferred?: FactoryProvider,
-  options?: { role?: "writer" | "utility"; taskType?: string; novelSlug?: string }
+  options?: { role?: "writer" | "utility"; taskType?: string; novelSlug?: string; jobId?: number }
 ): Promise<{
   providerType: "gemini" | "zai-api";
   provider: LlmProvider;
@@ -415,5 +422,129 @@ export async function syncNovelMemoryWithCloud(options: {
     cleanSummaryCount,
     corruptedCount,
     remainingCount,
+  };
+}
+
+export async function polishJobDraftWithCloud(options: {
+  jobId: number;
+  instruction: string;
+  currentTitle?: string;
+  currentContent?: string[];
+  preferredProvider?: FactoryProvider;
+  signal: AbortSignal;
+  timeoutMs?: number;
+}): Promise<{
+  title: string;
+  content: string[];
+  summary: string;
+  qaJson: Record<string, unknown>;
+  qaScore: number;
+  qaNotes: string;
+  providerUsed: "gemini" | "zai-api";
+  modelUsed?: string;
+  keyUsed?: string;
+}> {
+  const ctx = await getFactoryDraftContextDb(options.jobId);
+  if (!ctx) {
+    throw new FactoryJobConflictError("Không tìm thấy bản nháp cho job này.");
+  }
+  if (ctx.context.status !== "qa_review") {
+    throw new FactoryJobConflictError("Chỉ có thể biên tập AI khi job ở trạng thái qa_review.");
+  }
+
+  const pickedWriter = await pickAvailableCloudProvider(options.preferredProvider, {
+    role: "writer",
+    taskType: "polish",
+    novelSlug: ctx.context.novelSlug,
+    jobId: options.jobId,
+  });
+  if (!pickedWriter) {
+    throw new Error("Chưa cấu hình API key cloud (Gemini hoặc Z.ai API).");
+  }
+  const utilityProvider =
+    (await resolveCloudProviderWithPool(pickedWriter.providerType, {
+      role: "utility",
+      taskType: "summary",
+      novelSlug: ctx.context.novelSlug,
+      jobId: options.jobId,
+    })) ?? pickedWriter.provider;
+
+  const baseTitle = options.currentTitle?.trim() || ctx.draft.title;
+  const baseParagraphs =
+    options.currentContent && options.currentContent.length > 0
+      ? options.currentContent.map((p) => p.trim()).filter(Boolean)
+      : ctx.draft.content;
+
+  const polishPrompt = buildDraftPolishPrompt({
+    novelTitle: ctx.context.novelTitle,
+    targetChapter: ctx.context.targetChapter,
+    targetWords: ctx.context.targetWords,
+    minWords: ctx.context.minWords,
+    maxWords: ctx.context.maxWords,
+    instruction: options.instruction,
+    currentTitle: baseTitle,
+    currentContent: baseParagraphs.join("\n\n"),
+    bible: ctx.context.bible,
+    previousEnding: ctx.context.previousEnding,
+  });
+
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  const rawPolished = await pickedWriter.provider.generate(polishPrompt, {
+    signal: options.signal,
+    timeoutMs,
+    systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
+    temperature: 0.65,
+    maxOutputTokens: 16384,
+    thinkingBudget: 1024,
+  });
+
+  const normalized = normalizeFactoryChapterOutput(
+    rawPolished,
+    ctx.context.targetChapter
+  );
+  const parsed = parseFactoryChapter(normalized, ctx.context.targetChapter);
+  if (!parsed || parsed.content.length === 0) {
+    throw new Error("AI không trả về nội dung chương hợp lệ sau khi biên tập.");
+  }
+
+  const nextTitle = parsed.title
+    ? `# Chương ${ctx.context.targetChapter}: ${parsed.title}`
+    : baseTitle;
+
+  const summaryPrompt = buildChapterSummaryPrompt({
+    chapterNumber: ctx.context.targetChapter,
+    title: parsed.title,
+    chapterText: normalized || rawPolished,
+  });
+
+  const rawSummary = await utilityProvider
+    .generate(summaryPrompt, {
+      signal: options.signal,
+      timeoutMs: Math.min(timeoutMs, 60_000),
+      temperature: 0.3,
+      maxOutputTokens: 4096,
+      thinkingBudget: 0,
+      responseMimeType: "application/json",
+    })
+    .catch(() => "");
+
+  const structured = rawSummary
+    ? parseChapterSummaryOutput(rawSummary)
+    : { summary: ctx.draft.summary, keyEvents: "", characterStates: "" };
+
+  const saved = await applyPolishedDraftDb(options.jobId, {
+    instruction: options.instruction,
+    title: nextTitle,
+    content: parsed.content,
+    summary: structured.summary || ctx.draft.summary,
+    keyEvents: structured.keyEvents,
+    characterStates: structured.characterStates,
+  });
+
+  return {
+    ...saved,
+    providerUsed: pickedWriter.providerType,
+    modelUsed: pickedWriter.provider.getLastUsedModel?.(),
+    keyUsed: pickedWriter.provider.getLastUsedKeyLabel?.(),
   };
 }

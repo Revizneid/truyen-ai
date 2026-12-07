@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildChapterOutlinePrompt,
   buildChapterSummaryPrompt,
+  buildDraftPolishPrompt,
   buildFactoryPrompt,
   buildStoryBibleSyncPrompt,
   buildWordCountRevisionPrompt,
@@ -406,6 +407,36 @@ describe("factory job state and worker helpers", () => {
     });
     assert.ok(revisionPrompt.includes("5.258"));
     assert.ok(revisionPrompt.includes("4.000"));
+  });
+
+  it("builds targeted draft polish prompts with bible and previous ending", () => {
+    const prompt = buildDraftPolishPrompt({
+      novelTitle: "Huyền Sử Gia Tộc",
+      targetChapter: 22,
+      targetWords: 2500,
+      minWords: 1500,
+      maxWords: 4000,
+      instruction: "Sửa xưng hô giữa Tuệ Minh và LẠC ở đoạn cuối.",
+      currentTitle: "# Chương 22: Dấu vết cũ",
+      currentContent: "Đoạn một.\n\nĐoạn hai.",
+      bible: {
+        novelSlug: "vox-famiglia",
+        worldRules: "Long địa ghi ký ức.",
+        characters: "Tuệ Minh, LẠC",
+        plotOutline: "",
+        styleGuide: "Tiết chế tính từ.",
+        currentArc: "Khảo sát giếng",
+        targetWords: 2500,
+        updatedAt: "2026-12-07T00:00:00Z",
+      },
+      previousEnding: "Ánh đèn tắt lịm dưới đáy giếng.",
+    });
+
+    assert.ok(prompt.includes("Chương 22"));
+    assert.ok(prompt.includes("Sửa xưng hô giữa Tuệ Minh và LẠC ở đoạn cuối."));
+    assert.ok(prompt.includes("Long địa ghi ký ức."));
+    assert.ok(prompt.includes("Ánh đèn tắt lịm dưới đáy giếng."));
+    assert.ok(prompt.includes("# Chương 22: Dấu vết cũ"));
   });
 });
 

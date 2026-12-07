@@ -73,6 +73,8 @@ export interface ChapterSummary {
   createdAt: string;
 }
 
+export type FactoryProductionMode = "economy" | "studio-quality";
+
 export interface FactoryPipeline {
   novelSlug: string;
   enabled: boolean;
@@ -83,6 +85,7 @@ export interface FactoryPipeline {
   publishTimeLocal: string;
   minWords: number;
   maxWords: number;
+  productionMode?: FactoryProductionMode;
   updatedAt: string;
 }
 
@@ -182,4 +185,14 @@ export interface AiUsageLogEntry {
   durationMs: number;
   errorMessage: string | null;
   createdAt: string;
+}
+
+export interface DraftRevisionSnapshot {
+  savedAt: string;
+  instruction: string;
+  title: string;
+  content: string[];
+  summary: string;
+  wordCount: number;
+  score: number;
 }

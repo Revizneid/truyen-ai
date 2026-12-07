@@ -14,12 +14,64 @@ import {
 import { getNovelFromStore } from "./novel-repo.ts";
 import type {
   ChapterSummary,
+  DraftRevisionSnapshot,
   FactoryJob,
   FactoryJobStatus,
   FactoryPipeline,
+  FactoryProductionMode,
   FactoryProvider,
   StoryBible,
 } from "../types/novel.ts";
+
+function parseParagraphArray(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((item) => String(item ?? "").trim()).filter(Boolean);
+  }
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.map((item) => String(item ?? "").trim()).filter(Boolean)
+        : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function parseQaJson(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function readRevisionHistory(qaJson: Record<string, unknown>): DraftRevisionSnapshot[] {
+  const raw = qaJson.revisionHistory;
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item) => ({
+      savedAt: typeof item.savedAt === "string" ? item.savedAt : new Date().toISOString(),
+      instruction: typeof item.instruction === "string" ? item.instruction : "",
+      title: typeof item.title === "string" ? item.title : "",
+      content: parseParagraphArray(item.content),
+      summary: typeof item.summary === "string" ? item.summary : "",
+      wordCount: Number(item.wordCount) || 0,
+      score: Number(item.score) || 0,
+    }));
+}
 
 export class FactoryJobConflictError extends Error {
   constructor(message: string) {
@@ -72,6 +124,7 @@ export async function getFactoryOverviewFromStore(): Promise<{
         publish_time_local: string;
         min_words: number;
         max_words: number;
+        production_mode: string | null;
         updated_at: Date | string;
       }>
     >`SELECT * FROM factory_pipelines ORDER BY updated_at DESC`,
@@ -136,6 +189,8 @@ export async function getFactoryOverviewFromStore(): Promise<{
       publishTimeLocal: r.publish_time_local || "20:00",
       minWords: r.min_words,
       maxWords: r.max_words,
+      productionMode:
+        r.production_mode === "studio-quality" ? "studio-quality" : "economy",
       updatedAt: toIso(r.updated_at),
     })),
     jobs: jobRows.map((r) => ({
@@ -296,9 +351,11 @@ export async function upsertFactoryPipelineDb(
 ): Promise<{ updatedPendingJobs: number }> {
   await ensureSchema();
   const sql = getSql();
+  const productionMode: FactoryProductionMode =
+    pipeline.productionMode === "studio-quality" ? "studio-quality" : "economy";
   await sql`
-    INSERT INTO factory_pipelines (novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours, publish_time_local, min_words, max_words, updated_at)
-    VALUES (${pipeline.novelSlug}, ${pipeline.enabled}, ${pipeline.provider}, ${pipeline.chatUrl}, ${pipeline.autoPublish}, ${pipeline.publishIntervalHours}, ${pipeline.publishTimeLocal}, ${pipeline.minWords}, ${pipeline.maxWords}, NOW())
+    INSERT INTO factory_pipelines (novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours, publish_time_local, min_words, max_words, production_mode, updated_at)
+    VALUES (${pipeline.novelSlug}, ${pipeline.enabled}, ${pipeline.provider}, ${pipeline.chatUrl}, ${pipeline.autoPublish}, ${pipeline.publishIntervalHours}, ${pipeline.publishTimeLocal}, ${pipeline.minWords}, ${pipeline.maxWords}, ${productionMode}, NOW())
     ON CONFLICT (novel_slug) DO UPDATE SET
       enabled = EXCLUDED.enabled,
       provider = EXCLUDED.provider,
@@ -308,6 +365,7 @@ export async function upsertFactoryPipelineDb(
       publish_time_local = EXCLUDED.publish_time_local,
       min_words = EXCLUDED.min_words,
       max_words = EXCLUDED.max_words,
+      production_mode = EXCLUDED.production_mode,
       updated_at = NOW()
   `;
 
@@ -562,6 +620,7 @@ export interface ClaimedFactoryJob {
   targetWords: number;
   minWords: number;
   maxWords: number;
+  productionMode: FactoryProductionMode;
   structureGuide: string;
 }
 
@@ -675,8 +734,8 @@ export async function claimFactoryJobDb(
       Array<{ novel_slug: string; world_rules: string; characters: string; plot_outline: string; style_guide: string; current_arc: string; target_words: number; updated_at: Date }>
     >`SELECT * FROM story_bibles WHERE novel_slug = ${job.novel_slug}`,
     sql<
-      Array<{ min_words: number; max_words: number }>
-    >`SELECT min_words, max_words FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
+      Array<{ min_words: number; max_words: number; production_mode: string | null }>
+    >`SELECT min_words, max_words, production_mode FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
     sql<
       Array<{ novel_slug: string; chapter_number: number; summary: string; key_events: string; character_states: string; created_at: Date }>
     >`SELECT * FROM chapter_summaries WHERE novel_slug = ${job.novel_slug} AND chapter_number < ${job.target_chapter} ORDER BY chapter_number ASC`,
@@ -696,6 +755,10 @@ export async function claimFactoryJobDb(
 
   const minWords = pipelineRows[0]?.min_words ?? 1500;
   const maxWords = pipelineRows[0]?.max_words ?? 4000;
+  const productionMode: FactoryProductionMode =
+    pipelineRows[0]?.production_mode === "studio-quality"
+      ? "studio-quality"
+      : "economy";
   const targetWords = bible?.targetWords ?? 2500;
 
   const allSummaries = summaryRows.map((row) => ({
@@ -735,6 +798,7 @@ export async function claimFactoryJobDb(
     targetWords,
     minWords,
     maxWords,
+    productionMode,
     structureGuide,
   };
 }
@@ -1227,6 +1291,7 @@ export async function approveFactoryDraftDb(
             wordCount: qa.wordCount,
             keyEvents,
             characterStates,
+            revisionHistory: readRevisionHistory(draftQa),
           })}, updated_at = NOW()
       WHERE job_id = ${id}
     `;
@@ -1303,6 +1368,265 @@ export async function rejectFactoryDraftDb(id: number, note?: string): Promise<v
         next_retry_at = NULL, finished_at = NOW(), updated_at = NOW()
       WHERE id = ${id}
     `;
+  });
+}
+
+export interface FactoryDraftContextResult {
+  draft: {
+    jobId: number;
+    title: string;
+    content: string[];
+    summary: string;
+    qaJson: Record<string, unknown>;
+    createdAt: string;
+    updatedAt: string;
+  };
+  context: {
+    novelSlug: string;
+    novelTitle: string;
+    targetChapter: number;
+    status: FactoryJobStatus;
+    previousEnding: string;
+    targetWords: number;
+    minWords: number;
+    maxWords: number;
+    bible: StoryBible | null;
+  };
+}
+
+export async function getFactoryDraftContextDb(
+  jobId: number
+): Promise<FactoryDraftContextResult | null> {
+  await ensureSchema();
+  const sql = getSql();
+  const [row] = await sql<
+    Array<{
+      job_id: number;
+      title: string;
+      content: unknown;
+      summary: string;
+      qa_json: unknown;
+      created_at: Date | string;
+      updated_at: Date | string;
+      novel_slug: string;
+      target_chapter: number;
+      job_status: string;
+    }>
+  >`
+    SELECT d.job_id, d.title, d.content, d.summary, d.qa_json, d.created_at, d.updated_at,
+           j.novel_slug, j.target_chapter, j.status AS job_status
+    FROM factory_job_drafts d
+    JOIN factory_jobs j ON j.id = d.job_id
+    WHERE d.job_id = ${jobId}
+  `;
+  if (!row) return null;
+
+  const [{ novel }, bibleRows, pipelineRows, previousRows] = await Promise.all([
+    getNovelFromStore(row.novel_slug),
+    sql<
+      Array<{
+        novel_slug: string;
+        world_rules: string;
+        characters: string;
+        plot_outline: string;
+        style_guide: string;
+        current_arc: string;
+        target_words: number;
+        updated_at: Date | string;
+      }>
+    >`SELECT * FROM story_bibles WHERE novel_slug = ${row.novel_slug}`,
+    sql<Array<{ min_words: number; max_words: number }>>`
+      SELECT min_words, max_words FROM factory_pipelines WHERE novel_slug = ${row.novel_slug}
+    `,
+    sql<Array<{ content: unknown }>>`
+      SELECT content FROM chapters
+      WHERE novel_slug = ${row.novel_slug} AND number = ${row.target_chapter - 1}
+    `,
+  ]);
+
+  const previousParagraphs = parseParagraphArray(previousRows[0]?.content);
+  const previousEnding = previousParagraphs.slice(-4).join("\n\n");
+  const bibleRow = bibleRows[0];
+  const bible: StoryBible | null = bibleRow
+    ? {
+        novelSlug: bibleRow.novel_slug,
+        worldRules: bibleRow.world_rules,
+        characters: bibleRow.characters,
+        plotOutline: bibleRow.plot_outline,
+        styleGuide: bibleRow.style_guide,
+        currentArc: bibleRow.current_arc,
+        targetWords: bibleRow.target_words,
+        updatedAt:
+          bibleRow.updated_at instanceof Date
+            ? bibleRow.updated_at.toISOString()
+            : String(bibleRow.updated_at),
+      }
+    : null;
+
+  return {
+    draft: {
+      jobId: row.job_id,
+      title: row.title,
+      content: parseParagraphArray(row.content),
+      summary: row.summary,
+      qaJson: parseQaJson(row.qa_json),
+      createdAt:
+        row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+      updatedAt:
+        row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+    },
+    context: {
+      novelSlug: row.novel_slug,
+      novelTitle: novel?.title || row.novel_slug,
+      targetChapter: row.target_chapter,
+      status: row.job_status as FactoryJobStatus,
+      previousEnding,
+      targetWords: bible?.targetWords ?? 2500,
+      minWords: pipelineRows[0]?.min_words ?? 1500,
+      maxWords: pipelineRows[0]?.max_words ?? 4000,
+      bible,
+    },
+  };
+}
+
+export async function applyPolishedDraftDb(
+  jobId: number,
+  input: {
+    instruction: string;
+    title: string;
+    content: string[];
+    summary?: string;
+    keyEvents?: string;
+    characterStates?: string;
+  }
+): Promise<{
+  title: string;
+  content: string[];
+  summary: string;
+  qaJson: Record<string, unknown>;
+  qaScore: number;
+  qaNotes: string;
+}> {
+  await ensureSchema();
+  const sql = getSql();
+  return sql.begin(async (tx) => {
+    const [job] = await tx<
+      Array<{ id: number; novel_slug: string; target_chapter: number; status: string }>
+    >`
+      SELECT id, novel_slug, target_chapter, status
+      FROM factory_jobs WHERE id = ${jobId} FOR UPDATE
+    `;
+    if (!job) throw new FactoryJobConflictError("Job không tồn tại.");
+    if (job.status !== "qa_review") {
+      throw new FactoryJobConflictError("Chỉ có thể chỉnh sửa AI khi job đang ở trạng thái qa_review.");
+    }
+
+    const [draft] = await tx<
+      Array<{ title: string; content: unknown; summary: string; qa_json: unknown }>
+    >`SELECT title, content, summary, qa_json FROM factory_job_drafts WHERE job_id = ${jobId} FOR UPDATE`;
+    if (!draft) throw new FactoryJobConflictError("Không tìm thấy bản nháp của job.");
+
+    const oldQa = parseQaJson(draft.qa_json);
+    const oldContent = parseParagraphArray(draft.content);
+    const oldHistory = readRevisionHistory(oldQa);
+    const snapshot: DraftRevisionSnapshot = {
+      savedAt: new Date().toISOString(),
+      instruction: input.instruction.trim().slice(0, 300),
+      title: draft.title,
+      content: oldContent,
+      summary: draft.summary,
+      wordCount: Number(oldQa.wordCount) || 0,
+      score: Number(oldQa.score) || 0,
+    };
+    const revisionHistory = [snapshot, ...oldHistory].slice(0, 5);
+
+    const [pipeline, previousRows, recentRows] = await Promise.all([
+      tx<Array<{ min_words: number; max_words: number }>>`
+        SELECT min_words, max_words FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}
+      `,
+      tx<Array<{ content: unknown }>>`
+        SELECT content FROM chapters
+        WHERE novel_slug = ${job.novel_slug} AND number = ${job.target_chapter - 1}
+      `,
+      tx<Array<{ summary: string }>>`
+        SELECT summary FROM chapter_summaries
+        WHERE novel_slug = ${job.novel_slug}
+        ORDER BY chapter_number DESC
+        LIMIT 5
+      `,
+    ]);
+
+    const minWords = pipeline[0]?.min_words ?? 1500;
+    const maxWords = pipeline[0]?.max_words ?? 4000;
+    const previousEnding = parseParagraphArray(previousRows[0]?.content)
+      .slice(-3)
+      .join("\n\n");
+
+    const nextTitle = input.title.trim() || draft.title;
+    const nextContent = input.content.map((p) => p.trim()).filter(Boolean);
+    const nextSummary = input.summary?.trim() || draft.summary;
+    const nextKeyEvents =
+      input.keyEvents?.trim() ||
+      (typeof oldQa.keyEvents === "string" ? oldQa.keyEvents : "");
+    const nextCharacterStates =
+      input.characterStates?.trim() ||
+      (typeof oldQa.characterStates === "string" ? oldQa.characterStates : "");
+
+    const titleForQa = /^#\s*Chương\s+\d+\s*:/i.test(nextTitle)
+      ? nextTitle
+      : `# Chương ${job.target_chapter}: ${nextTitle}`;
+
+    const qa = evaluateChapterQuality({
+      title: titleForQa,
+      content: nextContent,
+      summary: nextSummary,
+      expectedNumber: job.target_chapter,
+      minWords,
+      maxWords,
+      previousEnding,
+      recentSummaries: recentRows.map((r) => r.summary),
+    });
+
+    const nextQaJson = {
+      hardErrors: qa.hardErrors,
+      softWarnings: qa.softWarnings,
+      score: qa.score,
+      wordCount: qa.wordCount,
+      keyEvents: nextKeyEvents,
+      characterStates: nextCharacterStates,
+      revisionHistory,
+    };
+
+    const qaNotes =
+      [...qa.hardErrors, ...qa.softWarnings].join("; ") ||
+      "Đã biên tập lại bằng AI, chờ duyệt.";
+
+    await tx`
+      UPDATE factory_job_drafts
+      SET title = ${titleForQa},
+          content = ${tx.json(nextContent)},
+          summary = ${nextSummary},
+          qa_json = ${tx.json(nextQaJson)},
+          updated_at = NOW()
+      WHERE job_id = ${jobId}
+    `;
+
+    await tx`
+      UPDATE factory_jobs
+      SET qa_score = ${qa.score},
+          qa_notes = ${qaNotes},
+          updated_at = NOW()
+      WHERE id = ${jobId}
+    `;
+
+    return {
+      title: titleForQa,
+      content: nextContent,
+      summary: nextSummary,
+      qaJson: nextQaJson,
+      qaScore: qa.score,
+      qaNotes,
+    };
   });
 }
 

@@ -181,6 +181,7 @@ async function initSchemaAndSeed(): Promise<void> {
     await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ`;
 
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS publish_time_local TEXT NOT NULL DEFAULT '20:00'`;
+    await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS production_mode TEXT NOT NULL DEFAULT 'economy'`;
     await tx`ALTER TABLE factory_pipelines ALTER COLUMN auto_publish SET DEFAULT false`;
     await tx`ALTER TABLE chapters ADD COLUMN IF NOT EXISTS source TEXT`;
 

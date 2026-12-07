@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   BookText,
@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   Eye,
+  History,
   KeyRound,
   Play,
   Plus,
@@ -16,15 +17,19 @@ import {
   Save,
   Settings2,
   Sparkles,
+  Square,
   Terminal,
   Trash2,
+  Wand2,
 } from "lucide-react";
-import { isCorruptedChapterSummary } from "@/lib/factory";
+import { countVietnameseWords, isCorruptedChapterSummary } from "@/lib/factory";
 import { KeyPoolSection } from "@/components/admin/KeyPoolSection";
 import type {
   ChapterSummary,
+  DraftRevisionSnapshot,
   FactoryJob,
   FactoryPipeline,
+  FactoryProductionMode,
   FactoryProvider,
   Novel,
   StoryBible,
@@ -138,6 +143,14 @@ export function FactoryPanel({
   const [publishTimeLocal, setPublishTimeLocal] = useState("20:00");
   const [minWords, setMinWords] = useState(1500);
   const [maxWords, setMaxWords] = useState(4000);
+  const [productionMode, setProductionMode] =
+    useState<FactoryProductionMode>("economy");
+
+  // Batch runner states
+  const [batchCount, setBatchCount] = useState(3);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchProgress, setBatchProgress] = useState("");
+  const batchStopRef = useRef(false);
 
   // Story Bible form states
   const [worldRules, setWorldRules] = useState("");
@@ -151,14 +164,22 @@ export function FactoryPanel({
   const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
   const [draftLoadingId, setDraftLoadingId] = useState<number | null>(null);
   const [draftActionId, setDraftActionId] = useState<number | null>(null);
+  const [polishingId, setPolishingId] = useState<number | null>(null);
+  const [polishInstruction, setPolishInstruction] = useState("");
   const [draftNote, setDraftNote] = useState("");
+  const [draftContext, setDraftContext] = useState<{
+    previousEnding: string;
+    targetWords: number;
+    minWords: number;
+    maxWords: number;
+  } | null>(null);
   const [draftEditor, setDraftEditor] = useState<{
     title: string;
     content: string[];
     summary: string;
     keyEvents: string;
     characterStates: string;
-    qaJson: unknown;
+    qaJson: Record<string, unknown>;
   } | null>(null);
 
   const [sumChapter, setSumChapter] = useState(1);
@@ -202,6 +223,7 @@ export function FactoryPanel({
     setPublishTimeLocal(p?.publishTimeLocal || "20:00");
     setMinWords(p?.minWords ?? 1500);
     setMaxWords(p?.maxWords ?? 4000);
+    setProductionMode(p?.productionMode ?? "economy");
 
     const b = nextBibles.find((x) => x.novelSlug === slug);
     setWorldRules(b?.worldRules ?? "");
@@ -375,6 +397,7 @@ export function FactoryPanel({
         publishTimeLocal,
         minWords,
         maxWords,
+        productionMode,
         syncPendingRunner: true,
       }),
     });
@@ -550,6 +573,88 @@ export function FactoryPanel({
         `Đã tạo Chương ${data.targetChapter} bằng ${data.providerUsed === "gemini" ? "Gemini API" : "Z.ai API"}${modelLabel}: ${data.status === "qa_review" ? "Chờ duyệt QA" : "Hoàn thành"} (QA ${data.qaScore ?? "-"}/100).`
       );
     } finally {
+      setCloudRunning(false);
+    }
+  };
+
+  const handleRunBatchCloud = async () => {
+    if (!dbConnected || !selectedSlug) {
+      onNotice("Cần kết nối PostgreSQL và chọn truyện để chạy Batch.");
+      return;
+    }
+    if (provider === "zai-web") {
+      onNotice("Hãy chọn Gemini API hoặc Z.ai API để chạy Batch Cloud.");
+      return;
+    }
+
+    const total = Math.max(1, Math.min(10, Math.floor(batchCount) || 1));
+    batchStopRef.current = false;
+    setActionError("");
+    setBatchRunning(true);
+    setCloudRunning(true);
+    const createdChapters: number[] = [];
+
+    try {
+      for (let step = 1; step <= total; step++) {
+        if (batchStopRef.current) {
+          setBatchProgress(`Đã dừng chủ động sau ${createdChapters.length}/${total} chương.`);
+          break;
+        }
+        setBatchProgress(`Đang viết chương ${step}/${total}...`);
+        const res = await fetch("/api/admin/factory/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            novelSlug: selectedSlug,
+            provider,
+            autoEnqueue: true,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          targetChapter?: number;
+          status?: string;
+          qaScore?: number;
+          modelUsed?: string;
+          keyUsed?: string;
+        };
+
+        if (!res.ok || !data.ok) {
+          const errMsg = data.error || `Lỗi chạy Batch (HTTP ${res.status}).`;
+          setActionError(errMsg);
+          setBatchProgress(`Dừng ở bước ${step}/${total}: ${errMsg}`);
+          onNotice(errMsg);
+          await loadFactory();
+          return;
+        }
+
+        if (typeof data.targetChapter === "number") {
+          createdChapters.push(data.targetChapter);
+        }
+
+        if (data.status === "qa_review") {
+          await loadFactory();
+          const msg = `Đã tạo Chương ${data.targetChapter} (Chờ duyệt QA · ${data.qaScore ?? "-"}/100). Batch dừng ở ${step}/${total} để bạn duyệt trước khi viết chương kế.`;
+          setBatchProgress(msg);
+          onNotice(msg);
+          return;
+        }
+
+        setBatchProgress(
+          `Xong ${step}/${total}: Chương ${data.targetChapter} (${data.keyUsed || data.modelUsed || "OK"})`
+        );
+      }
+
+      setActiveTab("jobs");
+      await loadFactory();
+      if (createdChapters.length > 0) {
+        onNotice(
+          `Hoàn tất Batch ${createdChapters.length} chương: ${createdChapters.join(", ")}.`
+        );
+      }
+    } finally {
+      setBatchRunning(false);
       setCloudRunning(false);
     }
   };
@@ -787,6 +892,8 @@ export function FactoryPanel({
   const openDraftEditor = async (job: FactoryJob) => {
     setExpandedJobId(job.id);
     setDraftEditor(null);
+    setDraftContext(null);
+    setPolishInstruction("");
     setDraftNote("");
     if (job.status !== "qa_review") return;
 
@@ -804,7 +911,16 @@ export function FactoryPanel({
           summary: string;
           qaJson: unknown;
         };
+        context?: {
+          previousEnding: string;
+          targetWords: number;
+          minWords: number;
+          maxWords: number;
+        };
       };
+      if (data.context) {
+        setDraftContext(data.context);
+      }
       if (data.draft) {
         const qaObj =
           data.draft.qaJson && typeof data.draft.qaJson === "object"
@@ -819,7 +935,7 @@ export function FactoryPanel({
             typeof qaObj.characterStates === "string"
               ? qaObj.characterStates
               : "",
-          qaJson: data.draft.qaJson,
+          qaJson: qaObj,
         });
       }
     } finally {
@@ -831,15 +947,73 @@ export function FactoryPanel({
     if (expandedJobId === job.id) {
       setExpandedJobId(null);
       setDraftEditor(null);
+      setDraftContext(null);
+      setPolishInstruction("");
       setDraftNote("");
       return;
     }
     await openDraftEditor(job);
   };
 
+  const handlePolishDraft = async (jobId: number) => {
+    const instruction = polishInstruction.trim();
+    if (!instruction) {
+      onNotice("Hãy nhập chỉ dẫn biên tập để AI sửa bản nháp.");
+      return;
+    }
+    setPolishingId(jobId);
+    try {
+      const res = await fetch(`/api/admin/factory/jobs/${jobId}/polish`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          instruction,
+          currentTitle: draftEditor?.title,
+          currentContent: draftEditor?.content,
+          provider: provider === "zai-api" ? "zai-api" : "gemini",
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        qaScore?: number;
+        keyUsed?: string;
+        modelUsed?: string;
+        draft?: {
+          title: string;
+          content: string[];
+          summary: string;
+          qaJson: Record<string, unknown>;
+        };
+      };
+      if (!res.ok || !data.draft) {
+        onNotice(data.error || "Không thể biên tập lại bằng AI.");
+        return;
+      }
+      const qaObj = data.draft.qaJson || {};
+      setDraftEditor({
+        title: data.draft.title,
+        content: data.draft.content,
+        summary: data.draft.summary,
+        keyEvents: typeof qaObj.keyEvents === "string" ? qaObj.keyEvents : "",
+        characterStates:
+          typeof qaObj.characterStates === "string" ? qaObj.characterStates : "",
+        qaJson: qaObj,
+      });
+      setPolishInstruction("");
+      await loadFactory();
+      const meta = [data.modelUsed, data.keyUsed].filter(Boolean).join(" · ");
+      onNotice(
+        `Đã biên tập xong bản nháp (QA ${data.qaScore ?? "-"}/100${meta ? ` · ${meta}` : ""}). Bản cũ đã lưu trong Lịch sử.`
+      );
+    } finally {
+      setPolishingId(null);
+    }
+  };
+
   const handleDraftAction = async (
     jobId: number,
-    action: "approve" | "rewrite" | "reject"
+    action: "approve" | "rewrite" | "reject",
+    publishNow = false
   ) => {
     setDraftActionId(jobId);
     try {
@@ -853,6 +1027,7 @@ export function FactoryPanel({
         body.summary = draftEditor.summary;
         body.keyEvents = draftEditor.keyEvents;
         body.characterStates = draftEditor.characterStates;
+        body.publishNow = publishNow;
       }
 
       const res = await fetch(`/api/admin/factory/jobs/${jobId}/draft`, {
@@ -868,11 +1043,15 @@ export function FactoryPanel({
 
       setExpandedJobId(null);
       setDraftEditor(null);
+      setDraftContext(null);
+      setPolishInstruction("");
       setDraftNote("");
       await loadFactory();
       onNotice(
         action === "approve"
-          ? "Đã duyệt và lưu chương."
+          ? publishNow
+            ? "Đã duyệt và đăng công khai ngay."
+            : "Đã duyệt và lưu/hẹn giờ chương."
           : action === "rewrite"
             ? "Đã trả bản nháp về hàng đợi để viết lại."
             : "Đã từ chối bản nháp."
@@ -881,6 +1060,11 @@ export function FactoryPanel({
       setDraftActionId(null);
     }
   };
+
+  const draftLiveWordCount = useMemo(
+    () => countVietnameseWords(draftEditor?.content.join("\n\n") ?? ""),
+    [draftEditor]
+  );
 
   const handleUpdateSchedule = async (
     chapterNumber: number,
@@ -1093,27 +1277,81 @@ export function FactoryPanel({
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-ink">Bước 2 · Sản xuất:</span>
             {provider !== "zai-web" ? (
-              <button
-                type="button"
-                disabled={
-                  cloudRunning ||
-                  saving ||
-                  !selectedSlug ||
-                  !isSelectedCloudConfigured ||
-                  qaReviewJobs.length > 0
-                }
-                onClick={handleRunCloudNow}
-                className="inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 font-medium text-accent-contrast hover:opacity-85 disabled:opacity-50 cursor-pointer"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>
-                  {cloudRunning
-                    ? "Đang viết chương trên Cloud..."
-                    : provider === "gemini"
-                      ? "Viết ngay 1 chương bằng Gemini"
-                      : "Viết ngay 1 chương bằng Z.ai API"}
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={
+                    cloudRunning ||
+                    saving ||
+                    !selectedSlug ||
+                    !isSelectedCloudConfigured ||
+                    qaReviewJobs.length > 0
+                  }
+                  onClick={handleRunCloudNow}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 font-medium text-accent-contrast hover:opacity-85 disabled:opacity-50 cursor-pointer"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>
+                    {cloudRunning && !batchRunning
+                      ? "Đang viết chương trên Cloud..."
+                      : provider === "gemini"
+                        ? "Viết ngay 1 chương bằng Gemini"
+                        : "Viết ngay 1 chương bằng Z.ai API"}
+                  </span>
+                </button>
+                <div className="flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-1">
+                  <span className="text-[11px] text-muted">Batch:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={batchCount}
+                    onChange={(e) => setBatchCount(Number(e.target.value))}
+                    disabled={batchRunning}
+                    className="w-11 rounded border border-hairline bg-page px-1 py-0.5 text-center font-mono text-[11px] text-ink"
+                    aria-label="Số chương chạy Batch"
+                  />
+                  {!batchRunning ? (
+                    <button
+                      type="button"
+                      disabled={
+                        cloudRunning ||
+                        saving ||
+                        !selectedSlug ||
+                        !isSelectedCloudConfigured ||
+                        qaReviewJobs.length > 0
+                      }
+                      onClick={handleRunBatchCloud}
+                      className="inline-flex items-center gap-1 rounded bg-ink px-2.5 py-1 text-[11px] font-medium text-page hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      title={
+                        autoPublish
+                          ? "Chạy nối tiếp từng chương và tự động xuất bản nếu đạt QA"
+                          : "Chạy nối tiếp từng chương (dừng khi có bản nháp chờ duyệt QA)"
+                      }
+                    >
+                      <Play className="h-3 w-3" />
+                      <span>Chạy Batch</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        batchStopRef.current = true;
+                        setBatchProgress("Đang yêu cầu dừng sau chương hiện tại...");
+                      }}
+                      className="inline-flex items-center gap-1 rounded bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-700 cursor-pointer"
+                    >
+                      <Square className="h-2.5 w-2.5 fill-current" />
+                      <span>Dừng</span>
+                    </button>
+                  )}
+                </div>
+                {batchProgress && (
+                  <span className="font-mono text-[11px] text-muted">
+                    {batchProgress}
+                  </span>
+                )}
+              </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
                 <code className="rounded border border-hairline bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink">
@@ -1469,130 +1707,287 @@ export function FactoryPanel({
                               Đang tải bản nháp QA...
                             </p>
                           ) : draftEditor ? (
-                            <div className="space-y-3 rounded border border-hairline bg-surface p-3">
-                              <div>
-                                <label className="mb-1 block text-[11px] text-muted">
-                                  Tiêu đề
-                                </label>
-                                <input
-                                  value={draftEditor.title}
-                                  onChange={(e) =>
-                                    setDraftEditor({
-                                      ...draftEditor,
-                                      title: e.target.value,
-                                    })
-                                  }
-                                  maxLength={200}
-                                  className="w-full rounded border border-hairline bg-page px-3 py-2 text-sm text-ink"
-                                />
-                              </div>
-                              <div>
-                                <label className="mb-1 block text-[11px] text-muted">
-                                  Nội dung
-                                </label>
-                                <textarea
-                                  value={draftEditor.content.join("\n\n")}
-                                  onChange={(e) =>
-                                    setDraftEditor({
-                                      ...draftEditor,
-                                      content: e.target.value
-                                        .split(/\n\s*\n/)
-                                        .map((part) => part.trim())
-                                        .filter(Boolean),
-                                    })
-                                  }
-                                  rows={12}
-                                  className="w-full rounded border border-hairline bg-page px-3 py-2 font-serif text-sm leading-relaxed text-ink"
-                                />
-                              </div>
-                              <div>
-                                <label className="mb-1 block text-[11px] text-muted">
-                                  Tóm tắt (150–250 ký tự chuẩn QA)
-                                </label>
-                                <textarea
-                                  value={draftEditor.summary}
-                                  onChange={(e) =>
-                                    setDraftEditor({
-                                      ...draftEditor,
-                                      summary: e.target.value,
-                                    })
-                                  }
-                                  rows={2}
-                                  maxLength={5000}
-                                  className="w-full rounded border border-hairline bg-page px-3 py-2 text-sm text-ink"
-                                />
-                              </div>
-                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                                <div>
-                                  <label className="mb-1 block text-[11px] text-muted">
-                                    Sự kiện chính (Key Events)
-                                  </label>
-                                  <textarea
-                                    value={draftEditor.keyEvents}
-                                    onChange={(e) =>
-                                      setDraftEditor({
-                                        ...draftEditor,
-                                        keyEvents: e.target.value,
-                                      })
-                                    }
-                                    rows={2}
-                                    maxLength={2000}
-                                    className="w-full rounded border border-hairline bg-page px-3 py-2 text-xs text-ink"
-                                  />
-                                </div>
-                                <div>
-                                  <label className="mb-1 block text-[11px] text-muted">
-                                    Trạng thái nhân vật (Character States)
-                                  </label>
-                                  <textarea
-                                    value={draftEditor.characterStates}
-                                    onChange={(e) =>
-                                      setDraftEditor({
-                                        ...draftEditor,
-                                        characterStates: e.target.value,
-                                      })
-                                    }
-                                    rows={2}
-                                    maxLength={2000}
-                                    className="w-full rounded border border-hairline bg-page px-3 py-2 text-xs text-ink"
-                                  />
+                            <div className="space-y-4 rounded border border-hairline bg-surface p-3.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-serif text-sm font-semibold text-ink">
+                                    Phòng Biên tập QA · Chương {job.targetChapter}
+                                  </span>
+                                  <span className="rounded bg-page px-2 py-0.5 font-mono text-[11px] text-ink">
+                                    QA: {Number(draftEditor.qaJson.score ?? job.qaScore ?? 0)}/100
+                                  </span>
+                                  <span
+                                    className={`rounded px-2 py-0.5 font-mono text-[11px] ${
+                                      draftLiveWordCount < (draftContext?.minWords ?? minWords) ||
+                                      draftLiveWordCount > (draftContext?.maxWords ?? maxWords)
+                                        ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                        : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                    }`}
+                                  >
+                                    {draftLiveWordCount.toLocaleString("vi-VN")} chữ (chuẩn{" "}
+                                    {(draftContext?.minWords ?? minWords).toLocaleString("vi-VN")}–
+                                    {(draftContext?.maxWords ?? maxWords).toLocaleString("vi-VN")})
+                                  </span>
                                 </div>
                               </div>
-                              <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap rounded border border-hairline bg-page p-2 text-[10px] text-muted">
-                                Kết quả QA: {JSON.stringify(draftEditor.qaJson)}
-                              </pre>
-                              <input
-                                value={draftNote}
-                                onChange={(e) => setDraftNote(e.target.value)}
-                                maxLength={2000}
-                                placeholder="Ghi chú khi viết lại hoặc từ chối (tuỳ chọn)"
-                                className="w-full rounded border border-hairline bg-page px-3 py-2 text-xs text-ink"
-                              />
-                              <div className="flex flex-wrap gap-2">
-                                <button
-                                  type="button"
-                                  disabled={draftActionId === job.id}
-                                  onClick={() => void handleDraftAction(job.id, "approve")}
-                                  className="rounded bg-ink px-3.5 py-1.5 text-xs font-medium text-page disabled:opacity-50 cursor-pointer"
-                                >
-                                  Duyệt & lưu chương
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={draftActionId === job.id}
-                                  onClick={() => void handleDraftAction(job.id, "rewrite")}
-                                  className="rounded border border-hairline px-3 py-1.5 text-xs text-ink disabled:opacity-50 cursor-pointer"
-                                >
-                                  Viết lại
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={draftActionId === job.id}
-                                  onClick={() => void handleDraftAction(job.id, "reject")}
-                                  className="rounded border border-red-300 px-3 py-1.5 text-xs text-red-700 disabled:opacity-50 cursor-pointer"
-                                >
-                                  Từ chối
-                                </button>
+
+                              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                                {/* Left Pane: Previous Ending + QA Checklist + Revision History */}
+                                <div className="space-y-3 lg:col-span-4">
+                                  <div className="rounded border border-hairline bg-page p-3">
+                                    <p className="mb-1.5 text-[11px] font-semibold text-ink">
+                                      Mạch kết Chương {job.targetChapter - 1}
+                                    </p>
+                                    <p className="max-h-56 overflow-y-auto whitespace-pre-wrap font-serif text-xs leading-relaxed text-muted">
+                                      {draftContext?.previousEnding?.trim() ||
+                                        "(Chưa có nội dung chương liền trước hoặc đây là chương mở đầu.)"}
+                                    </p>
+                                  </div>
+
+                                  <div className="space-y-2 rounded border border-hairline bg-page p-3">
+                                    <p className="text-[11px] font-semibold text-ink">
+                                      Kiểm tra QA
+                                    </p>
+                                    {Array.isArray(draftEditor.qaJson.hardErrors) &&
+                                    draftEditor.qaJson.hardErrors.length > 0 ? (
+                                      <ul className="space-y-1 text-[11px] text-red-600 dark:text-red-400">
+                                        {draftEditor.qaJson.hardErrors.map((err, idx) => (
+                                          <li key={idx}>• Lỗi cứng: {String(err)}</li>
+                                        ))}
+                                      </ul>
+                                    ) : (
+                                      <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                                        ✓ Không có lỗi QA cứng
+                                      </p>
+                                    )}
+                                    {Array.isArray(draftEditor.qaJson.softWarnings) &&
+                                      draftEditor.qaJson.softWarnings.length > 0 && (
+                                        <ul className="space-y-1 text-[11px] text-amber-700 dark:text-amber-300">
+                                          {draftEditor.qaJson.softWarnings.map((warn, idx) => (
+                                            <li key={idx}>• Cảnh báo: {String(warn)}</li>
+                                          ))}
+                                        </ul>
+                                      )}
+                                  </div>
+
+                                  {Array.isArray(draftEditor.qaJson.revisionHistory) &&
+                                    draftEditor.qaJson.revisionHistory.length > 0 && (
+                                      <div className="space-y-2 rounded border border-hairline bg-page p-3">
+                                        <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-ink">
+                                          <History className="h-3.5 w-3.5" />
+                                          <span>
+                                            Lịch sử chỉnh sửa (
+                                            {draftEditor.qaJson.revisionHistory.length})
+                                          </span>
+                                        </p>
+                                        <div className="max-h-48 space-y-2 overflow-y-auto">
+                                          {(
+                                            draftEditor.qaJson
+                                              .revisionHistory as DraftRevisionSnapshot[]
+                                          ).map((snap, idx) => (
+                                            <div
+                                              key={`${snap.savedAt}-${idx}`}
+                                              className="rounded border border-hairline bg-surface p-2 text-[11px]"
+                                            >
+                                              <p className="font-medium text-ink">
+                                                Bản trước #{idx + 1} · {snap.wordCount} chữ · QA{" "}
+                                                {snap.score}/100
+                                              </p>
+                                              {snap.instruction && (
+                                                <p className="mt-0.5 line-clamp-2 text-muted">
+                                                  Chỉ dẫn: {snap.instruction}
+                                                </p>
+                                              )}
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setDraftEditor({
+                                                    ...draftEditor,
+                                                    title: snap.title,
+                                                    content: snap.content,
+                                                    summary: snap.summary || draftEditor.summary,
+                                                  });
+                                                  onNotice(
+                                                    `Đã nạp lại bản trước #${idx + 1} vào khung soạn thảo.`
+                                                  );
+                                                }}
+                                                className="mt-1.5 rounded border border-hairline px-2 py-0.5 text-[10px] text-ink hover:bg-page cursor-pointer"
+                                              >
+                                                Khôi phục vào khung sửa
+                                              </button>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    )}
+                                </div>
+
+                                {/* Right Pane: Targeted AI Polish + Editor + Publish Actions */}
+                                <div className="space-y-3 lg:col-span-8">
+                                  <div className="rounded border border-hairline bg-page p-2.5">
+                                    <label className="mb-1 inline-flex items-center gap-1 text-[11px] font-medium text-ink">
+                                      <Wand2 className="h-3.5 w-3.5" />
+                                      <span>Sửa có chủ đích bằng AI (Targeted Polish)</span>
+                                    </label>
+                                    <div className="flex flex-col gap-2 sm:flex-row">
+                                      <input
+                                        value={polishInstruction}
+                                        onChange={(e) => setPolishInstruction(e.target.value)}
+                                        maxLength={2000}
+                                        placeholder="Ví dụ: Sửa xưng hô cho thống nhất, mở rộng đoạn đối thoại cuối thêm 300 chữ..."
+                                        className="flex-1 rounded border border-hairline bg-surface px-2.5 py-1.5 text-xs text-ink"
+                                      />
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          polishingId === job.id ||
+                                          draftActionId === job.id ||
+                                          !polishInstruction.trim()
+                                        }
+                                        onClick={() => void handlePolishDraft(job.id)}
+                                        className="inline-flex items-center justify-center gap-1.5 rounded bg-ink px-3 py-1.5 text-xs font-medium text-page hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                                      >
+                                        <Wand2 className="h-3.5 w-3.5" />
+                                        <span>
+                                          {polishingId === job.id
+                                            ? "AI đang sửa..."
+                                            : "Sửa theo chỉ dẫn"}
+                                        </span>
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div>
+                                    <label className="mb-1 block text-[11px] text-muted">
+                                      Tiêu đề
+                                    </label>
+                                    <input
+                                      value={draftEditor.title}
+                                      onChange={(e) =>
+                                        setDraftEditor({
+                                          ...draftEditor,
+                                          title: e.target.value,
+                                        })
+                                      }
+                                      maxLength={200}
+                                      className="w-full rounded border border-hairline bg-page px-3 py-2 text-sm text-ink"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="mb-1 block text-[11px] text-muted">
+                                      Nội dung ({draftEditor.content.length} đoạn ·{" "}
+                                      {draftLiveWordCount.toLocaleString("vi-VN")} chữ)
+                                    </label>
+                                    <textarea
+                                      value={draftEditor.content.join("\n\n")}
+                                      onChange={(e) =>
+                                        setDraftEditor({
+                                          ...draftEditor,
+                                          content: e.target.value
+                                            .split(/\n\s*\n/)
+                                            .map((part) => part.trim())
+                                            .filter(Boolean),
+                                        })
+                                      }
+                                      rows={14}
+                                      className="w-full rounded border border-hairline bg-page px-3 py-2 font-serif text-sm leading-relaxed text-ink"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="mb-1 block text-[11px] text-muted">
+                                      Tóm tắt (150–250 ký tự chuẩn QA)
+                                    </label>
+                                    <textarea
+                                      value={draftEditor.summary}
+                                      onChange={(e) =>
+                                        setDraftEditor({
+                                          ...draftEditor,
+                                          summary: e.target.value,
+                                        })
+                                      }
+                                      rows={2}
+                                      maxLength={5000}
+                                      className="w-full rounded border border-hairline bg-page px-3 py-2 text-sm text-ink"
+                                    />
+                                  </div>
+                                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    <div>
+                                      <label className="mb-1 block text-[11px] text-muted">
+                                        Sự kiện chính (Key Events)
+                                      </label>
+                                      <textarea
+                                        value={draftEditor.keyEvents}
+                                        onChange={(e) =>
+                                          setDraftEditor({
+                                            ...draftEditor,
+                                            keyEvents: e.target.value,
+                                          })
+                                        }
+                                        rows={2}
+                                        maxLength={2000}
+                                        className="w-full rounded border border-hairline bg-page px-3 py-2 text-xs text-ink"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="mb-1 block text-[11px] text-muted">
+                                        Trạng thái nhân vật (Character States)
+                                      </label>
+                                      <textarea
+                                        value={draftEditor.characterStates}
+                                        onChange={(e) =>
+                                          setDraftEditor({
+                                            ...draftEditor,
+                                            characterStates: e.target.value,
+                                          })
+                                        }
+                                        rows={2}
+                                        maxLength={2000}
+                                        className="w-full rounded border border-hairline bg-page px-3 py-2 text-xs text-ink"
+                                      />
+                                    </div>
+                                  </div>
+                                  <input
+                                    value={draftNote}
+                                    onChange={(e) => setDraftNote(e.target.value)}
+                                    maxLength={2000}
+                                    placeholder="Ghi chú khi viết lại hoặc từ chối (tuỳ chọn)"
+                                    className="w-full rounded border border-hairline bg-page px-3 py-2 text-xs text-ink"
+                                  />
+                                  <div className="flex flex-wrap gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={draftActionId === job.id || polishingId === job.id}
+                                      onClick={() => void handleDraftAction(job.id, "approve", false)}
+                                      className="rounded bg-ink px-3.5 py-1.5 text-xs font-medium text-page disabled:opacity-50 cursor-pointer"
+                                    >
+                                      Duyệt & Hẹn giờ
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={draftActionId === job.id || polishingId === job.id}
+                                      onClick={() => void handleDraftAction(job.id, "approve", true)}
+                                      className="rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-accent-contrast disabled:opacity-50 cursor-pointer"
+                                    >
+                                      Duyệt & Đăng ngay
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={draftActionId === job.id || polishingId === job.id}
+                                      onClick={() => void handleDraftAction(job.id, "rewrite")}
+                                      className="rounded border border-hairline px-3 py-1.5 text-xs text-ink disabled:opacity-50 cursor-pointer"
+                                    >
+                                      Viết lại
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={draftActionId === job.id || polishingId === job.id}
+                                      onClick={() => void handleDraftAction(job.id, "reject")}
+                                      className="rounded border border-red-300 px-3 py-1.5 text-xs text-red-700 disabled:opacity-50 cursor-pointer"
+                                    >
+                                      Từ chối
+                                    </button>
+                                  </div>
+                                </div>
                               </div>
                             </div>
                           ) : (
@@ -1940,6 +2335,28 @@ export function FactoryPanel({
                   className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 font-mono text-ink"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-muted">
+                Chế độ sản xuất Cloud AI (Production Mode)
+              </label>
+              <select
+                value={productionMode}
+                onChange={(e) =>
+                  setProductionMode(
+                    e.target.value === "studio-quality" ? "studio-quality" : "economy"
+                  )
+                }
+                className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 text-ink"
+              >
+                <option value="economy">
+                  Tiết kiệm Free Tier (2 bước: Viết + Tóm tắt, chỉ soát lại nếu lệch chữ)
+                </option>
+                <option value="studio-quality">
+                  Chất lượng Studio (3–4 bước: Lập dàn ý + Viết + Soát độ dài + Tóm tắt)
+                </option>
+              </select>
             </div>
 
             {provider === "zai-web" && (
