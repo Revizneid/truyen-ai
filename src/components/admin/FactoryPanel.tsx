@@ -98,6 +98,7 @@ export function FactoryPanel({
   const [saving, setSaving] = useState(false);
   const [switchingProvider, setSwitchingProvider] = useState<FactoryProvider | null>(null);
   const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
 
   const [bibles, setBibles] = useState<StoryBible[]>([]);
   const [pipelines, setPipelines] = useState<FactoryPipeline[]>([]);
@@ -328,6 +329,11 @@ export function FactoryPanel({
     [novelJobs]
   );
 
+  const failedJobs = useMemo(
+    () => novelJobs.filter((j) => j.status === "failed"),
+    [novelJobs]
+  );
+
   const activeQueueCount = useMemo(
     () =>
       novelJobs.filter((j) =>
@@ -502,6 +508,7 @@ export function FactoryPanel({
       onNotice("Hãy chọn Gemini API hoặc Z.ai API ở thẻ Nguồn AI trước khi chạy Cloud.");
       return;
     }
+    setActionError("");
     setCloudRunning(true);
     try {
       const res = await fetch("/api/admin/factory/run", {
@@ -523,7 +530,9 @@ export function FactoryPanel({
         modelUsed?: string;
       };
       if (!res.ok || !data.ok) {
-        onNotice(data.error || "Không thể chạy Cloud AI.");
+        const errMsg = data.error || `Không thể chạy Cloud AI (HTTP ${res.status}).`;
+        setActionError(errMsg);
+        onNotice(errMsg);
         await loadFactory();
         return;
       }
@@ -964,6 +973,7 @@ export function FactoryPanel({
                 setExpandedJobId(null);
                 setDraftEditor(null);
                 setContextPreview(null);
+                setActionError("");
                 syncFormForNovel(nextSlug, pipelines, bibles);
                 void loadSchedule(nextSlug);
               }}
@@ -1139,7 +1149,47 @@ export function FactoryPanel({
           </div>
         </div>
 
-        {/* Guided Banners (QA Review Blocker + Memory Sync Nudge) */}
+        {/* Inline Action Error Banner */}
+        {actionError && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-ink">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+              <span>{actionError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionError("")}
+              className="rounded border border-hairline px-2 py-0.5 text-[10px] text-muted hover:text-ink cursor-pointer"
+            >
+              Đóng
+            </button>
+          </div>
+        )}
+
+        {/* Guided Banners (QA Review Blocker + Failed Job Hint + Memory Sync Nudge) */}
+        {failedJobs.length > 0 && qaReviewJobs.length === 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-ink">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                Job #{failedJobs[0].id} (Chương {failedJobs[0].targetChapter}) đang ở trạng thái{" "}
+                <strong>Lỗi / Từ chối</strong>. Bấm <strong>Viết ngay</strong> sẽ tự động chạy lại
+                chương này.
+              </span>
+            </div>
+            {provider !== "zai-web" && isSelectedCloudConfigured && (
+              <button
+                type="button"
+                disabled={cloudRunning}
+                onClick={handleRunCloudNow}
+                className="rounded bg-ink px-3 py-1.5 text-[11px] font-medium text-page hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                Viết lại Chương {failedJobs[0].targetChapter} ngay
+              </button>
+            )}
+          </div>
+        )}
+
         {qaReviewJobs.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-ink">
             <div className="flex items-center gap-2">

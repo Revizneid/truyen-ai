@@ -6,6 +6,7 @@ import { pickAvailableCloudProvider, runSingleCloudFactoryJob } from "@/lib/fact
 import {
   enqueueFactoryJobsDb,
   getFactoryOverviewFromStore,
+  prepareCloudJobForImmediateRunDb,
 } from "@/lib/factory-repo";
 import { resolveCloudProvider } from "@/lib/llm-provider";
 import type { FactoryProvider } from "@/types/novel";
@@ -71,27 +72,37 @@ export async function POST(req: Request) {
       );
     }
 
-    const novelJobs = overview.jobs.filter((j) => j.novelSlug === novelSlug);
-    const hasPendingCloud = novelJobs.some(
+    const novelJobs = [...overview.jobs]
+      .filter((j) => j.novelSlug === novelSlug)
+      .sort((a, b) => a.targetChapter - b.targetChapter);
+
+    const pendingCloud = novelJobs.find(
       (j) => j.status === "pending" && j.runner === "cloud"
     );
+    const blockingEarlier = novelJobs.find(
+      (j) =>
+        ["pending", "running", "qa_review", "failed"].includes(j.status) &&
+        (!pendingCloud || j.targetChapter < pendingCloud.targetChapter)
+    );
 
-    if (!hasPendingCloud) {
-      const blocking = novelJobs.find((j) =>
-        ["pending", "running", "qa_review", "failed"].includes(j.status)
-      );
-      if (blocking) {
+    if (blockingEarlier && blockingEarlier.id !== pendingCloud?.id) {
+      if (blockingEarlier.status === "failed" && body.autoEnqueue !== false) {
+        await prepareCloudJobForImmediateRunDb(blockingEarlier.id);
+      } else {
         const reason =
-          blocking.status === "qa_review"
-            ? `Chương ${blocking.targetChapter} (Job #${blocking.id}) đang chờ duyệt QA. Hãy duyệt hoặc xử lý trước.`
-            : blocking.status === "pending" && blocking.runner === "local"
-              ? `Job #${blocking.id} (Chương ${blocking.targetChapter}) đang đặt runner Local. Hãy chuyển sang Cloud hoặc lưu Pipeline để đồng bộ.`
-              : `Job #${blocking.id} (Chương ${blocking.targetChapter}) đang ở trạng thái ${blocking.status}.`;
+          blockingEarlier.status === "qa_review"
+            ? `Chương ${blockingEarlier.targetChapter} (Job #${blockingEarlier.id}) đang chờ duyệt QA. Hãy duyệt hoặc xử lý trước.`
+            : blockingEarlier.status === "running"
+              ? `Job #${blockingEarlier.id} (Chương ${blockingEarlier.targetChapter}) đang được chạy.`
+              : blockingEarlier.status === "pending" && blockingEarlier.runner === "local"
+                ? `Job #${blockingEarlier.id} (Chương ${blockingEarlier.targetChapter}) đang đặt runner Local. Hãy chuyển sang Cloud hoặc lưu Pipeline để đồng bộ.`
+                : `Job #${blockingEarlier.id} (Chương ${blockingEarlier.targetChapter}) đang ở trạng thái ${blockingEarlier.status}.`;
         return NextResponse.json({ error: reason }, { status: 409 });
       }
-      if (body.autoEnqueue !== false) {
-        await enqueueFactoryJobsDb(novelSlug, 1, "cloud");
-      }
+    } else if (pendingCloud) {
+      await prepareCloudJobForImmediateRunDb(pendingCloud.id);
+    } else if (body.autoEnqueue !== false) {
+      await enqueueFactoryJobsDb(novelSlug, 1, "cloud");
     }
 
     const controller = new AbortController();

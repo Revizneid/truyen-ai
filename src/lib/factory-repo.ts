@@ -470,7 +470,7 @@ export async function updateFactoryJobDb(
   `;
   if (!current) throw new FactoryJobConflictError("Job không tồn tại.");
 
-  if (patch.status) {
+  if (patch.status && patch.status !== current.status) {
     try {
       assertFactoryJobTransition(
         current.status as FactoryJobStatusValue,
@@ -505,6 +505,27 @@ export async function updateFactoryJobDb(
       next_retry_at = CASE WHEN ${patch.status === "pending"} THEN NOW() ELSE next_retry_at END,
       updated_at = NOW()
     WHERE id = ${id}
+  `;
+}
+
+export async function prepareCloudJobForImmediateRunDb(id: number): Promise<void> {
+  await ensureSchema();
+  const sql = getSql();
+  await sql`
+    UPDATE factory_jobs
+    SET status = 'pending',
+        runner = 'cloud',
+        attempts = CASE WHEN status = 'failed' THEN 0 ELSE attempts END,
+        error_log = CASE WHEN status = 'failed' THEN NULL ELSE error_log END,
+        last_error = CASE WHEN status = 'failed' THEN NULL ELSE last_error END,
+        worker_id = NULL,
+        locked_at = NULL,
+        lease_expires_at = NULL,
+        finished_at = NULL,
+        next_retry_at = NOW(),
+        updated_at = NOW()
+    WHERE id = ${id}
+      AND status IN ('pending', 'failed')
   `;
 }
 
