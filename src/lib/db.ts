@@ -182,6 +182,8 @@ async function initSchemaAndSeed(): Promise<void> {
 
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS publish_time_local TEXT NOT NULL DEFAULT '20:00'`;
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS production_mode TEXT NOT NULL DEFAULT 'economy'`;
+    await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS planned_chapters INTEGER NOT NULL DEFAULT 0`;
+    await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS structure_template TEXT NOT NULL DEFAULT ''`;
     await tx`ALTER TABLE factory_pipelines ALTER COLUMN auto_publish SET DEFAULT false`;
     await tx`ALTER TABLE chapters ADD COLUMN IF NOT EXISTS source TEXT`;
 
@@ -289,6 +291,51 @@ async function initSchemaAndSeed(): Promise<void> {
     await tx`
       CREATE INDEX IF NOT EXISTS ai_usage_logs_created_idx
       ON ai_usage_logs(created_at DESC)
+    `;
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS story_arcs (
+        id SERIAL PRIMARY KEY,
+        novel_slug TEXT NOT NULL REFERENCES novels(slug) ON DELETE CASCADE,
+        arc_index INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        start_chapter INTEGER NOT NULL DEFAULT 1,
+        end_chapter INTEGER NOT NULL DEFAULT 10,
+        goal TEXT NOT NULL DEFAULT '',
+        key_conflicts TEXT NOT NULL DEFAULT '',
+        resolution_target TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'planned',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (novel_slug, arc_index)
+      )
+    `;
+
+    await tx`
+      CREATE INDEX IF NOT EXISTS story_arcs_novel_idx
+      ON story_arcs(novel_slug, arc_index)
+    `;
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS chapter_blueprints (
+        id SERIAL PRIMARY KEY,
+        novel_slug TEXT NOT NULL REFERENCES novels(slug) ON DELETE CASCADE,
+        chapter_number INTEGER NOT NULL,
+        arc_id INTEGER REFERENCES story_arcs(id) ON DELETE SET NULL,
+        working_title TEXT NOT NULL DEFAULT '',
+        scene_beats JSONB NOT NULL DEFAULT '[]'::jsonb,
+        must_include_hooks TEXT NOT NULL DEFAULT '',
+        continuity_notes TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'planned',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (novel_slug, chapter_number)
+      )
+    `;
+
+    await tx`
+      CREATE INDEX IF NOT EXISTS chapter_blueprints_novel_idx
+      ON chapter_blueprints(novel_slug, chapter_number)
     `;
   }).catch((error) => {
     console.warn("Factory Sprint 2 schema migration warning:", error instanceof Error ? error.message : "unknown migration error");

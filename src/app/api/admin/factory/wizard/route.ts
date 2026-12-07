@@ -1,0 +1,121 @@
+import { NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { isAdminAuthenticated } from "@/lib/auth";
+import { isDatabaseConfigured } from "@/lib/db";
+import {
+  createNovelFromWizardDb,
+  generateProjectWizardDraftWithCloud,
+} from "@/lib/studio-repo";
+import type { GeneratedStoryArcPlan } from "@/lib/studio";
+import type { FactoryProductionMode, FactoryProvider } from "@/types/novel";
+
+export const maxDuration = 120;
+
+export async function POST(req: Request) {
+  if (!(await isAdminAuthenticated())) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isDatabaseConfigured()) {
+    return NextResponse.json(
+      { error: "DATABASE_URL is not configured" },
+      { status: 503 }
+    );
+  }
+
+  try {
+    const body = (await req.json().catch(() => ({}))) as {
+      action?: "generate" | "create";
+      titleHint?: string;
+      title?: string;
+      slug?: string;
+      author?: string;
+      genre?: string;
+      premise?: string;
+      synopsis?: string;
+      tags?: string[];
+      mainCharacters?: string;
+      tone?: string;
+      worldRules?: string;
+      characters?: string;
+      plotOutline?: string;
+      styleGuide?: string;
+      currentArc?: string;
+      plannedChapters?: number;
+      targetWords?: number;
+      minWords?: number;
+      maxWords?: number;
+      structureTemplate?: string;
+      provider?: FactoryProvider;
+      productionMode?: FactoryProductionMode;
+      arcs?: GeneratedStoryArcPlan[];
+    };
+
+    const action = body.action === "create" ? "create" : "generate";
+
+    if (action === "generate") {
+      const premise = typeof body.premise === "string" ? body.premise.trim() : "";
+      if (premise.length < 10) {
+        return NextResponse.json(
+          { error: "Vui lòng mô tả ý tưởng cốt lõi ít nhất 10 ký tự." },
+          { status: 400 }
+        );
+      }
+      const controller = new AbortController();
+      const result = await generateProjectWizardDraftWithCloud({
+        titleHint: body.titleHint,
+        genre: body.genre?.trim() || "Kỳ Ảo",
+        premise: premise.slice(0, 4000),
+        mainCharacters: body.mainCharacters?.slice(0, 2000),
+        tone: body.tone?.slice(0, 500),
+        plannedChapters: Math.max(5, Math.min(300, Number(body.plannedChapters) || 30)),
+        targetWords: Math.max(800, Math.min(6000, Number(body.targetWords) || 2500)),
+        structureTemplate: body.structureTemplate?.slice(0, 500),
+        preferredProvider:
+          body.provider === "gemini" || body.provider === "zai-api"
+            ? body.provider
+            : undefined,
+        signal: controller.signal,
+      });
+      return NextResponse.json({ ok: true, ...result });
+    }
+
+    const title = typeof body.title === "string" ? body.title.trim() : "";
+    if (!title) {
+      return NextResponse.json(
+        { error: "Tên truyện không được để trống." },
+        { status: 400 }
+      );
+    }
+
+    const created = await createNovelFromWizardDb({
+      title,
+      slug: body.slug,
+      author: body.author,
+      genre: body.genre?.trim() || "Kỳ Ảo",
+      synopsis: body.synopsis ?? "",
+      tags: Array.isArray(body.tags) ? body.tags : [],
+      worldRules: body.worldRules ?? "",
+      characters: body.characters ?? "",
+      plotOutline: body.plotOutline ?? "",
+      styleGuide: body.styleGuide ?? "",
+      currentArc: body.currentArc ?? "",
+      plannedChapters: Math.max(0, Math.min(500, Number(body.plannedChapters) || 30)),
+      targetWords: Math.max(500, Math.min(8000, Number(body.targetWords) || 2500)),
+      minWords: Math.max(300, Math.min(6000, Number(body.minWords) || 1500)),
+      maxWords: Math.max(500, Math.min(10000, Number(body.maxWords) || 4000)),
+      structureTemplate: body.structureTemplate,
+      provider: body.provider,
+      productionMode: body.productionMode,
+      arcs: Array.isArray(body.arcs) ? body.arcs : [],
+    });
+
+    revalidatePath("/");
+    revalidatePath("/admin");
+    return NextResponse.json({ ok: true, ...created });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Studio Wizard error";
+    console.error("POST /api/admin/factory/wizard failed:", error);
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+

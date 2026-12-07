@@ -11,6 +11,7 @@ import {
   Eye,
   History,
   KeyRound,
+  ListChecks,
   Play,
   Plus,
   RefreshCw,
@@ -24,7 +25,12 @@ import {
 } from "lucide-react";
 import { countVietnameseWords, isCorruptedChapterSummary } from "@/lib/factory";
 import { KeyPoolSection } from "@/components/admin/KeyPoolSection";
+import {
+  ProjectWizardModal,
+  StudioPlannerSection,
+} from "@/components/admin/StudioPlannerSection";
 import type {
+  ChapterBlueprint,
   ChapterSummary,
   DraftRevisionSnapshot,
   FactoryJob,
@@ -47,11 +53,13 @@ interface CloudProvidersInfo {
 
 interface FactoryPanelProps {
   novels: Novel[];
+  genres?: string[];
   dbConnected: boolean;
   onNotice: (msg: string) => void;
+  onNovelCreated?: (novel: Novel) => void;
 }
 
-type FactorySubTab = "jobs" | "memory" | "keys" | "settings";
+type FactorySubTab = "jobs" | "planner" | "memory" | "keys" | "settings";
 
 const JOB_STATUS_LABEL: Record<FactoryJob["status"], string> = {
   pending: "Chờ xử lý",
@@ -91,8 +99,10 @@ const PROVIDER_CARDS: readonly ProviderCardConfig[] = [
 
 export function FactoryPanel({
   novels,
+  genres = [],
   dbConnected,
   onNotice,
+  onNovelCreated,
 }: FactoryPanelProps) {
   const defaultSlug = useMemo(
     () =>
@@ -145,6 +155,9 @@ export function FactoryPanel({
   const [maxWords, setMaxWords] = useState(4000);
   const [productionMode, setProductionMode] =
     useState<FactoryProductionMode>("economy");
+  const [plannedChapters, setPlannedChapters] = useState(0);
+  const [structureTemplate, setStructureTemplate] = useState("");
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   // Batch runner states
   const [batchCount, setBatchCount] = useState(3);
@@ -172,6 +185,7 @@ export function FactoryPanel({
     targetWords: number;
     minWords: number;
     maxWords: number;
+    blueprint?: ChapterBlueprint | null;
   } | null>(null);
   const [draftEditor, setDraftEditor] = useState<{
     title: string;
@@ -224,6 +238,8 @@ export function FactoryPanel({
     setMinWords(p?.minWords ?? 1500);
     setMaxWords(p?.maxWords ?? 4000);
     setProductionMode(p?.productionMode ?? "economy");
+    setPlannedChapters(p?.plannedChapters ?? 0);
+    setStructureTemplate(p?.structureTemplate ?? "");
 
     const b = nextBibles.find((x) => x.novelSlug === slug);
     setWorldRules(b?.worldRules ?? "");
@@ -398,6 +414,8 @@ export function FactoryPanel({
         minWords,
         maxWords,
         productionMode,
+        plannedChapters,
+        structureTemplate,
         syncPendingRunner: true,
       }),
     });
@@ -916,6 +934,7 @@ export function FactoryPanel({
           targetWords: number;
           minWords: number;
           maxWords: number;
+          blueprint?: ChapterBlueprint | null;
         };
       };
       if (data.context) {
@@ -1186,14 +1205,25 @@ export function FactoryPanel({
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={loadFactory}
-            className="inline-flex items-center gap-1 self-start rounded border border-hairline bg-page px-2.5 py-1.5 text-muted hover:text-ink cursor-pointer"
-          >
-            <RefreshCw className="h-3 w-3" />
-            <span>Làm mới</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start">
+            <button
+              type="button"
+              disabled={!dbConnected}
+              onClick={() => setWizardOpen(true)}
+              className="inline-flex items-center gap-1 rounded bg-ink px-3 py-1.5 font-medium text-page hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              <Plus className="h-3 w-3" />
+              <span>Tạo Truyện Studio Mới</span>
+            </button>
+            <button
+              type="button"
+              onClick={loadFactory}
+              className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-2.5 py-1.5 text-muted hover:text-ink cursor-pointer"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>Làm mới</span>
+            </button>
+          </div>
         </div>
 
         {/* 2. Clear 3-card AI Source Switcher */}
@@ -1520,6 +1550,19 @@ export function FactoryPanel({
 
         <button
           type="button"
+          onClick={() => setActiveTab("planner")}
+          className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 font-medium cursor-pointer ${
+            activeTab === "planner"
+              ? "bg-accent text-accent-contrast"
+              : "border border-hairline bg-page text-muted hover:text-ink"
+          }`}
+        >
+          <ListChecks className="h-3.5 w-3.5" />
+          <span>Arc & Beat Sheet</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab("memory")}
           className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 font-medium cursor-pointer ${
             activeTab === "memory"
@@ -1732,8 +1775,34 @@ export function FactoryPanel({
                               </div>
 
                               <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-                                {/* Left Pane: Previous Ending + QA Checklist + Revision History */}
+                                {/* Left Pane: Beat Sheet + Previous Ending + QA Checklist + Revision History */}
                                 <div className="space-y-3 lg:col-span-4">
+                                  {draftContext?.blueprint && (
+                                    <div className="space-y-1.5 rounded border border-hairline bg-page p-3">
+                                      <p className="text-[11px] font-semibold text-ink">
+                                        Beat Sheet Ch. {job.targetChapter}
+                                        {draftContext.blueprint.workingTitle
+                                          ? ` · ${draftContext.blueprint.workingTitle}`
+                                          : ""}
+                                      </p>
+                                      <ul className="space-y-1 text-[11px] text-muted">
+                                        {draftContext.blueprint.sceneBeats.map((b) => (
+                                          <li key={b.sceneNumber}>
+                                            <strong className="text-ink">
+                                              {b.sceneNumber}. {b.title}:
+                                            </strong>{" "}
+                                            {b.summary}
+                                          </li>
+                                        ))}
+                                      </ul>
+                                      {draftContext.blueprint.mustIncludeHooks && (
+                                        <p className="text-[10px] text-amber-700 dark:text-amber-300">
+                                          Hooks: {draftContext.blueprint.mustIncludeHooks}
+                                        </p>
+                                      )}
+                                    </div>
+                                  )}
+
                                   <div className="rounded border border-hairline bg-page p-3">
                                     <p className="mb-1.5 text-[11px] font-semibold text-ink">
                                       Mạch kết Chương {job.targetChapter - 1}
@@ -2018,7 +2087,21 @@ export function FactoryPanel({
         </section>
       )}
 
-      {/* TAB 2: STORY BIBLE & CHAPTER MEMORY */}
+      {/* TAB 2: ARC ROADMAP & BEAT SHEET PLANNER */}
+      {activeTab === "planner" && (
+        <StudioPlannerSection
+          novelSlug={selectedSlug}
+          novelTitle={selectedNovel?.title || selectedSlug}
+          latestChapterNumber={latestChapterNumber}
+          plannedChapters={plannedChapters}
+          preferredProvider={provider}
+          dbConnected={dbConnected}
+          onNotice={onNotice}
+          onOpenWizard={() => setWizardOpen(true)}
+        />
+      )}
+
+      {/* TAB 3: STORY BIBLE & CHAPTER MEMORY */}
       {activeTab === "memory" && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           {/* Story Bible */}
@@ -2410,6 +2493,33 @@ export function FactoryPanel({
               </div>
             </div>
 
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-muted">
+                  Số chương dự kiến hoàn thành (0 = không giới hạn)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={500}
+                  value={plannedChapters}
+                  onChange={(e) => setPlannedChapters(Number(e.target.value))}
+                  className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 font-mono text-ink"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-muted">
+                  Mẫu phân cảnh mặc định (tuỳ chọn)
+                </label>
+                <input
+                  value={structureTemplate}
+                  onChange={(e) => setStructureTemplate(e.target.value)}
+                  placeholder="Ví dụ: ## 1, ## 2, ## 3"
+                  className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 font-mono text-ink"
+                />
+              </div>
+            </div>
+
             <button
               type="submit"
               disabled={saving}
@@ -2536,6 +2646,21 @@ export function FactoryPanel({
           </section>
         </div>
       )}
+
+      <ProjectWizardModal
+        open={wizardOpen}
+        genres={genres}
+        defaultProvider={provider}
+        defaultProductionMode={productionMode}
+        onClose={() => setWizardOpen(false)}
+        onNotice={onNotice}
+        onCreated={(createdNovel) => {
+          onNovelCreated?.(createdNovel);
+          setSelectedSlug(createdNovel.slug);
+          setActiveTab("planner");
+          void loadFactory();
+        }}
+      />
     </div>
   );
 }

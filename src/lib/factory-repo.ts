@@ -11,8 +11,15 @@ import {
   computeScheduledPublishAt,
   type FactoryJobStatusValue,
 } from "./factory.ts";
+import {
+  mapChapterBlueprintRow,
+  mapStoryArcRow,
+  type ChapterBlueprintRow,
+  type StoryArcRow,
+} from "./studio.ts";
 import { getNovelFromStore } from "./novel-repo.ts";
 import type {
+  ChapterBlueprint,
   ChapterSummary,
   DraftRevisionSnapshot,
   FactoryJob,
@@ -20,6 +27,7 @@ import type {
   FactoryPipeline,
   FactoryProductionMode,
   FactoryProvider,
+  StoryArc,
   StoryBible,
 } from "../types/novel.ts";
 
@@ -125,6 +133,8 @@ export async function getFactoryOverviewFromStore(): Promise<{
         min_words: number;
         max_words: number;
         production_mode: string | null;
+        planned_chapters: number | null;
+        structure_template: string | null;
         updated_at: Date | string;
       }>
     >`SELECT * FROM factory_pipelines ORDER BY updated_at DESC`,
@@ -191,6 +201,8 @@ export async function getFactoryOverviewFromStore(): Promise<{
       maxWords: r.max_words,
       productionMode:
         r.production_mode === "studio-quality" ? "studio-quality" : "economy",
+      plannedChapters: Number(r.planned_chapters) || 0,
+      structureTemplate: r.structure_template || "",
       updatedAt: toIso(r.updated_at),
     })),
     jobs: jobRows.map((r) => ({
@@ -270,6 +282,9 @@ function buildContinuityPromptForChapter(options: {
   targetChapter: number;
   bible: StoryBible | null;
   summaries: ChapterSummary[];
+  activeArc?: StoryArc | null;
+  chapterBlueprint?: ChapterBlueprint | null;
+  structureTemplate?: string;
   runner?: "local" | "cloud";
   minWords?: number;
   maxWords?: number;
@@ -280,6 +295,9 @@ function buildContinuityPromptForChapter(options: {
     targetChapter,
     bible,
     summaries,
+    activeArc = null,
+    chapterBlueprint = null,
+    structureTemplate = "",
     runner = "local",
     minWords,
     maxWords,
@@ -298,7 +316,10 @@ function buildContinuityPromptForChapter(options: {
     .filter((chapter) => chapter.number < targetChapter)
     .sort((a, b) => a.number - b.number);
 
-  const structureGuide = detectChapterStructureHint(priorChapters);
+  const detectedHint = detectChapterStructureHint(priorChapters);
+  const structureGuide = [structureTemplate.trim(), detectedHint]
+    .filter(Boolean)
+    .join(" ");
 
   const recentMissingSummaries = includeTail
     ? priorChapters
@@ -334,6 +355,8 @@ function buildContinuityPromptForChapter(options: {
     recentMissingSummaries,
     recentFullChapters,
     structureGuide,
+    activeArc,
+    chapterBlueprint,
     previousChapterNumber: previous?.number ?? targetChapter - 1,
     previousChapterTitle: previous?.title ?? "",
     previousChapterTail,
@@ -353,9 +376,11 @@ export async function upsertFactoryPipelineDb(
   const sql = getSql();
   const productionMode: FactoryProductionMode =
     pipeline.productionMode === "studio-quality" ? "studio-quality" : "economy";
+  const plannedChapters = Math.max(0, Math.floor(Number(pipeline.plannedChapters) || 0));
+  const structureTemplate = pipeline.structureTemplate?.trim() ?? "";
   await sql`
-    INSERT INTO factory_pipelines (novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours, publish_time_local, min_words, max_words, production_mode, updated_at)
-    VALUES (${pipeline.novelSlug}, ${pipeline.enabled}, ${pipeline.provider}, ${pipeline.chatUrl}, ${pipeline.autoPublish}, ${pipeline.publishIntervalHours}, ${pipeline.publishTimeLocal}, ${pipeline.minWords}, ${pipeline.maxWords}, ${productionMode}, NOW())
+    INSERT INTO factory_pipelines (novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours, publish_time_local, min_words, max_words, production_mode, planned_chapters, structure_template, updated_at)
+    VALUES (${pipeline.novelSlug}, ${pipeline.enabled}, ${pipeline.provider}, ${pipeline.chatUrl}, ${pipeline.autoPublish}, ${pipeline.publishIntervalHours}, ${pipeline.publishTimeLocal}, ${pipeline.minWords}, ${pipeline.maxWords}, ${productionMode}, ${plannedChapters}, ${structureTemplate}, NOW())
     ON CONFLICT (novel_slug) DO UPDATE SET
       enabled = EXCLUDED.enabled,
       provider = EXCLUDED.provider,
@@ -366,6 +391,8 @@ export async function upsertFactoryPipelineDb(
       min_words = EXCLUDED.min_words,
       max_words = EXCLUDED.max_words,
       production_mode = EXCLUDED.production_mode,
+      planned_chapters = EXCLUDED.planned_chapters,
+      structure_template = EXCLUDED.structure_template,
       updated_at = NOW()
   `;
 
@@ -421,12 +448,27 @@ export async function enqueueFactoryJobsDb(
       auto_publish: boolean;
       min_words: number;
       max_words: number;
-    }>>`SELECT publish_interval_hours, publish_time_local, provider, auto_publish, min_words, max_words FROM factory_pipelines WHERE novel_slug = ${slug}`;
+      structure_template: string | null;
+    }>>`SELECT publish_interval_hours, publish_time_local, provider, auto_publish, min_words, max_words, structure_template FROM factory_pipelines WHERE novel_slug = ${slug}`;
 
     const summaryRows = await tx<Array<{
       novel_slug: string; chapter_number: number; summary: string; key_events: string;
       character_states: string; created_at: Date;
     }>>`SELECT * FROM chapter_summaries WHERE novel_slug = ${slug} ORDER BY chapter_number ASC`;
+
+    const arcRows = await tx<StoryArcRow[]>`
+      SELECT * FROM story_arcs WHERE novel_slug = ${slug} ORDER BY arc_index ASC
+    `;
+    const blueprintRows = await tx<ChapterBlueprintRow[]>`
+      SELECT * FROM chapter_blueprints WHERE novel_slug = ${slug}
+    `;
+    const arcs = arcRows.map(mapStoryArcRow);
+    const blueprintMap = new Map(
+      blueprintRows.map((row) => {
+        const bp = mapChapterBlueprintRow(row);
+        return [bp.chapterNumber, bp] as const;
+      })
+    );
 
     const bible: StoryBible | null = bibleRow ? {
       novelSlug: bibleRow.novel_slug,
@@ -455,11 +497,21 @@ export async function enqueueFactoryJobsDb(
     for (let i = 0; i < count; i++) {
       const targetChapter = startChapter + i;
       const runner = requestedRunner ?? (pipelineRow?.provider === "zai-web" ? "local" : "cloud");
+      const activeArc =
+        arcs.find(
+          (a) => targetChapter >= a.startChapter && targetChapter <= a.endChapter
+        ) ??
+        arcs.find((a) => a.status === "active") ??
+        null;
+      const chapterBlueprint = blueprintMap.get(targetChapter) ?? null;
       const { promptUsed } = buildContinuityPromptForChapter({
         novel,
         targetChapter,
         bible,
         summaries,
+        activeArc,
+        chapterBlueprint,
+        structureTemplate: pipelineRow?.structure_template ?? "",
         runner,
         minWords: pipelineRow?.min_words ?? 1500,
         maxWords: pipelineRow?.max_words ?? 4000,
@@ -729,16 +781,22 @@ export async function claimFactoryJobDb(
     throw new Error(`Novel "${job.novel_slug}" not found`);
   }
 
-  const [bibleRows, pipelineRows, summaryRows] = await Promise.all([
+  const [bibleRows, pipelineRows, summaryRows, arcRows, blueprintRows] = await Promise.all([
     sql<
       Array<{ novel_slug: string; world_rules: string; characters: string; plot_outline: string; style_guide: string; current_arc: string; target_words: number; updated_at: Date }>
     >`SELECT * FROM story_bibles WHERE novel_slug = ${job.novel_slug}`,
     sql<
-      Array<{ min_words: number; max_words: number; production_mode: string | null }>
-    >`SELECT min_words, max_words, production_mode FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
+      Array<{ min_words: number; max_words: number; production_mode: string | null; structure_template: string | null }>
+    >`SELECT min_words, max_words, production_mode, structure_template FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
     sql<
       Array<{ novel_slug: string; chapter_number: number; summary: string; key_events: string; character_states: string; created_at: Date }>
     >`SELECT * FROM chapter_summaries WHERE novel_slug = ${job.novel_slug} AND chapter_number < ${job.target_chapter} ORDER BY chapter_number ASC`,
+    sql<StoryArcRow[]>`
+      SELECT * FROM story_arcs WHERE novel_slug = ${job.novel_slug} ORDER BY arc_index ASC
+    `,
+    sql<ChapterBlueprintRow[]>`
+      SELECT * FROM chapter_blueprints WHERE novel_slug = ${job.novel_slug} AND chapter_number = ${job.target_chapter}
+    `,
   ]);
 
   const bibleRow = bibleRows[0];
@@ -770,11 +828,25 @@ export async function claimFactoryJobDb(
     createdAt: row.created_at.toISOString(),
   }));
 
+  const arcs = arcRows.map(mapStoryArcRow);
+  const activeArc =
+    arcs.find(
+      (a) => job.target_chapter >= a.startChapter && job.target_chapter <= a.endChapter
+    ) ??
+    arcs.find((a) => a.status === "active") ??
+    null;
+  const chapterBlueprint = blueprintRows[0]
+    ? mapChapterBlueprintRow(blueprintRows[0])
+    : null;
+
   const { promptUsed, structureGuide } = buildContinuityPromptForChapter({
     novel,
     targetChapter: job.target_chapter,
     bible,
     summaries: allSummaries,
+    activeArc,
+    chapterBlueprint,
+    structureTemplate: pipelineRows[0]?.structure_template ?? "",
     runner,
     minWords,
     maxWords,
@@ -824,18 +896,24 @@ export async function getFactoryContextPreviewDb(
   const { novel } = await getNovelFromStore(novelSlug);
   if (!novel) throw new Error(`Novel "${novelSlug}" not found`);
 
-  const [bibleRows, pipelineRows, summaryRows] = await Promise.all([
+  const [bibleRows, pipelineRows, summaryRows, arcRows, blueprintRows] = await Promise.all([
     sql<Array<{
       novel_slug: string; world_rules: string; characters: string; plot_outline: string;
       style_guide: string; current_arc: string; target_words: number; updated_at: Date;
     }>>`SELECT * FROM story_bibles WHERE novel_slug = ${novelSlug}`,
-    sql<Array<{ provider: string; min_words: number; max_words: number }>>`
-      SELECT provider, min_words, max_words FROM factory_pipelines WHERE novel_slug = ${novelSlug}
+    sql<Array<{ provider: string; min_words: number; max_words: number; structure_template: string | null }>>`
+      SELECT provider, min_words, max_words, structure_template FROM factory_pipelines WHERE novel_slug = ${novelSlug}
     `,
     sql<Array<{
       novel_slug: string; chapter_number: number; summary: string; key_events: string;
       character_states: string; created_at: Date;
     }>>`SELECT * FROM chapter_summaries WHERE novel_slug = ${novelSlug} ORDER BY chapter_number ASC`,
+    sql<StoryArcRow[]>`
+      SELECT * FROM story_arcs WHERE novel_slug = ${novelSlug} ORDER BY arc_index ASC
+    `,
+    sql<ChapterBlueprintRow[]>`
+      SELECT * FROM chapter_blueprints WHERE novel_slug = ${novelSlug}
+    `,
   ]);
 
   const sortedChapters = [...novel.chapters].sort((a, b) => a.number - b.number);
@@ -877,11 +955,24 @@ export async function getFactoryContextPreviewDb(
     else cleanSummaryCount += 1;
   }
 
+  const arcs = arcRows.map(mapStoryArcRow);
+  const activeArc =
+    arcs.find((a) => targetChapter >= a.startChapter && targetChapter <= a.endChapter) ??
+    arcs.find((a) => a.status === "active") ??
+    null;
+  const matchedBlueprintRow = blueprintRows.find((r) => r.chapter_number === targetChapter);
+  const chapterBlueprint = matchedBlueprintRow
+    ? mapChapterBlueprintRow(matchedBlueprintRow)
+    : null;
+
   const { promptUsed, structureGuide } = buildContinuityPromptForChapter({
     novel,
     targetChapter,
     bible,
     summaries,
+    activeArc,
+    chapterBlueprint,
+    structureTemplate: pipelineRows[0]?.structure_template ?? "",
     runner,
     minWords: pipeline?.min_words ?? 1500,
     maxWords: pipeline?.max_words ?? 4000,
@@ -1132,6 +1223,13 @@ export async function submitJobResultDb(
             updated_at = NOW()
         WHERE id = ${job.id}
       `;
+      await tx`
+        UPDATE chapter_blueprints
+        SET status = 'drafted', updated_at = NOW()
+        WHERE novel_slug = ${job.novel_slug}
+          AND chapter_number = ${job.target_chapter}
+          AND status = 'planned'
+      `;
       return {
         status: "qa_review",
         qaScore: qa.score,
@@ -1169,6 +1267,13 @@ export async function submitJobResultDb(
             updated_at = NOW()
         WHERE id = ${job.id}
       `;
+      await tx`
+        UPDATE chapter_blueprints
+        SET status = 'drafted', updated_at = NOW()
+        WHERE novel_slug = ${job.novel_slug}
+          AND chapter_number = ${job.target_chapter}
+          AND status = 'planned'
+      `;
       return {
         status: "qa_review",
         qaScore: qa.score,
@@ -1199,6 +1304,12 @@ export async function submitJobResultDb(
           finished_at = NOW(),
           updated_at = NOW()
       WHERE id = ${job.id}
+    `;
+    await tx`
+      UPDATE chapter_blueprints
+      SET status = 'approved', updated_at = NOW()
+      WHERE novel_slug = ${job.novel_slug}
+        AND chapter_number = ${job.target_chapter}
     `;
 
     return {
@@ -1326,6 +1437,12 @@ export async function approveFactoryDraftDb(
         finished_at = NOW(), updated_at = NOW()
       WHERE id = ${id}
     `;
+    await tx`
+      UPDATE chapter_blueprints
+      SET status = 'approved', updated_at = NOW()
+      WHERE novel_slug = ${job.novel_slug}
+        AND chapter_number = ${job.target_chapter}
+    `;
     return { qaScore: qa.score, qaNotes: qa.softWarnings.join("; ") || "Admin duyệt QA 1-click." };
   });
 }
@@ -1391,6 +1508,7 @@ export interface FactoryDraftContextResult {
     minWords: number;
     maxWords: number;
     bible: StoryBible | null;
+    blueprint: ChapterBlueprint | null;
   };
 }
 
@@ -1421,7 +1539,7 @@ export async function getFactoryDraftContextDb(
   `;
   if (!row) return null;
 
-  const [{ novel }, bibleRows, pipelineRows, previousRows] = await Promise.all([
+  const [{ novel }, bibleRows, pipelineRows, previousRows, blueprintRows] = await Promise.all([
     getNovelFromStore(row.novel_slug),
     sql<
       Array<{
@@ -1441,6 +1559,10 @@ export async function getFactoryDraftContextDb(
     sql<Array<{ content: unknown }>>`
       SELECT content FROM chapters
       WHERE novel_slug = ${row.novel_slug} AND number = ${row.target_chapter - 1}
+    `,
+    sql<ChapterBlueprintRow[]>`
+      SELECT * FROM chapter_blueprints
+      WHERE novel_slug = ${row.novel_slug} AND chapter_number = ${row.target_chapter}
     `,
   ]);
 
@@ -1485,6 +1607,7 @@ export async function getFactoryDraftContextDb(
       minWords: pipelineRows[0]?.min_words ?? 1500,
       maxWords: pipelineRows[0]?.max_words ?? 4000,
       bible,
+      blueprint: blueprintRows[0] ? mapChapterBlueprintRow(blueprintRows[0]) : null,
     },
   };
 }

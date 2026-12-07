@@ -86,6 +86,8 @@ export interface FactoryPipeline {
   minWords: number;
   maxWords: number;
   productionMode?: FactoryProductionMode;
+  plannedChapters?: number;
+  structureTemplate?: string;
   updatedAt: string;
 }
 
@@ -195,4 +197,44 @@ export interface DraftRevisionSnapshot {
   summary: string;
   wordCount: number;
   score: number;
+}
+
+export type StoryArcStatus = "planned" | "active" | "completed";
+
+export interface StoryArc {
+  id: number;
+  novelSlug: string;
+  arcIndex: number;
+  title: string;
+  startChapter: number;
+  endChapter: number;
+  goal: string;
+  keyConflicts: string;
+  resolutionTarget: string;
+  status: StoryArcStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type BlueprintStatus = "planned" | "drafted" | "approved";
+
+export interface SceneBeat {
+  sceneNumber: number;
+  title: string;
+  summary: string;
+  targetWords: number;
+}
+
+export interface ChapterBlueprint {
+  id: number;
+  novelSlug: string;
+  chapterNumber: number;
+  arcId: number | null;
+  workingTitle: string;
+  sceneBeats: SceneBeat[];
+  mustIncludeHooks: string;
+  continuityNotes: string;
+  status: BlueprintStatus;
+  createdAt: string;
+  updatedAt: string;
 }

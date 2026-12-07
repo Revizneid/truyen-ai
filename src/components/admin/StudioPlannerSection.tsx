@@ -1,0 +1,1322 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  CheckCircle2,
+  Layers,
+  ListChecks,
+  Plus,
+  RefreshCw,
+  Save,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { GeneratedStoryArcPlan } from "@/lib/studio";
+import type {
+  BlueprintStatus,
+  ChapterBlueprint,
+  FactoryProductionMode,
+  FactoryProvider,
+  Novel,
+  SceneBeat,
+  StoryArc,
+  StoryArcStatus,
+} from "@/types/novel";
+
+interface ProjectWizardModalProps {
+  open: boolean;
+  genres: string[];
+  defaultProvider: FactoryProvider;
+  defaultProductionMode: FactoryProductionMode;
+  onClose: () => void;
+  onNotice: (msg: string) => void;
+  onCreated: (novel: Novel) => void;
+}
+
+const DEFAULT_GENRES = ["Kỳ Ảo", "Huyền Huyễn", "Đô Thị", "Trinh Thám", "Tâm Lý", "Khoa Huyễn"];
+
+export function ProjectWizardModal({
+  open,
+  genres,
+  defaultProvider,
+  defaultProductionMode,
+  onClose,
+  onNotice,
+  onCreated,
+}: ProjectWizardModalProps) {
+  const genreOptions = genres.length > 0 ? genres : DEFAULT_GENRES;
+
+  const [titleHint, setTitleHint] = useState("");
+  const [genre, setGenre] = useState(genreOptions[0] || "Kỳ Ảo");
+  const [premise, setPremise] = useState("");
+  const [mainCharacters, setMainCharacters] = useState("");
+  const [tone, setTone] = useState("Tối giản, tiết chế tính từ, giàu đối thoại và chiều sâu tâm lý");
+  const [plannedChapters, setPlannedChapters] = useState(30);
+  const [targetWords, setTargetWords] = useState(2500);
+  const [minWords, setMinWords] = useState(1500);
+  const [maxWords, setMaxWords] = useState(4000);
+  const [structureTemplate, setStructureTemplate] = useState("## 1, ## 2, ## 3");
+  const [wizardProvider, setWizardProvider] = useState<"gemini" | "zai-api">(
+    defaultProvider === "zai-api" ? "zai-api" : "gemini"
+  );
+
+  // Proposal state after AI generation (or manual creation)
+  const [title, setTitle] = useState("");
+  const [synopsis, setSynopsis] = useState("");
+  const [tagsText, setTagsText] = useState("");
+  const [worldRules, setWorldRules] = useState("");
+  const [characters, setCharacters] = useState("");
+  const [plotOutline, setPlotOutline] = useState("");
+  const [styleGuide, setStyleGuide] = useState("");
+  const [currentArc, setCurrentArc] = useState("");
+  const [arcs, setArcs] = useState<GeneratedStoryArcPlan[]>([]);
+
+  const [generating, setGenerating] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [metaBadge, setMetaBadge] = useState("");
+
+  if (!open) return null;
+
+  const handleGenerateProposal = async () => {
+    if (premise.trim().length < 10) {
+      onNotice("Hãy nhập ý tưởng cốt lõi ít nhất 10 ký tự.");
+      return;
+    }
+    setGenerating(true);
+    try {
+      const res = await fetch("/api/admin/factory/wizard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "generate",
+          titleHint,
+          genre,
+          premise,
+          mainCharacters,
+          tone,
+          plannedChapters,
+          targetWords,
+          structureTemplate,
+          provider: wizardProvider,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        modelUsed?: string;
+        keyUsed?: string;
+        proposal?: {
+          title: string;
+          synopsis: string;
+          tags: string[];
+          worldRules: string;
+          characters: string;
+          plotOutline: string;
+          styleGuide: string;
+          currentArc: string;
+          arcs: GeneratedStoryArcPlan[];
+        };
+      };
+      if (!res.ok || !data.proposal) {
+        onNotice(data.error || "Không thể tạo đề án bằng AI.");
+        return;
+      }
+      setTitle(data.proposal.title);
+      setSynopsis(data.proposal.synopsis);
+      setTagsText(data.proposal.tags.join(", "));
+      setWorldRules(data.proposal.worldRules);
+      setCharacters(data.proposal.characters);
+      setPlotOutline(data.proposal.plotOutline);
+      setStyleGuide(data.proposal.styleGuide);
+      setCurrentArc(data.proposal.currentArc);
+      setArcs(data.proposal.arcs);
+      const meta = [data.modelUsed, data.keyUsed].filter(Boolean).join(" · ");
+      setMetaBadge(meta || "OK");
+      onNotice("AI đã lập xong đề án truyện + Story Bible + Lộ trình Arc. Bạn có thể chỉnh sửa trước khi tạo.");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleCreateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const finalTitle = title.trim() || titleHint.trim();
+    if (!finalTitle) {
+      onNotice("Hãy nhập tên truyện hoặc bấm AI Lập Đề Án trước.");
+      return;
+    }
+    setCreating(true);
+    try {
+      const res = await fetch("/api/admin/factory/wizard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create",
+          title: finalTitle,
+          genre,
+          synopsis,
+          tags: tagsText
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean),
+          worldRules,
+          characters,
+          plotOutline,
+          styleGuide,
+          currentArc,
+          plannedChapters,
+          targetWords,
+          minWords,
+          maxWords,
+          structureTemplate,
+          provider: defaultProvider === "zai-web" ? "gemini" : defaultProvider,
+          productionMode: defaultProductionMode,
+          arcs,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        novel?: Novel;
+        arcsCount?: number;
+      };
+      if (!res.ok || !data.novel) {
+        onNotice(data.error || "Không thể khởi tạo dự án truyện.");
+        return;
+      }
+      onNotice(
+        `Đã khởi tạo truyện "${data.novel.title}" kèm Story Bible và ${data.arcsCount ?? 0} Arc!`
+      );
+      onCreated(data.novel);
+      onClose();
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+      <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-lg border border-hairline bg-page p-5 text-xs shadow-xl">
+        <div className="mb-4 flex items-center justify-between border-b border-hairline pb-3">
+          <div>
+            <h3 className="font-serif text-lg font-semibold text-ink">
+              Khởi tạo Dự án Truyện Studio (Project Wizard)
+            </h3>
+            <p className="text-[11px] text-muted">
+              Điền ý tưởng cốt lõi → AI sinh Văn án, Story Bible 5 phần và Lộ trình Arc → 1 click tạo bộ truyện mới.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded border border-hairline p-1.5 text-muted hover:text-ink cursor-pointer"
+            aria-label="Đóng Project Wizard"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleCreateProject} className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 rounded-md border border-hairline bg-surface p-3.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-[11px] text-muted">Tên gợi ý (tuỳ chọn)</label>
+              <input
+                value={titleHint}
+                onChange={(e) => setTitleHint(e.target.value)}
+                placeholder="Để trống để AI tự đặt tên văn chương"
+                className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-muted">Thể loại</label>
+              <select
+                value={genre}
+                onChange={(e) => setGenre(e.target.value)}
+                className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+              >
+                {genreOptions.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-[11px] text-muted">
+                Ý tưởng cốt lõi / Tiền đề truyện *
+              </label>
+              <textarea
+                value={premise}
+                onChange={(e) => setPremise(e.target.value)}
+                rows={3}
+                placeholder="Ví dụ: Một kỹ sư đo đạc phát hiện hệ thống giếng cổ dưới lòng Sài Gòn lưu giữ ký ức gia tộc từ thế kỷ XIX..."
+                className="w-full rounded border border-hairline bg-page px-2.5 py-2 text-ink"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-muted">Nhân vật hạt nhân</label>
+              <input
+                value={mainCharacters}
+                onChange={(e) => setMainCharacters(e.target.value)}
+                placeholder="Tuệ Minh, Kiên Định, Cô Sáu..."
+                className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-muted">Giọng văn & Tông truyện</label>
+              <input
+                value={tone}
+                onChange={(e) => setTone(e.target.value)}
+                className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+              />
+            </div>
+            <div className="grid grid-cols-4 gap-2 sm:col-span-2">
+              <div>
+                <label className="mb-1 block text-[10px] text-muted">Số chương dự kiến</label>
+                <input
+                  type="number"
+                  min={5}
+                  max={300}
+                  value={plannedChapters}
+                  onChange={(e) => setPlannedChapters(Number(e.target.value))}
+                  className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10px] text-muted">Chữ mục tiêu</label>
+                <input
+                  type="number"
+                  min={800}
+                  max={6000}
+                  value={targetWords}
+                  onChange={(e) => setTargetWords(Number(e.target.value))}
+                  className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10px] text-muted">Min–Max chữ</label>
+                <div className="flex gap-1">
+                  <input
+                    type="number"
+                    min={300}
+                    value={minWords}
+                    onChange={(e) => setMinWords(Number(e.target.value))}
+                    className="w-1/2 rounded border border-hairline bg-page px-1.5 py-1.5 font-mono text-ink"
+                  />
+                  <input
+                    type="number"
+                    min={500}
+                    value={maxWords}
+                    onChange={(e) => setMaxWords(Number(e.target.value))}
+                    className="w-1/2 rounded border border-hairline bg-page px-1.5 py-1.5 font-mono text-ink"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-[10px] text-muted">Phân cảnh chuẩn</label>
+                <input
+                  value={structureTemplate}
+                  onChange={(e) => setStructureTemplate(e.target.value)}
+                  className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 sm:col-span-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-muted">AI lập đề án:</span>
+                <select
+                  value={wizardProvider}
+                  onChange={(e) =>
+                    setWizardProvider(e.target.value === "zai-api" ? "zai-api" : "gemini")
+                  }
+                  className="rounded border border-hairline bg-page px-2 py-1 text-ink"
+                >
+                  <option value="gemini">Gemini Key Pool</option>
+                  <option value="zai-api">Z.ai API</option>
+                </select>
+                {metaBadge && (
+                  <span className="rounded bg-page px-2 py-0.5 font-mono text-[10px] text-muted">
+                    {metaBadge}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={generating || creating}
+                onClick={handleGenerateProposal}
+                className="inline-flex items-center gap-1.5 rounded bg-ink px-3.5 py-2 font-medium text-page hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>{generating ? "AI đang lập đề án..." : "1. AI Lập Đề Án (Bible + Arcs)"}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-3 rounded-md border border-hairline bg-elevated/40 p-3.5">
+            <p className="font-serif text-sm font-semibold text-ink">
+              2. Rà soát & Chỉnh sửa Đề án trước khi Tạo
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Tên truyện chính thức *</label>
+                <input
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Tên truyện"
+                  className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Tags (phân cách dấu phẩy)</label>
+                <input
+                  value={tagsText}
+                  onChange={(e) => setTagsText(e.target.value)}
+                  placeholder="gia tộc, bí ẩn, lịch sử"
+                  className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-[11px] text-muted">Văn án công khai (Synopsis)</label>
+                <textarea
+                  value={synopsis}
+                  onChange={(e) => setSynopsis(e.target.value)}
+                  rows={2}
+                  className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Quy tắc thế giới (World Rules)</label>
+                <textarea
+                  value={worldRules}
+                  onChange={(e) => setWorldRules(e.target.value)}
+                  rows={3}
+                  className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Nhân vật & Xưng hô</label>
+                <textarea
+                  value={characters}
+                  onChange={(e) => setCharacters(e.target.value)}
+                  rows={3}
+                  className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Xương sống cốt truyện (Plot Outline)</label>
+                <textarea
+                  value={plotOutline}
+                  onChange={(e) => setPlotOutline(e.target.value)}
+                  rows={3}
+                  className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">Văn phong (Style Guide) & Arc hiện tại</label>
+                <textarea
+                  value={styleGuide}
+                  onChange={(e) => setStyleGuide(e.target.value)}
+                  rows={2}
+                  className="mb-2 w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+                />
+                <input
+                  value={currentArc}
+                  onChange={(e) => setCurrentArc(e.target.value)}
+                  placeholder="Trọng tâm Arc 1..."
+                  className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+                />
+              </div>
+            </div>
+
+            {arcs.length > 0 && (
+              <div className="space-y-2 pt-2">
+                <p className="text-[11px] font-semibold text-ink">
+                  Lộ trình Arc đề xuất ({arcs.length} Arc):
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {arcs.map((arc, idx) => (
+                    <div
+                      key={`${arc.arcIndex}-${idx}`}
+                      className="rounded border border-hairline bg-page p-2.5 text-[11px]"
+                    >
+                      <p className="font-medium text-ink">
+                        Arc {arc.arcIndex}: {arc.title} (Ch. {arc.startChapter}–{arc.endChapter})
+                      </p>
+                      <p className="mt-0.5 text-muted">{arc.goal}</p>
+                      {arc.keyConflicts && (
+                        <p className="mt-0.5 text-[10px] text-muted">
+                          Xung đột: {arc.keyConflicts}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded border border-hairline px-3.5 py-2 text-muted hover:text-ink cursor-pointer"
+            >
+              Huỷ
+            </button>
+            <button
+              type="submit"
+              disabled={creating || generating}
+              className="inline-flex items-center gap-1.5 rounded bg-accent px-4 py-2 font-medium text-accent-contrast hover:opacity-85 disabled:opacity-50 cursor-pointer"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>{creating ? "Đang tạo..." : "2. Tạo Dự Án Studio"}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+interface StudioPlannerSectionProps {
+  novelSlug: string;
+  novelTitle: string;
+  latestChapterNumber: number;
+  plannedChapters: number;
+  preferredProvider: FactoryProvider;
+  dbConnected: boolean;
+  onNotice: (msg: string) => void;
+  onOpenWizard: () => void;
+}
+
+const BLUEPRINT_STATUS_LABEL: Record<BlueprintStatus, string> = {
+  planned: "Kế hoạch",
+  drafted: "Đã viết nháp",
+  approved: "Đã xuất bản",
+};
+
+const ARC_STATUS_LABEL: Record<StoryArcStatus, string> = {
+  planned: "Dự kiến",
+  active: "Đang viết",
+  completed: "Hoàn thành",
+};
+
+export function StudioPlannerSection({
+  novelSlug,
+  novelTitle,
+  latestChapterNumber,
+  plannedChapters,
+  preferredProvider,
+  dbConnected,
+  onNotice,
+  onOpenWizard,
+}: StudioPlannerSectionProps) {
+  const [arcs, setArcs] = useState<StoryArc[]>([]);
+  const [blueprints, setBlueprints] = useState<ChapterBlueprint[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  // New/Edit Arc form state
+  const [editingArcId, setEditingArcId] = useState<number | null>(null);
+  const [arcIndex, setArcIndex] = useState(1);
+  const [arcTitle, setArcTitle] = useState("");
+  const [arcStart, setArcStart] = useState(1);
+  const [arcEnd, setArcEnd] = useState(10);
+  const [arcStatus, setArcStatus] = useState<StoryArcStatus>("active");
+  const [arcGoal, setArcGoal] = useState("");
+  const [arcConflicts, setArcConflicts] = useState("");
+  const [arcResolution, setArcResolution] = useState("");
+
+  // Beat Sheet batch AI generation
+  const [beatStartChapter, setBeatStartChapter] = useState(latestChapterNumber + 1);
+  const [beatCount, setBeatCount] = useState(5);
+  const [generatingBeats, setGeneratingBeats] = useState(false);
+
+  // Expanded blueprint editor
+  const [expandedChapter, setExpandedChapter] = useState<number | null>(null);
+  const [bpTitle, setBpTitle] = useState("");
+  const [bpHooks, setBpHooks] = useState("");
+  const [bpContinuity, setBpContinuity] = useState("");
+  const [bpStatus, setBpStatus] = useState<BlueprintStatus>("planned");
+  const [bpBeats, setBpBeats] = useState<SceneBeat[]>([]);
+
+  const reloadPlans = useCallback(async () => {
+    if (!dbConnected || !novelSlug) return;
+    setLoading(true);
+    try {
+      const res = await fetch(
+        `/api/admin/factory/blueprints?novelSlug=${encodeURIComponent(novelSlug)}`
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        arcs?: StoryArc[];
+        blueprints?: ChapterBlueprint[];
+      };
+      setArcs(data.arcs ?? []);
+      setBlueprints(data.blueprints ?? []);
+    } finally {
+      setLoading(false);
+    }
+  }, [dbConnected, novelSlug]);
+
+  useEffect(() => {
+    if (!dbConnected || !novelSlug) return;
+    let active = true;
+    fetch(`/api/admin/factory/blueprints?novelSlug=${encodeURIComponent(novelSlug)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { arcs?: StoryArc[]; blueprints?: ChapterBlueprint[] } | null) => {
+        if (!active || !data) return;
+        setArcs(data.arcs ?? []);
+        setBlueprints(data.blueprints ?? []);
+        setBeatStartChapter(latestChapterNumber + 1);
+        setArcIndex((data.arcs?.length ?? 0) + 1);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [dbConnected, novelSlug, latestChapterNumber]);
+
+  const progressPercent = useMemo(() => {
+    if (!plannedChapters || plannedChapters <= 0) return null;
+    return Math.min(100, Math.round((latestChapterNumber / plannedChapters) * 100));
+  }, [latestChapterNumber, plannedChapters]);
+
+  const resetArcForm = (nextIdx: number) => {
+    setEditingArcId(null);
+    setArcIndex(nextIdx);
+    setArcTitle("");
+    setArcStart(Math.max(1, latestChapterNumber + 1));
+    setArcEnd(Math.max(10, latestChapterNumber + 10));
+    setArcStatus("planned");
+    setArcGoal("");
+    setArcConflicts("");
+    setArcResolution("");
+  };
+
+  const handleSaveArc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!arcTitle.trim()) {
+      onNotice("Hãy nhập tiêu đề Arc.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/factory/arcs", {
+        method: editingArcId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: editingArcId ?? undefined,
+          novelSlug,
+          arcIndex,
+          title: arcTitle,
+          startChapter: arcStart,
+          endChapter: arcEnd,
+          goal: arcGoal,
+          keyConflicts: arcConflicts,
+          resolutionTarget: arcResolution,
+          status: arcStatus,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        onNotice(data.error || "Không thể lưu Arc.");
+        return;
+      }
+      onNotice(`Đã lưu Arc ${arcIndex}: ${arcTitle.trim()}.`);
+      await reloadPlans();
+      resetArcForm(arcs.length + 2);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteArc = async (id: number) => {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/admin/factory/arcs?id=${id}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        onNotice("Đã xoá Arc.");
+        await reloadPlans();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGenerateBeatSheets = async () => {
+    if (!dbConnected || !novelSlug) return;
+    setGeneratingBeats(true);
+    try {
+      const res = await fetch("/api/admin/factory/blueprints", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "generate",
+          novelSlug,
+          startChapter: beatStartChapter,
+          count: beatCount,
+          provider: preferredProvider === "zai-api" ? "zai-api" : "gemini",
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        arcs?: StoryArc[];
+        blueprints?: ChapterBlueprint[];
+        generatedChapters?: number[];
+        modelUsed?: string;
+        keyUsed?: string;
+      };
+      if (!res.ok || !data.ok) {
+        onNotice(data.error || "Không thể lập Beat Sheet bằng AI.");
+        return;
+      }
+      if (data.arcs) setArcs(data.arcs);
+      if (data.blueprints) setBlueprints(data.blueprints);
+      const list = data.generatedChapters?.join(", ") || "";
+      const meta = [data.modelUsed, data.keyUsed].filter(Boolean).join(" · ");
+      onNotice(
+        `Đã lập Beat Sheet cho Chương ${list}${meta ? ` (${meta})` : ""}. Tự động bơm vào Writer khi viết!`
+      );
+    } finally {
+      setGeneratingBeats(false);
+    }
+  };
+
+  const openBlueprintEditor = (bp: ChapterBlueprint) => {
+    if (expandedChapter === bp.chapterNumber) {
+      setExpandedChapter(null);
+      return;
+    }
+    setExpandedChapter(bp.chapterNumber);
+    setBpTitle(bp.workingTitle);
+    setBpHooks(bp.mustIncludeHooks);
+    setBpContinuity(bp.continuityNotes);
+    setBpStatus(bp.status);
+    setBpBeats(
+      bp.sceneBeats.length > 0
+        ? bp.sceneBeats
+        : [
+            { sceneNumber: 1, title: "Mở cảnh", summary: "", targetWords: 800 },
+            { sceneNumber: 2, title: "Phát triển", summary: "", targetWords: 1000 },
+            { sceneNumber: 3, title: "Kết & Móc nối", summary: "", targetWords: 700 },
+          ]
+    );
+  };
+
+  const handleSaveBlueprint = async (chapterNumber: number) => {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/factory/blueprints", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          novelSlug,
+          chapterNumber,
+          workingTitle: bpTitle,
+          sceneBeats: bpBeats,
+          mustIncludeHooks: bpHooks,
+          continuityNotes: bpContinuity,
+          status: bpStatus,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        onNotice(data.error || "Không thể lưu Beat Sheet.");
+        return;
+      }
+      onNotice(`Đã cập nhật Beat Sheet Chương ${chapterNumber}.`);
+      setExpandedChapter(null);
+      await reloadPlans();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteBlueprint = async (id: number) => {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/admin/factory/blueprints?id=${id}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        onNotice("Đã xoá Beat Sheet.");
+        await reloadPlans();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateManualBlueprint = async () => {
+    const existingMax = blueprints.reduce(
+      (max, b) => Math.max(max, b.chapterNumber),
+      latestChapterNumber
+    );
+    const nextCh = existingMax + 1;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/factory/blueprints", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save",
+          novelSlug,
+          chapterNumber: nextCh,
+          workingTitle: `Kịch bản Chương ${nextCh}`,
+          sceneBeats: [
+            { sceneNumber: 1, title: "Cảnh 1", summary: "Mở đầu...", targetWords: 800 },
+            { sceneNumber: 2, title: "Cảnh 2", summary: "Cao trào...", targetWords: 1000 },
+            { sceneNumber: 3, title: "Cảnh 3", summary: "Móc nối...", targetWords: 700 },
+          ],
+          status: "planned",
+        }),
+      });
+      if (res.ok) {
+        await reloadPlans();
+        onNotice(`Đã thêm khung Beat Sheet cho Chương ${nextCh}.`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* 1. Novel Studio Progress Banner */}
+      <section className="rounded-lg border border-hairline bg-elevated/50 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-serif text-base font-semibold text-ink">
+              Kế hoạch Studio: {novelTitle}
+            </h3>
+            <p className="text-[11px] text-muted">
+              Tiến độ hiện tại: <strong>{latestChapterNumber}</strong>
+              {plannedChapters > 0 ? ` / ${plannedChapters} chương (${progressPercent}%)` : " chương (chưa giới hạn đích)"}
+              {" · "}
+              {arcs.length} Arc · {blueprints.length} Beat Sheet đã lập
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenWizard}
+              className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Tạo Truyện Studio Mới</span>
+            </button>
+            <button
+              type="button"
+              onClick={reloadPlans}
+              disabled={loading}
+              className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-2.5 py-1.5 text-xs text-muted hover:text-ink cursor-pointer"
+            >
+              <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+              <span>Làm mới</span>
+            </button>
+          </div>
+        </div>
+        {progressPercent !== null && (
+          <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-surface">
+            <div
+              className="h-full bg-accent transition-all"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+        )}
+      </section>
+
+      {/* 2. Story Arcs Roadmap */}
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="space-y-3 rounded-lg border border-hairline bg-elevated/50 p-4 lg:col-span-7">
+          <div className="flex items-center justify-between border-b border-hairline pb-2">
+            <h4 className="inline-flex items-center gap-1.5 font-serif text-sm font-semibold text-ink">
+              <Layers className="h-4 w-4" />
+              <span>Lộ trình các Arc ({arcs.length})</span>
+            </h4>
+          </div>
+          {arcs.length === 0 ? (
+            <p className="py-4 text-xs text-muted">
+              Chưa có Arc nào. Hãy thêm Arc ở khung bên cạnh hoặc khởi tạo bằng Project Wizard.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {arcs.map((arc) => (
+                <div
+                  key={arc.id}
+                  className="rounded-md border border-hairline bg-page p-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-semibold text-ink">
+                        Arc {arc.arcIndex} · Ch. {arc.startChapter}–{arc.endChapter}
+                      </span>
+                      <span className="font-medium text-ink">{arc.title}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] ${
+                          arc.status === "active"
+                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            : arc.status === "completed"
+                              ? "bg-ink text-page"
+                              : "bg-surface text-muted"
+                        }`}
+                      >
+                        {ARC_STATUS_LABEL[arc.status]}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingArcId(arc.id);
+                          setArcIndex(arc.arcIndex);
+                          setArcTitle(arc.title);
+                          setArcStart(arc.startChapter);
+                          setArcEnd(arc.endChapter);
+                          setArcStatus(arc.status);
+                          setArcGoal(arc.goal);
+                          setArcConflicts(arc.keyConflicts);
+                          setArcResolution(arc.resolutionTarget);
+                        }}
+                        className="rounded border border-hairline px-2 py-0.5 text-[11px] text-ink hover:bg-surface cursor-pointer"
+                      >
+                        Sửa
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleDeleteArc(arc.id)}
+                        className="rounded border border-red-300 px-2 py-0.5 text-[11px] text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 cursor-pointer"
+                      >
+                        Xoá
+                      </button>
+                    </div>
+                  </div>
+                  {arc.goal && <p className="mt-1.5 text-muted">Mục tiêu: {arc.goal}</p>}
+                  {arc.keyConflicts && (
+                    <p className="mt-0.5 text-[11px] text-muted">
+                      Xung đột: {arc.keyConflicts}
+                    </p>
+                  )}
+                  {arc.resolutionTarget && (
+                    <p className="mt-0.5 text-[11px] text-muted">
+                      Đích giải quyết: {arc.resolutionTarget}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <form
+          onSubmit={handleSaveArc}
+          className="space-y-3 rounded-lg border border-hairline bg-elevated/50 p-4 lg:col-span-5"
+        >
+          <div className="flex items-center justify-between border-b border-hairline pb-2">
+            <h4 className="font-serif text-sm font-semibold text-ink">
+              {editingArcId ? `Sửa Arc #${arcIndex}` : "Thêm / Cập nhật Arc"}
+            </h4>
+            {editingArcId && (
+              <button
+                type="button"
+                onClick={() => resetArcForm(arcs.length + 1)}
+                className="text-[11px] text-muted hover:text-ink cursor-pointer"
+              >
+                + Tạo Arc mới
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="mb-1 block text-[11px] text-muted">Thứ tự Arc</label>
+              <input
+                type="number"
+                min={1}
+                value={arcIndex}
+                onChange={(e) => setArcIndex(Number(e.target.value))}
+                className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-muted">Từ chương</label>
+              <input
+                type="number"
+                min={1}
+                value={arcStart}
+                onChange={(e) => setArcStart(Number(e.target.value))}
+                className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-muted">Đến chương</label>
+              <input
+                type="number"
+                min={1}
+                value={arcEnd}
+                onChange={(e) => setArcEnd(Number(e.target.value))}
+                className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <div className="col-span-2">
+              <label className="mb-1 block text-[11px] text-muted">Tên Arc *</label>
+              <input
+                value={arcTitle}
+                onChange={(e) => setArcTitle(e.target.value)}
+                placeholder="Ví dụ: Khởi đầu tại Gia Định"
+                className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-muted">Trạng thái</label>
+              <select
+                value={arcStatus}
+                onChange={(e) => setArcStatus(e.target.value as StoryArcStatus)}
+                className="w-full rounded border border-hairline bg-page px-2 py-1.5 text-ink"
+              >
+                <option value="planned">Dự kiến</option>
+                <option value="active">Đang viết</option>
+                <option value="completed">Hoàn thành</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-muted">Mục tiêu chính của Arc</label>
+            <textarea
+              value={arcGoal}
+              onChange={(e) => setArcGoal(e.target.value)}
+              rows={2}
+              className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-muted">Xung đột & Nút thắt</label>
+            <textarea
+              value={arcConflicts}
+              onChange={(e) => setArcConflicts(e.target.value)}
+              rows={2}
+              className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-muted">Đích giải quyết cuối Arc</label>
+            <input
+              value={arcResolution}
+              onChange={(e) => setArcResolution(e.target.value)}
+              className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded bg-ink px-4 py-2 text-xs font-medium text-page hover:opacity-90 disabled:opacity-50 cursor-pointer"
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>{editingArcId ? "Cập nhật Arc" : "Lưu Arc"}</span>
+          </button>
+        </form>
+      </section>
+
+      {/* 3. Chapter Blueprints (Beat Sheet) */}
+      <section className="space-y-4 rounded-lg border border-hairline bg-elevated/50 p-4">
+        <div className="flex flex-col justify-between gap-3 border-b border-hairline pb-3 sm:flex-row sm:items-center">
+          <div>
+            <h4 className="inline-flex items-center gap-1.5 font-serif text-sm font-semibold text-ink">
+              <ListChecks className="h-4 w-4" />
+              <span>Beat Sheet Kịch bản từng Chương ({blueprints.length})</span>
+            </h4>
+            <p className="text-[11px] text-muted">
+              Khi chương có Beat Sheet, Nhà máy AI tự động bơm kịch bản phân cảnh vào Writer và đồng bộ Context Preview.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] text-muted">Từ Ch.</span>
+            <input
+              type="number"
+              min={1}
+              value={beatStartChapter}
+              onChange={(e) => setBeatStartChapter(Number(e.target.value))}
+              className="w-14 rounded border border-hairline bg-page px-2 py-1 text-center font-mono text-ink"
+            />
+            <span className="text-[11px] text-muted">×</span>
+            <select
+              value={beatCount}
+              onChange={(e) => setBeatCount(Number(e.target.value))}
+              className="rounded border border-hairline bg-page px-2 py-1 text-ink"
+            >
+              {[1, 2, 3, 4, 5].map((n) => (
+                <option key={n} value={n}>
+                  {n} chương
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={generatingBeats || busy}
+              onClick={handleGenerateBeatSheets}
+              className="inline-flex items-center gap-1.5 rounded bg-accent px-3.5 py-1.5 text-xs font-medium text-accent-contrast hover:opacity-85 disabled:opacity-50 cursor-pointer"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>
+                {generatingBeats
+                  ? "AI đang lập Beat Sheet..."
+                  : `Lập Beat Sheet (${beatCount} ch.) bằng AI`}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={busy || generatingBeats}
+              onClick={handleCreateManualBlueprint}
+              className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-2.5 py-1.5 text-xs text-ink hover:bg-surface cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Thêm tay</span>
+            </button>
+          </div>
+        </div>
+
+        {blueprints.length === 0 ? (
+          <p className="py-4 text-xs text-muted">
+            Chưa có Beat Sheet nào. Bấm <strong>Lập Beat Sheet bằng AI</strong> để sinh kịch bản 3–5 chương sắp tới chỉ với 1 lượt gọi Gemini Utility.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {blueprints.map((bp) => {
+              const isOpen = expandedChapter === bp.chapterNumber;
+              return (
+                <div
+                  key={bp.id}
+                  className="rounded-md border border-hairline bg-page p-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-semibold text-ink">
+                        Ch. {bp.chapterNumber}
+                      </span>
+                      <span className="font-medium text-ink">
+                        {bp.workingTitle || "(Chưa đặt tên dự kiến)"}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] ${
+                          bp.status === "approved"
+                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            : bp.status === "drafted"
+                              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                              : "bg-surface text-muted"
+                        }`}
+                      >
+                        {BLUEPRINT_STATUS_LABEL[bp.status]}
+                      </span>
+                      <span className="text-[11px] text-muted">
+                        ({bp.sceneBeats.length} phân cảnh)
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openBlueprintEditor(bp)}
+                        className="rounded border border-hairline px-2.5 py-1 text-[11px] text-ink hover:bg-surface cursor-pointer"
+                      >
+                        {isOpen ? "Thu gọn" : "Xem / Sửa Beat Sheet"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleDeleteBlueprint(bp.id)}
+                        className="rounded border border-red-300 p-1 text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 cursor-pointer"
+                        title="Xoá Beat Sheet"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {!isOpen && bp.sceneBeats.length > 0 && (
+                    <div className="mt-2 space-y-1 text-[11px] text-muted">
+                      {bp.sceneBeats.map((s) => (
+                        <p key={s.sceneNumber}>
+                          <strong className="text-ink">
+                            {s.sceneNumber}. {s.title}
+                          </strong>{" "}
+                          (~{s.targetWords} chữ): {s.summary}
+                        </p>
+                      ))}
+                      {bp.mustIncludeHooks && (
+                        <p className="text-[10px] text-amber-700 dark:text-amber-300">
+                          • Nút thắt: {bp.mustIncludeHooks}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {isOpen && (
+                    <div className="mt-3 space-y-3 border-t border-hairline pt-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div className="sm:col-span-2">
+                          <label className="mb-1 block text-[11px] text-muted">
+                            Tên chương định hướng
+                          </label>
+                          <input
+                            value={bpTitle}
+                            onChange={(e) => setBpTitle(e.target.value)}
+                            className="w-full rounded border border-hairline bg-surface px-2.5 py-1.5 text-ink"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] text-muted">Trạng thái</label>
+                          <select
+                            value={bpStatus}
+                            onChange={(e) => setBpStatus(e.target.value as BlueprintStatus)}
+                            className="w-full rounded border border-hairline bg-surface px-2 py-1.5 text-ink"
+                          >
+                            <option value="planned">Kế hoạch</option>
+                            <option value="drafted">Đã viết nháp</option>
+                            <option value="approved">Đã xuất bản</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-semibold text-ink">
+                            Danh sách Phân cảnh (Scene Beats)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBpBeats((prev) => [
+                                ...prev,
+                                {
+                                  sceneNumber: prev.length + 1,
+                                  title: `Cảnh ${prev.length + 1}`,
+                                  summary: "",
+                                  targetWords: 800,
+                                },
+                              ])
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-hairline px-2 py-0.5 text-[11px] text-ink hover:bg-surface cursor-pointer"
+                          >
+                            <Plus className="h-3 w-3" />
+                            <span>Thêm cảnh</span>
+                          </button>
+                        </div>
+                        {bpBeats.map((beat, idx) => (
+                          <div
+                            key={`${beat.sceneNumber}-${idx}`}
+                            className="grid grid-cols-1 gap-2 rounded border border-hairline bg-surface p-2 sm:grid-cols-12"
+                          >
+                            <div className="sm:col-span-3">
+                              <input
+                                value={beat.title}
+                                onChange={(e) =>
+                                  setBpBeats((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, title: e.target.value } : item
+                                    )
+                                  )
+                                }
+                                placeholder={`Tên cảnh ${idx + 1}`}
+                                className="w-full rounded border border-hairline bg-page px-2 py-1 text-ink"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <input
+                                type="number"
+                                min={150}
+                                value={beat.targetWords}
+                                onChange={(e) =>
+                                  setBpBeats((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? { ...item, targetWords: Number(e.target.value) || 800 }
+                                        : item
+                                    )
+                                  )
+                                }
+                                className="w-full rounded border border-hairline bg-page px-2 py-1 font-mono text-ink"
+                                title="Mục tiêu chữ của cảnh"
+                              />
+                            </div>
+                            <div className="flex gap-1.5 sm:col-span-7">
+                              <input
+                                value={beat.summary}
+                                onChange={(e) =>
+                                  setBpBeats((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, summary: e.target.value } : item
+                                    )
+                                  )
+                                }
+                                placeholder="Diễn biến chính của phân cảnh..."
+                                className="flex-1 rounded border border-hairline bg-page px-2 py-1 text-ink"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBpBeats((prev) =>
+                                    prev
+                                      .filter((_, i) => i !== idx)
+                                      .map((item, i) => ({ ...item, sceneNumber: i + 1 }))
+                                  )
+                                }
+                                className="rounded border border-red-300 px-2 py-1 text-red-700 cursor-pointer"
+                                title="Xoá cảnh"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block text-[11px] text-muted">
+                            Nút thắt bắt buộc cài cắm (Hooks)
+                          </label>
+                          <input
+                            value={bpHooks}
+                            onChange={(e) => setBpHooks(e.target.value)}
+                            className="w-full rounded border border-hairline bg-surface px-2.5 py-1.5 text-ink"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] text-muted">
+                            Ghi chú liên tục mạch
+                          </label>
+                          <input
+                            value={bpContinuity}
+                            onChange={(e) => setBpContinuity(e.target.value)}
+                            className="w-full rounded border border-hairline bg-surface px-2.5 py-1.5 text-ink"
+                          />
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleSaveBlueprint(bp.chapterNumber)}
+                        className="inline-flex items-center gap-1.5 rounded bg-ink px-3.5 py-1.5 text-xs font-medium text-page hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>Lưu Beat Sheet Chương {bp.chapterNumber}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+

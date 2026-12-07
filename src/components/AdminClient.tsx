@@ -1027,8 +1027,17 @@ export function AdminClient({
       ) : activeTab === "factory" ? (
         <FactoryPanel
           novels={novels}
+          genres={genres}
           dbConnected={dbConnected}
           onNotice={showNotice}
+          onNovelCreated={(created) => {
+            if (dbConnected) {
+              setDbNovels((prev) => [
+                created,
+                ...prev.filter((n) => n.slug !== created.slug),
+              ]);
+            }
+          }}
         />
       ) : activeTab === "genres" ? (
         <section className="space-y-5">

@@ -45,6 +45,9 @@ export async function POST(req: Request) {
         minWords: Number(body.minWords) || 1500,
         maxWords: Number(body.maxWords) || 4000,
         productionMode,
+        plannedChapters: Math.max(0, Math.floor(Number(body.plannedChapters) || 0)),
+        structureTemplate:
+          typeof body.structureTemplate === "string" ? body.structureTemplate.trim() : "",
       },
       { syncPendingRunner: Boolean(body.syncPendingRunner) }
     );

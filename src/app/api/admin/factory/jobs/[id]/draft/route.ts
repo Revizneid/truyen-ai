@@ -42,6 +42,7 @@ export async function GET(
         targetWords: result.context.targetWords,
         minWords: result.context.minWords,
         maxWords: result.context.maxWords,
+        blueprint: result.context.blueprint,
       },
     });
   } catch (error) {

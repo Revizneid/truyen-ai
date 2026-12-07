@@ -1,4 +1,5 @@
-import type { ChapterSummary, StoryBible } from "../types/novel.ts";
+import type { ChapterBlueprint, ChapterSummary, StoryArc, StoryBible } from "../types/novel.ts";
+import { formatBlueprintForWriterPrompt } from "./studio.ts";
 
 export const FACTORY_JOB_STATUSES = [
   "pending",
@@ -112,6 +113,8 @@ export function buildFactoryPrompt(options: {
   recentFullChapters?: Array<{ number: number; title: string; content: string[] }>;
   structureGuide?: string;
   chapterOutline?: string;
+  activeArc?: StoryArc | null;
+  chapterBlueprint?: ChapterBlueprint | null;
   previousChapterNumber?: number;
   previousChapterTitle?: string;
   previousChapterTail?: string;
@@ -130,6 +133,8 @@ export function buildFactoryPrompt(options: {
     recentFullChapters = [],
     structureGuide = "",
     chapterOutline = "",
+    activeArc = null,
+    chapterBlueprint = null,
     previousChapterNumber = targetChapter - 1,
     previousChapterTitle = "",
     previousChapterTail = "",
@@ -233,6 +238,14 @@ export function buildFactoryPrompt(options: {
     sections.push(
       `## Đoạn kết ${prevHeading} (để nối mạch trực tiếp)\n${previousChapterTail.trim()}`
     );
+  }
+
+  const blueprintSection = formatBlueprintForWriterPrompt({
+    blueprint: chapterBlueprint,
+    activeArc,
+  });
+  if (blueprintSection) {
+    sections.push(blueprintSection);
   }
 
   if (chapterOutline.trim()) {
