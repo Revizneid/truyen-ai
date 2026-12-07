@@ -8,6 +8,7 @@ import {
   Check,
   Clock,
   Copy,
+  Eye,
   Play,
   Plus,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
+import { isCorruptedChapterSummary } from "@/lib/factory";
 import type {
   ChapterSummary,
   FactoryJob,
@@ -104,6 +106,19 @@ export function FactoryPanel({
   const [cloudProviders, setCloudProviders] = useState<CloudProvidersInfo | null>(null);
   const [cloudRunning, setCloudRunning] = useState(false);
   const [memorySyncing, setMemorySyncing] = useState(false);
+  const [memorySyncProgress, setMemorySyncProgress] = useState("");
+  const [contextPreviewLoading, setContextPreviewLoading] = useState(false);
+  const [contextPreview, setContextPreview] = useState<{
+    targetChapter: number;
+    runner: "local" | "cloud";
+    promptPreview: string;
+    estimatedTokens: number;
+    structureGuide: string;
+    totalChapters: number;
+    cleanSummaryCount: number;
+    corruptedChapters: number[];
+    missingChapters: number[];
+  } | null>(null);
   const [copiedCommand, setCopiedCommand] = useState(false);
 
   // Pipeline form states for selected novel
@@ -292,6 +307,21 @@ export function FactoryPanel({
     () => summaries.filter((s) => s.novelSlug === selectedSlug),
     [summaries, selectedSlug]
   );
+
+  const memoryHealth = useMemo(() => {
+    const total = selectedNovel?.chapters.length ?? 0;
+    const summaryMap = new Map(novelSummaries.map((s) => [s.chapterNumber, s]));
+    let clean = 0;
+    let corrupted = 0;
+    let missing = 0;
+    for (const ch of selectedNovel?.chapters ?? []) {
+      const s = summaryMap.get(ch.number);
+      if (!s) missing += 1;
+      else if (isCorruptedChapterSummary(s.summary)) corrupted += 1;
+      else clean += 1;
+    }
+    return { total, clean, corrupted, missing, needsSync: corrupted + missing };
+  }, [selectedNovel, novelSummaries]);
 
   const qaReviewJobs = useMemo(
     () => novelJobs.filter((j) => j.status === "qa_review"),
@@ -506,47 +536,133 @@ export function FactoryPanel({
     }
   };
 
-  const handleSyncMemoryWithCloud = async () => {
+  const handleSyncMemoryWithCloud = async (syncAll = true) => {
     if (!dbConnected || !selectedSlug) {
       onNotice("Cần kết nối PostgreSQL để đồng bộ trí nhớ AI.");
       return;
     }
     setMemorySyncing(true);
+    setMemorySyncProgress("Đang khởi tạo đồng bộ...");
     try {
       const targetProvider =
         provider === "gemini" || provider === "zai-api" ? provider : undefined;
-      const res = await fetch("/api/admin/factory/sync-memory", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          novelSlug: selectedSlug,
-          provider: targetProvider,
-          maxMissingChapters: 3,
-          syncBible: true,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        providerUsed?: string;
-        summariesCreated?: number;
-        processedChapters?: number[];
-        bibleUpdated?: boolean;
-      };
-      if (!res.ok || !data.ok) {
-        onNotice(data.error || "Không thể đồng bộ trí nhớ bằng Cloud AI.");
-        return;
+      const maxBatches = syncAll ? 12 : 1;
+      const allProcessed: number[] = [];
+      let providerUsed = "";
+      let bibleUpdated = false;
+      let lastRemaining = 0;
+
+      for (let step = 0; step < maxBatches; step++) {
+        const res = await fetch("/api/admin/factory/sync-memory", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            novelSlug: selectedSlug,
+            provider: targetProvider,
+            maxMissingChapters: 3,
+            // Only synthesize Master Story Bible after the final batch (or single-batch mode).
+            syncBible: !syncAll || step === maxBatches - 1,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          providerUsed?: string;
+          processedChapters?: number[];
+          bibleUpdated?: boolean;
+          cleanSummaryCount?: number;
+          totalChapters?: number;
+          remainingCount?: number;
+        };
+        if (!res.ok || !data.ok) {
+          onNotice(data.error || "Không thể đồng bộ trí nhớ bằng Cloud AI.");
+          return;
+        }
+        providerUsed = data.providerUsed || providerUsed;
+        if (data.processedChapters?.length) {
+          allProcessed.push(...data.processedChapters);
+        }
+        bibleUpdated = bibleUpdated || Boolean(data.bibleUpdated);
+        lastRemaining = data.remainingCount ?? 0;
+
+        setMemorySyncProgress(
+          `Đã xong ${data.cleanSummaryCount ?? allProcessed.length}/${data.totalChapters ?? memoryHealth.total} chương...`
+        );
+
+        if (lastRemaining === 0) {
+          if (syncAll && !bibleUpdated) {
+            setMemorySyncProgress("Đang tổng hợp Master Story Bible toàn bộ truyện...");
+            const bibleRes = await fetch("/api/admin/factory/sync-memory", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                novelSlug: selectedSlug,
+                provider: targetProvider,
+                maxMissingChapters: 1,
+                syncBible: true,
+              }),
+            });
+            const bibleData = (await bibleRes.json().catch(() => ({}))) as {
+              bibleUpdated?: boolean;
+            };
+            bibleUpdated = Boolean(bibleData.bibleUpdated);
+          }
+          break;
+        }
       }
+
       await loadFactory();
       const chNote =
-        data.processedChapters && data.processedChapters.length > 0
-          ? `tóm tắt Chương ${data.processedChapters.join(", ")}`
-          : "không có chương mới thiếu tóm tắt";
+        allProcessed.length > 0
+          ? `tóm tắt Chương ${allProcessed.join(", ")}`
+          : "trí nhớ các chương đã đầy đủ";
+      const remNote = lastRemaining > 0 ? ` (còn ${lastRemaining} chương)` : "";
       onNotice(
-        `Đã đồng bộ bằng ${data.providerUsed === "gemini" ? "Gemini" : "Z.ai API"}: ${chNote}${data.bibleUpdated ? " + cập nhật Story Bible" : ""}.`
+        `Đã đồng bộ bằng ${providerUsed === "gemini" ? "Gemini" : "Z.ai API"}: ${chNote}${bibleUpdated ? " + cập nhật Master Story Bible" : ""}${remNote}.`
       );
     } finally {
       setMemorySyncing(false);
+      setMemorySyncProgress("");
+    }
+  };
+
+  const handleLoadContextPreview = async () => {
+    if (!dbConnected || !selectedSlug) return;
+    setContextPreviewLoading(true);
+    try {
+      const res = await fetch(
+        `/api/admin/factory/context-preview?novelSlug=${encodeURIComponent(selectedSlug)}&runner=${derivedRunner}`
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        targetChapter?: number;
+        runner?: "local" | "cloud";
+        promptPreview?: string;
+        estimatedTokens?: number;
+        structureGuide?: string;
+        totalChapters?: number;
+        cleanSummaryCount?: number;
+        corruptedChapters?: number[];
+        missingChapters?: number[];
+      };
+      if (!res.ok || !data.ok || !data.promptPreview) {
+        onNotice(data.error || "Không thể tạo bản xem trước ngữ cảnh.");
+        return;
+      }
+      setContextPreview({
+        targetChapter: data.targetChapter ?? 1,
+        runner: data.runner ?? derivedRunner,
+        promptPreview: data.promptPreview,
+        estimatedTokens: data.estimatedTokens ?? 0,
+        structureGuide: data.structureGuide ?? "",
+        totalChapters: data.totalChapters ?? 0,
+        cleanSummaryCount: data.cleanSummaryCount ?? 0,
+        corruptedChapters: data.corruptedChapters ?? [],
+        missingChapters: data.missingChapters ?? [],
+      });
+    } finally {
+      setContextPreviewLoading(false);
     }
   };
 
@@ -841,6 +957,7 @@ export function FactoryPanel({
                 setSelectedSlug(nextSlug);
                 setExpandedJobId(null);
                 setDraftEditor(null);
+                setContextPreview(null);
                 syncFormForNovel(nextSlug, pipelines, bibles);
                 void loadSchedule(nextSlug);
               }}
@@ -853,7 +970,8 @@ export function FactoryPanel({
               ))}
             </select>
             <span className="rounded border border-hairline bg-page px-2 py-0.5 font-mono text-[11px] text-muted">
-              Chương mới nhất: {latestChapterNumber} · Trí nhớ: {novelSummaries.length} tóm tắt
+              Chương mới nhất: {latestChapterNumber} · Trí nhớ sạch: {memoryHealth.clean}/{memoryHealth.total}
+              {memoryHealth.corrupted > 0 ? ` (${memoryHealth.corrupted} lỗi)` : ""}
             </span>
           </div>
 
@@ -874,7 +992,7 @@ export function FactoryPanel({
               Bước 1 · Chọn nguồn AI cho truyện này
             </span>
             <span className="text-[11px] text-muted">
-              Đổi nguồn tự giữ Story Bible + tóm tắt 6 chương + 6 đoạn kết nối mạch
+              Cloud AI nạp đủ Story Bible + Timeline 1→N + nguyên văn 2 chương cuối
             </span>
           </div>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
@@ -1044,23 +1162,33 @@ export function FactoryPanel({
 
         {provider !== "zai-web" &&
           latestChapterNumber > 0 &&
-          novelSummaries.length < Math.min(3, latestChapterNumber) && (
+          memoryHealth.needsSync > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-surface px-3.5 py-2.5">
               <div className="text-muted">
-                Truyện đang có <strong className="text-ink">{latestChapterNumber} chương</strong>{" "}
-                nhưng mới có{" "}
-                <strong className="text-ink">{novelSummaries.length} tóm tắt</strong>. Hãy đồng
-                bộ trí nhớ để {provider === "gemini" ? "Gemini" : "Z.ai API"} nắm trọn diễn biến cũ.
+                Trí nhớ sạch hiện đạt{" "}
+                <strong className="text-ink">
+                  {memoryHealth.clean}/{memoryHealth.total} chương
+                </strong>
+                {memoryHealth.corrupted > 0 && (
+                  <span className="text-amber-700 dark:text-amber-400">
+                    {" "}
+                    (có {memoryHealth.corrupted} tóm tắt lỗi cần làm sạch)
+                  </span>
+                )}
+                . Đồng bộ toàn bộ để {provider === "gemini" ? "Gemini" : "Z.ai API"} nắm đủ mạch
+                truyện từ Chương 1.
               </div>
               <button
                 type="button"
                 disabled={memorySyncing || !hasAnyCloudConfigured}
-                onClick={handleSyncMemoryWithCloud}
+                onClick={() => void handleSyncMemoryWithCloud(true)}
                 className="inline-flex items-center gap-1.5 rounded border border-ink bg-page px-3 py-1.5 font-medium text-ink hover:bg-elevated disabled:opacity-50 cursor-pointer"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>
-                  {memorySyncing ? "Đang đồng bộ..." : "Đồng bộ trí nhớ ngay"}
+                  {memorySyncing
+                    ? memorySyncProgress || "Đang đồng bộ..."
+                    : "Đồng bộ toàn bộ (1 → mới nhất)"}
                 </span>
               </button>
             </div>
@@ -1511,17 +1639,61 @@ export function FactoryPanel({
               <button
                 type="button"
                 disabled={memorySyncing || saving || !selectedSlug || !hasAnyCloudConfigured}
-                onClick={handleSyncMemoryWithCloud}
+                onClick={() => void handleSyncMemoryWithCloud(true)}
                 className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-page px-3.5 py-2 font-medium text-ink hover:bg-surface disabled:opacity-50 cursor-pointer"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>
                   {memorySyncing
-                    ? "Đang đồng bộ trí nhớ..."
-                    : "Đồng bộ Bible & tóm tắt (AI)"}
+                    ? memorySyncProgress || "Đang đồng bộ trí nhớ..."
+                    : "Đồng bộ toàn bộ 1→N & Bible (AI)"}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={contextPreviewLoading || !selectedSlug}
+                onClick={() => void handleLoadContextPreview()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-page px-3.5 py-2 font-medium text-ink hover:bg-surface disabled:opacity-50 cursor-pointer"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>
+                  {contextPreviewLoading ? "Đang tải..." : "Xem gói ngữ cảnh AI"}
                 </span>
               </button>
             </div>
+
+            {contextPreview && (
+              <div className="mt-3 space-y-2 rounded-md border border-hairline bg-page p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-medium text-ink">
+                    Ngữ cảnh cho Chương {contextPreview.targetChapter} ({contextPreview.runner === "cloud" ? "Cloud Deep Context" : "Local"})
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-muted">
+                    <span>~{contextPreview.estimatedTokens.toLocaleString("vi-VN")} tokens</span>
+                    <span>·</span>
+                    <span>
+                      Sạch: {contextPreview.cleanSummaryCount}/{contextPreview.totalChapters}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setContextPreview(null)}
+                      className="rounded border border-hairline px-1.5 py-0.5 text-[10px] text-ink hover:bg-surface cursor-pointer"
+                    >
+                      Đóng
+                    </button>
+                  </div>
+                </div>
+                {contextPreview.structureGuide && (
+                  <p className="text-[11px] text-muted">
+                    <strong className="text-ink">Cấu trúc nhận diện:</strong>{" "}
+                    {contextPreview.structureGuide}
+                  </p>
+                )}
+                <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded border border-hairline bg-surface p-2.5 font-mono text-[10px] leading-relaxed text-ink/90">
+                  {contextPreview.promptPreview}
+                </pre>
+              </div>
+            )}
           </form>
 
           {/* Chapter Summaries */}
@@ -1534,7 +1706,7 @@ export function FactoryPanel({
                 </h3>
               </div>
               <span className="text-[11px] text-muted">
-                Tự chèn 6 chương gần nhất vào prompt
+                Nạp timeline toàn bộ + 6 chương chi tiết
               </span>
             </div>
 
@@ -1589,14 +1761,21 @@ export function FactoryPanel({
               </p>
             ) : (
               <ul className="max-h-[420px] divide-y divide-hairline overflow-y-auto rounded border border-hairline bg-page">
-                {novelSummaries.map((s) => (
-                  <li key={s.chapterNumber} className="space-y-1 p-3">
-                    <div>
-                      <span className="font-mono font-semibold text-ink">
-                        Chương {s.chapterNumber}:
-                      </span>{" "}
-                      <span className="text-muted">{s.summary}</span>
-                    </div>
+                {novelSummaries.map((s) => {
+                  const corrupted = isCorruptedChapterSummary(s.summary);
+                  return (
+                    <li key={s.chapterNumber} className="space-y-1 p-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-semibold text-ink">
+                          Chương {s.chapterNumber}:
+                        </span>
+                        {corrupted && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-800 dark:text-amber-300">
+                            Cần đồng bộ lại
+                          </span>
+                        )}
+                        <span className="text-muted">{s.summary}</span>
+                      </div>
                     {(s.keyEvents || s.characterStates) && (
                       <div className="text-[11px] text-muted/90">
                         {s.keyEvents && (
@@ -1613,8 +1792,9 @@ export function FactoryPanel({
                         )}
                       </div>
                     )}
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>

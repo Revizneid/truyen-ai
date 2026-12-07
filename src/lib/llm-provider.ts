@@ -201,7 +201,8 @@ export class GeminiLlmProvider implements LlmProvider {
   private async generateWithModel(
     model: string,
     prompt: string,
-    options: LlmGenerateOptions
+    options: LlmGenerateOptions,
+    disableThinkingConfig = false
   ): Promise<string> {
     const url = `${geminiApiBaseUrl()}/models/${encodeURIComponent(model)}:generateContent`;
     const generationConfig: Record<string, unknown> = {
@@ -213,7 +214,13 @@ export class GeminiLlmProvider implements LlmProvider {
       generationConfig.responseMimeType = options.responseMimeType;
     }
 
-    if (model.startsWith("gemini-2.5")) {
+    const supportsThinkingBudget =
+      !disableThinkingConfig &&
+      !model.includes("lite") &&
+      (model.startsWith("gemini-2.5") ||
+        (model.startsWith("gemini-3.5") && options.thinkingBudget !== undefined));
+
+    if (supportsThinkingBudget) {
       generationConfig.thinkingConfig = {
         thinkingBudget: options.thinkingBudget ?? 2048,
       };
@@ -245,6 +252,9 @@ export class GeminiLlmProvider implements LlmProvider {
 
     if (!response.ok) {
       const detail = await readErrorDetail(response);
+      if (response.status === 400 && supportsThinkingBudget) {
+        return this.generateWithModel(model, prompt, options, true);
+      }
       throw new LlmProviderError(
         detail ? `Gemini HTTP ${response.status}: ${detail}` : `Gemini HTTP ${response.status}`,
         { status: response.status, retryable: response.status === 429 || response.status >= 500 }
@@ -274,6 +284,16 @@ export class GeminiLlmProvider implements LlmProvider {
     ) {
       throw new LlmProviderError(`Gemini stopped response: ${candidate.finishReason}`, {
         retryable: false,
+      });
+    }
+
+    if (
+      candidate?.finishReason === "MAX_TOKENS" &&
+      options.responseMimeType === "application/json"
+    ) {
+      throw new LlmProviderError("Gemini truncated JSON output (MAX_TOKENS)", {
+        status: 502,
+        retryable: true,
       });
     }
 

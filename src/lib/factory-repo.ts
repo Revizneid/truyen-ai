@@ -3,7 +3,9 @@ import {
   assertFactoryJobTransition,
   buildFactoryPrompt,
   cleanGeneratedProse,
+  detectChapterStructureHint,
   evaluateChapterQuality,
+  isCorruptedChapterSummary,
   parseFactoryChapter,
   computeNextPublishSlot,
   computeScheduledPublishAt,
@@ -213,21 +215,39 @@ function buildContinuityPromptForChapter(options: {
   targetChapter: number;
   bible: StoryBible | null;
   summaries: ChapterSummary[];
+  runner?: "local" | "cloud";
+  minWords?: number;
+  maxWords?: number;
   includeTail?: boolean;
-}): string {
-  const { novel, targetChapter, bible, summaries, includeTail = true } = options;
-  const relevantSummaries = summaries
-    .filter((s) => s.chapterNumber < targetChapter)
-    .slice(-6);
-  const summaryNumbers = new Set(relevantSummaries.map((s) => s.chapterNumber));
+}): { promptUsed: string; structureGuide: string } {
+  const {
+    novel,
+    targetChapter,
+    bible,
+    summaries,
+    runner = "local",
+    minWords,
+    maxWords,
+    includeTail = true,
+  } = options;
+
+  const cleanPriorSummaries = summaries
+    .filter((s) => s.chapterNumber < targetChapter && !isCorruptedChapterSummary(s.summary))
+    .sort((a, b) => a.chapterNumber - b.chapterNumber);
+
+  const recentSummaries = cleanPriorSummaries.slice(-6);
+  const earlierSummaries = cleanPriorSummaries.slice(0, Math.max(0, cleanPriorSummaries.length - 6));
+  const summaryNumbers = new Set(cleanPriorSummaries.map((s) => s.chapterNumber));
 
   const priorChapters = [...novel.chapters]
     .filter((chapter) => chapter.number < targetChapter)
     .sort((a, b) => a.number - b.number);
 
+  const structureGuide = detectChapterStructureHint(priorChapters);
+
   const recentMissingSummaries = includeTail
     ? priorChapters
-        .slice(-3)
+        .slice(-5)
         .filter((chapter) => !summaryNumbers.has(chapter.number))
         .map((chapter) => ({
           number: chapter.number,
@@ -236,22 +256,38 @@ function buildContinuityPromptForChapter(options: {
         }))
     : [];
 
+  const recentFullChapters =
+    includeTail && runner === "cloud"
+      ? priorChapters.slice(-2).map((ch) => ({
+          number: ch.number,
+          title: ch.title,
+          content: ch.content,
+        }))
+      : [];
+
   const previous = priorChapters[priorChapters.length - 1];
   const previousChapterTail =
     includeTail && previous ? extractPreviousTail(previous.content) : "";
 
-  return buildFactoryPrompt({
+  const promptUsed = buildFactoryPrompt({
     novelTitle: novel.title,
     novelSynopsis: novel.synopsis,
     targetChapter,
     bible,
-    recentSummaries: relevantSummaries,
+    earlierSummaries,
+    recentSummaries,
     recentMissingSummaries,
+    recentFullChapters,
+    structureGuide,
     previousChapterNumber: previous?.number ?? targetChapter - 1,
     previousChapterTitle: previous?.title ?? "",
     previousChapterTail,
     targetWords: bible?.targetWords ?? 2500,
+    minWords,
+    maxWords,
   });
+
+  return { promptUsed, structureGuide };
 }
 
 export async function upsertFactoryPipelineDb(
@@ -321,13 +357,18 @@ export async function enqueueFactoryJobsDb(
     }>>`SELECT * FROM story_bibles WHERE novel_slug = ${slug}`;
 
     const [pipelineRow] = await tx<Array<{
-      publish_interval_hours: number; publish_time_local: string; provider: string; auto_publish: boolean;
-    }>>`SELECT publish_interval_hours, publish_time_local, provider, auto_publish FROM factory_pipelines WHERE novel_slug = ${slug}`;
+      publish_interval_hours: number;
+      publish_time_local: string;
+      provider: string;
+      auto_publish: boolean;
+      min_words: number;
+      max_words: number;
+    }>>`SELECT publish_interval_hours, publish_time_local, provider, auto_publish, min_words, max_words FROM factory_pipelines WHERE novel_slug = ${slug}`;
 
     const summaryRows = await tx<Array<{
       novel_slug: string; chapter_number: number; summary: string; key_events: string;
       character_states: string; created_at: Date;
-    }>>`SELECT * FROM chapter_summaries WHERE novel_slug = ${slug} ORDER BY chapter_number DESC LIMIT 6`;
+    }>>`SELECT * FROM chapter_summaries WHERE novel_slug = ${slug} ORDER BY chapter_number ASC`;
 
     const bible: StoryBible | null = bibleRow ? {
       novelSlug: bibleRow.novel_slug,
@@ -340,16 +381,14 @@ export async function enqueueFactoryJobsDb(
       updatedAt: bibleRow.updated_at.toISOString(),
     } : null;
 
-    const summaries: ChapterSummary[] = summaryRows
-      .map((r) => ({
-        novelSlug: r.novel_slug,
-        chapterNumber: r.chapter_number,
-        summary: r.summary,
-        keyEvents: r.key_events,
-        characterStates: r.character_states,
-        createdAt: r.created_at.toISOString(),
-      }))
-      .reverse();
+    const summaries: ChapterSummary[] = summaryRows.map((r) => ({
+      novelSlug: r.novel_slug,
+      chapterNumber: r.chapter_number,
+      summary: r.summary,
+      keyEvents: r.key_events,
+      characterStates: r.character_states,
+      createdAt: r.created_at.toISOString(),
+    }));
 
     const intervalHours = pipelineRow?.publish_interval_hours ?? 0;
     const now = new Date();
@@ -357,17 +396,20 @@ export async function enqueueFactoryJobsDb(
 
     for (let i = 0; i < count; i++) {
       const targetChapter = startChapter + i;
-      const promptUsed = buildContinuityPromptForChapter({
+      const runner = requestedRunner ?? (pipelineRow?.provider === "zai-web" ? "local" : "cloud");
+      const { promptUsed } = buildContinuityPromptForChapter({
         novel,
         targetChapter,
         bible,
         summaries,
+        runner,
+        minWords: pipelineRow?.min_words ?? 1500,
+        maxWords: pipelineRow?.max_words ?? 4000,
         includeTail: i === 0,
       });
       const scheduledPublishAt = intervalHours > 0
         ? computeScheduledPublishAt(now, i, intervalHours)
         : computeNextPublishSlot({ now, publishTimeLocal: pipelineRow?.publish_time_local || "20:00", intervalHours: 0 });
-      const runner = requestedRunner ?? (pipelineRow?.provider === "zai-web" ? "local" : "cloud");
 
       const [inserted] = await tx<Array<{
         id: number; novel_slug: string; target_chapter: number; chapter_number: number | null;
@@ -496,6 +538,10 @@ export interface ClaimedFactoryJob {
   scheduledPublishAt: string | null;
   runner: "local" | "cloud";
   workerId: string;
+  targetWords: number;
+  minWords: number;
+  maxWords: number;
+  structureGuide: string;
 }
 
 export async function recoverExpiredFactoryLeasesDb(options?: {
@@ -603,12 +649,17 @@ export async function claimFactoryJobDb(
     throw new Error(`Novel "${job.novel_slug}" not found`);
   }
 
-  const bibleRows = await sql<
-    Array<{ novel_slug: string; world_rules: string; characters: string; plot_outline: string; style_guide: string; current_arc: string; target_words: number; updated_at: Date }>
-  >`SELECT * FROM story_bibles WHERE novel_slug = ${job.novel_slug}`;
-  const summaryRows = await sql<
-    Array<{ novel_slug: string; chapter_number: number; summary: string; key_events: string; character_states: string; created_at: Date }>
-  >`SELECT * FROM chapter_summaries WHERE novel_slug = ${job.novel_slug} AND chapter_number < ${job.target_chapter} ORDER BY chapter_number DESC LIMIT 6`;
+  const [bibleRows, pipelineRows, summaryRows] = await Promise.all([
+    sql<
+      Array<{ novel_slug: string; world_rules: string; characters: string; plot_outline: string; style_guide: string; current_arc: string; target_words: number; updated_at: Date }>
+    >`SELECT * FROM story_bibles WHERE novel_slug = ${job.novel_slug}`,
+    sql<
+      Array<{ min_words: number; max_words: number }>
+    >`SELECT min_words, max_words FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
+    sql<
+      Array<{ novel_slug: string; chapter_number: number; summary: string; key_events: string; character_states: string; created_at: Date }>
+    >`SELECT * FROM chapter_summaries WHERE novel_slug = ${job.novel_slug} AND chapter_number < ${job.target_chapter} ORDER BY chapter_number ASC`,
+  ]);
 
   const bibleRow = bibleRows[0];
   const bible = bibleRow ? {
@@ -622,23 +673,27 @@ export async function claimFactoryJobDb(
     updatedAt: bibleRow.updated_at.toISOString(),
   } : null;
 
-  const recentSummaries = summaryRows
-    .slice()
-    .reverse()
-    .map((row) => ({
-      novelSlug: row.novel_slug,
-      chapterNumber: row.chapter_number,
-      summary: row.summary,
-      keyEvents: row.key_events,
-      characterStates: row.character_states,
-      createdAt: row.created_at.toISOString(),
-    }));
+  const minWords = pipelineRows[0]?.min_words ?? 1500;
+  const maxWords = pipelineRows[0]?.max_words ?? 4000;
+  const targetWords = bible?.targetWords ?? 2500;
 
-  const promptUsed = buildContinuityPromptForChapter({
+  const allSummaries = summaryRows.map((row) => ({
+    novelSlug: row.novel_slug,
+    chapterNumber: row.chapter_number,
+    summary: row.summary,
+    keyEvents: row.key_events,
+    characterStates: row.character_states,
+    createdAt: row.created_at.toISOString(),
+  }));
+
+  const { promptUsed, structureGuide } = buildContinuityPromptForChapter({
     novel,
     targetChapter: job.target_chapter,
     bible,
-    summaries: recentSummaries,
+    summaries: allSummaries,
+    runner,
+    minWords,
+    maxWords,
     includeTail: true,
   });
 
@@ -654,8 +709,114 @@ export async function claimFactoryJobDb(
     targetChapter: job.target_chapter,
     promptUsed,
     scheduledPublishAt: job.scheduled_publish_at,
-    runner: runner,
+    runner,
     workerId,
+    targetWords,
+    minWords,
+    maxWords,
+    structureGuide,
+  };
+}
+
+export async function getFactoryContextPreviewDb(
+  novelSlug: string,
+  runnerOverride?: "local" | "cloud"
+): Promise<{
+  novelSlug: string;
+  targetChapter: number;
+  runner: "local" | "cloud";
+  promptPreview: string;
+  estimatedTokens: number;
+  structureGuide: string;
+  totalChapters: number;
+  cleanSummaryCount: number;
+  corruptedChapters: number[];
+  missingChapters: number[];
+}> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
+  await ensureSchema();
+  const sql = getSql();
+  const { novel } = await getNovelFromStore(novelSlug);
+  if (!novel) throw new Error(`Novel "${novelSlug}" not found`);
+
+  const [bibleRows, pipelineRows, summaryRows] = await Promise.all([
+    sql<Array<{
+      novel_slug: string; world_rules: string; characters: string; plot_outline: string;
+      style_guide: string; current_arc: string; target_words: number; updated_at: Date;
+    }>>`SELECT * FROM story_bibles WHERE novel_slug = ${novelSlug}`,
+    sql<Array<{ provider: string; min_words: number; max_words: number }>>`
+      SELECT provider, min_words, max_words FROM factory_pipelines WHERE novel_slug = ${novelSlug}
+    `,
+    sql<Array<{
+      novel_slug: string; chapter_number: number; summary: string; key_events: string;
+      character_states: string; created_at: Date;
+    }>>`SELECT * FROM chapter_summaries WHERE novel_slug = ${novelSlug} ORDER BY chapter_number ASC`,
+  ]);
+
+  const sortedChapters = [...novel.chapters].sort((a, b) => a.number - b.number);
+  const latestNum = sortedChapters.length > 0 ? sortedChapters[sortedChapters.length - 1].number : 0;
+  const targetChapter = latestNum + 1;
+  const pipeline = pipelineRows[0];
+  const runner = runnerOverride ?? (pipeline?.provider === "zai-web" ? "local" : "cloud");
+
+  const bibleRow = bibleRows[0];
+  const bible: StoryBible | null = bibleRow ? {
+    novelSlug: bibleRow.novel_slug,
+    worldRules: bibleRow.world_rules,
+    characters: bibleRow.characters,
+    plotOutline: bibleRow.plot_outline,
+    styleGuide: bibleRow.style_guide,
+    currentArc: bibleRow.current_arc,
+    targetWords: bibleRow.target_words,
+    updatedAt: bibleRow.updated_at.toISOString(),
+  } : null;
+
+  const summaries: ChapterSummary[] = summaryRows.map((row) => ({
+    novelSlug: row.novel_slug,
+    chapterNumber: row.chapter_number,
+    summary: row.summary,
+    keyEvents: row.key_events,
+    characterStates: row.character_states,
+    createdAt: row.created_at.toISOString(),
+  }));
+
+  const summaryMap = new Map(summaries.map((s) => [s.chapterNumber, s]));
+  const corruptedChapters: number[] = [];
+  const missingChapters: number[] = [];
+  let cleanSummaryCount = 0;
+
+  for (const ch of sortedChapters) {
+    const sum = summaryMap.get(ch.number);
+    if (!sum) missingChapters.push(ch.number);
+    else if (isCorruptedChapterSummary(sum.summary)) corruptedChapters.push(ch.number);
+    else cleanSummaryCount += 1;
+  }
+
+  const { promptUsed, structureGuide } = buildContinuityPromptForChapter({
+    novel,
+    targetChapter,
+    bible,
+    summaries,
+    runner,
+    minWords: pipeline?.min_words ?? 1500,
+    maxWords: pipeline?.max_words ?? 4000,
+    includeTail: true,
+  });
+
+  // Rough token estimate for Vietnamese prose (~1.35 tokens per word / ~3.2 chars per token)
+  const estimatedTokens = Math.ceil(promptUsed.length / 3.2);
+
+  return {
+    novelSlug,
+    targetChapter,
+    runner,
+    promptPreview: promptUsed,
+    estimatedTokens,
+    structureGuide,
+    totalChapters: sortedChapters.length,
+    cleanSummaryCount,
+    corruptedChapters,
+    missingChapters,
   };
 }
 

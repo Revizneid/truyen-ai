@@ -42,34 +42,110 @@ export function calculateBackoffMs(
   return Math.min(maxMs, baseMs * 2 ** exponent);
 }
 
+export function isCorruptedChapterSummary(summary: string | null | undefined): boolean {
+  const trimmed = (summary ?? "").trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith("{") || trimmed.startsWith("```")) return true;
+  if (/"summary"\s*:/.test(trimmed)) return true;
+  if (/\b\d+\s*chars\b/i.test(trimmed) || /\bSum:\s*\d+/i.test(trimmed)) return true;
+  return false;
+}
+
+export function detectChapterStructureHint(
+  chapters: Array<{ number: number; title: string; content: string[] }>
+): string {
+  if (chapters.length === 0) return "";
+  const sample = [...chapters]
+    .sort((a, b) => a.number - b.number)
+    .slice(-5);
+
+  let numberedMarkdownHeadings = 0;
+  let numberedBareHeadings = 0;
+  let totalWords = 0;
+  let totalParagraphs = 0;
+
+  for (const ch of sample) {
+    let hasMdNum = false;
+    let hasBareNum = false;
+    for (const p of ch.content) {
+      const t = p.trim();
+      if (/^#{1,3}\s*\d+\b/.test(t)) hasMdNum = true;
+      else if (/^\d{1,2}$/.test(t)) hasBareNum = true;
+    }
+    if (hasMdNum) numberedMarkdownHeadings += 1;
+    else if (hasBareNum) numberedBareHeadings += 1;
+    totalWords += countVietnameseWords(ch.content.join(" "));
+    totalParagraphs += ch.content.length;
+  }
+
+  const avgWords = Math.round(totalWords / sample.length);
+  const avgParagraphs = Math.round(totalParagraphs / sample.length);
+  const hints: string[] = [];
+
+  if (numberedMarkdownHeadings >= Math.ceil(sample.length / 2)) {
+    hints.push(
+      "Mỗi chương chia thành nhiều phân cảnh đánh số theo định dạng markdown `## 1`, `## 2`, `## 3`... trên dòng riêng."
+    );
+  } else if (numberedBareHeadings >= Math.ceil(sample.length / 2)) {
+    hints.push(
+      "Mỗi chương chia phân cảnh đánh số `1`, `2`, `3`... rõ ràng theo từng chuyển cảnh."
+    );
+  }
+
+  if (avgWords > 0) {
+    hints.push(
+      `Nhịp độ các chương gần đây trung bình khoảng ${avgWords.toLocaleString("vi-VN")} chữ (${avgParagraphs} đoạn văn).`
+    );
+  }
+
+  return hints.join(" ");
+}
+
 export function buildFactoryPrompt(options: {
   novelTitle: string;
   novelSynopsis?: string;
   targetChapter: number;
   bible?: StoryBible | null;
+  earlierSummaries?: ChapterSummary[];
   recentSummaries?: ChapterSummary[];
   recentMissingSummaries?: Array<{ number: number; title: string; snippet: string }>;
+  recentFullChapters?: Array<{ number: number; title: string; content: string[] }>;
+  structureGuide?: string;
+  chapterOutline?: string;
   previousChapterNumber?: number;
   previousChapterTitle?: string;
   previousChapterTail?: string;
   targetWords?: number;
+  minWords?: number;
+  maxWords?: number;
 }): string {
   const {
     novelTitle,
     novelSynopsis = "",
     targetChapter,
     bible,
+    earlierSummaries = [],
     recentSummaries = [],
     recentMissingSummaries = [],
+    recentFullChapters = [],
+    structureGuide = "",
+    chapterOutline = "",
     previousChapterNumber = targetChapter - 1,
     previousChapterTitle = "",
     previousChapterTail = "",
     targetWords = bible?.targetWords || 2500,
+    minWords,
+    maxWords,
   } = options;
+
+  const lengthRange =
+    minWords && maxWords
+      ? ` (giới hạn bắt buộc từ ${minWords.toLocaleString("vi-VN")} đến ${maxWords.toLocaleString("vi-VN")} chữ, tuyệt đối không viết vượt quá ${maxWords.toLocaleString("vi-VN")} chữ)`
+      : "";
 
   const sections: string[] = [
     `Hãy sáng tác Chương ${targetChapter} cho truyện "${novelTitle}".`,
-    `Độ dài mục tiêu: khoảng ${targetWords.toLocaleString("vi-VN")} chữ.`,
+    `Độ dài mục tiêu: khoảng ${targetWords.toLocaleString("vi-VN")} chữ${lengthRange}.`,
   ];
 
   if (novelSynopsis.trim() && !bible?.plotOutline?.trim()) {
@@ -77,6 +153,9 @@ export function buildFactoryPrompt(options: {
   }
   if (bible?.styleGuide?.trim()) {
     sections.push(`## Văn phong & Giọng kể\n${bible.styleGuide.trim()}`);
+  }
+  if (structureGuide.trim()) {
+    sections.push(`## Quy cách cấu trúc chương\n${structureGuide.trim()}`);
   }
   if (bible?.worldRules?.trim()) {
     sections.push(`## Bối cảnh & Quy tắc thế giới\n${bible.worldRules.trim()}`);
@@ -91,8 +170,20 @@ export function buildFactoryPrompt(options: {
     sections.push(`## Mạch cốt truyện tổng thể\n${bible.plotOutline.trim()}`);
   }
 
-  if (recentSummaries.length > 0) {
-    const summaryLines = recentSummaries
+  const cleanEarlier = earlierSummaries.filter((s) => !isCorruptedChapterSummary(s.summary));
+  if (cleanEarlier.length > 0) {
+    const timelineLines = cleanEarlier
+      .map((s) => {
+        const extra = s.keyEvents?.trim() ? ` (${s.keyEvents.trim()})` : "";
+        return `- Ch. ${s.chapterNumber}: ${s.summary.trim()}${extra}`;
+      })
+      .join("\n");
+    sections.push(`## Dòng thời gian các chương trước đó\n${timelineLines}`);
+  }
+
+  const cleanRecent = recentSummaries.filter((s) => !isCorruptedChapterSummary(s.summary));
+  if (cleanRecent.length > 0) {
+    const summaryLines = cleanRecent
       .slice(-6)
       .map((s) => {
         const parts = [`- Chương ${s.chapterNumber}: ${s.summary.trim()}`];
@@ -117,7 +208,25 @@ export function buildFactoryPrompt(options: {
     );
   }
 
-  if (previousChapterTail.trim()) {
+  if (recentFullChapters.length > 0) {
+    let remainingChars = 45_000;
+    const chapterBlocks: string[] = [];
+    for (const ch of recentFullChapters) {
+      if (remainingChars < 1000) break;
+      const fullBody = ch.content.join("\n\n").trim();
+      const clipped =
+        fullBody.length > remainingChars
+          ? fullBody.slice(-remainingChars)
+          : fullBody;
+      remainingChars -= clipped.length;
+      chapterBlocks.push(`### Chương ${ch.number}: ${ch.title}\n${clipped}`);
+    }
+    if (chapterBlocks.length > 0) {
+      sections.push(
+        `## Nguyên văn các chương gần nhất (học chuẩn văn phong, cấu trúc & nối tiếp chi tiết)\n${chapterBlocks.join("\n\n")}`
+      );
+    }
+  } else if (previousChapterTail.trim()) {
     const prevHeading = previousChapterTitle.trim()
       ? `Chương ${previousChapterNumber}: "${previousChapterTitle.trim()}"`
       : `Chương ${previousChapterNumber}`;
@@ -126,11 +235,66 @@ export function buildFactoryPrompt(options: {
     );
   }
 
+  if (chapterOutline.trim()) {
+    sections.push(`## Dàn ý phân cảnh bắt buộc cho Chương ${targetChapter}\n${chapterOutline.trim()}`);
+  }
+
   sections.push(
-    `## Yêu cầu định dạng & liên tục mạch truyện\n- Giữ đúng giọng văn, tên nhân vật, quy tắc thế giới và nối tiếp tự nhiên các tình tiết/lời thoại còn dang dở ở cuối chương trước.\n- Dòng đầu tiên: # Chương ${targetChapter}: <Tiêu đề chương>\n- Chỉ trả về nội dung chương truyện hoàn chỉnh, không thêm lời chào hay giải thích thừa.`
+    `## Yêu cầu định dạng & liên tục mạch truyện\n- Giữ đúng giọng văn, cấu trúc chia cảnh, tên nhân vật, quy tắc thế giới và nối tiếp tự nhiên các tình tiết/lời thoại còn dang dở ở cuối chương trước.\n- Dòng đầu tiên: # Chương ${targetChapter}: <Tiêu đề chương>\n- Chỉ trả về nội dung chương truyện hoàn chỉnh, không thêm lời chào hay giải thích thừa.`
   );
 
   return sections.join("\n\n");
+}
+
+export function buildChapterOutlinePrompt(options: {
+  novelTitle: string;
+  targetChapter: number;
+  targetWords: number;
+  minWords: number;
+  maxWords: number;
+  structureGuide?: string;
+  contextPrompt: string;
+}): string {
+  const {
+    novelTitle,
+    targetChapter,
+    targetWords,
+    minWords,
+    maxWords,
+    structureGuide = "",
+    contextPrompt,
+  } = options;
+
+  return [
+    `Trước khi viết toàn văn, hãy lập DÀN Ý PHÂN CẢNH chi tiết cho Chương ${targetChapter} của truyện "${novelTitle}" dựa trên toàn bộ ngữ cảnh dưới đây.`,
+    `Yêu cầu dàn ý:`,
+    `- Chia 3 đến 4 phân cảnh theo đúng cấu trúc truyện${structureGuide ? ` (${structureGuide})` : " (ví dụ ## 1, ## 2, ## 3)"}.`,
+    `- Phân bổ ngân sách chữ cho từng phân cảnh sao cho tổng cộng đạt khoảng ${targetWords.toLocaleString("vi-VN")} chữ (bắt buộc nằm trong khoảng ${minWords.toLocaleString("vi-VN")}–${maxWords.toLocaleString("vi-VN")} chữ).`,
+    `- Ghi rõ: (1) Móc nối trực tiếp với câu/hình ảnh cuối Chương ${targetChapter - 1}, (2) Diễn biến & đối thoại trọng tâm mỗi cảnh, (3) Điểm mở/dư âm cuối chương.`,
+    `- Chỉ trả về bản dàn ý ngắn gọn (tối đa 450 chữ), không viết toàn văn chương ở bước này.`,
+    `--- NGỮ CẢNH TRUYỆN ---\n${contextPrompt}`,
+  ].join("\n\n");
+}
+
+export function buildWordCountRevisionPrompt(options: {
+  targetChapter: number;
+  currentWordCount: number;
+  targetWords: number;
+  minWords: number;
+  maxWords: number;
+  draftText: string;
+}): string {
+  const direction =
+    options.currentWordCount > options.maxWords
+      ? `Bản nháp hiện dài ${options.currentWordCount.toLocaleString("vi-VN")} chữ, vượt trần ${options.maxWords.toLocaleString("vi-VN")} chữ. Hãy biên tập cô đọng lại (giữ nguyên toàn bộ diễn biến chính, đối thoại đắt giá, văn phong tối giản và cấu trúc phân cảnh)`
+      : `Bản nháp hiện mới dài ${options.currentWordCount.toLocaleString("vi-VN")} chữ, dưới ngưỡng ${options.minWords.toLocaleString("vi-VN")} chữ. Hãy mở rộng chiều sâu tâm lý, chi tiết không gian và nhịp đối thoại tự nhiên`;
+
+  return [
+    `${direction} sao cho Chương ${options.targetChapter} đạt khoảng ${options.targetWords.toLocaleString("vi-VN")} chữ (bắt buộc trong khoảng ${options.minWords.toLocaleString("vi-VN")}–${options.maxWords.toLocaleString("vi-VN")} chữ).`,
+    `- Dòng đầu tiên giữ nguyên định dạng: # Chương ${options.targetChapter}: <Tiêu đề chương>`,
+    `- Chỉ trả về toàn văn chương đã chỉnh sửa, không thêm nhận xét hay lời chào.`,
+    `## Bản nháp cần chỉnh độ dài\n${options.draftText}`,
+  ].join("\n\n");
 }
 
 export const FACTORY_WRITER_SYSTEM_INSTRUCTION =
@@ -190,9 +354,9 @@ export function buildChapterSummaryPrompt(options: {
 
   return [
     `Hãy đọc kỹ Chương ${options.chapterNumber}${titleHint} dưới đây và trích xuất trí nhớ nối mạch cho các chương sau (dùng cho cả Gemini, Z.ai và các nguồn AI khác).${prevLine}`,
-    `Trả về DUY NHẤT một đối tượng JSON hợp lệ theo mẫu sau (không bọc markdown, không giải thích thêm):`,
+    `Trả về DUY NHẤT một đối tượng JSON hợp lệ theo mẫu sau (KHÔNG bọc markdown, KHÔNG viết nháp đếm ký tự, KHÔNG giải thích thêm):`,
     `{
-  "summary": "Tóm tắt súc tích diễn biến chính của chương trong đúng 160 đến 240 ký tự tiếng Việt (tính cả khoảng trắng).",
+  "summary": "Tóm tắt súc tích diễn biến chính của chương trong khoảng 160 đến 240 ký tự tiếng Việt.",
   "keyEvents": "Liệt kê 2-4 sự kiện, phát hiện hoặc manh mối cốt truyện quan trọng (1-2 câu ngắn).",
   "characterStates": "Vị trí, tình trạng sức khỏe/tâm lý, mục tiêu và lời hứa của các nhân vật chính ở cuối chương (1-2 câu ngắn)."
 }`,
@@ -221,19 +385,30 @@ export function parseChapterSummaryOutput(rawText: string): StructuredChapterSum
   try {
     const parsed = JSON.parse(stripJsonCodeFence(trimmed)) as Partial<StructuredChapterSummary>;
     if (parsed && typeof parsed === "object" && typeof parsed.summary === "string") {
+      const cleanSummary = parsed.summary.trim();
+      if (isCorruptedChapterSummary(cleanSummary)) {
+        return { summary: "", keyEvents: "", characterStates: "" };
+      }
       return {
-        summary: parsed.summary.trim(),
+        summary: cleanSummary,
         keyEvents: typeof parsed.keyEvents === "string" ? parsed.keyEvents.trim() : "",
         characterStates:
           typeof parsed.characterStates === "string" ? parsed.characterStates.trim() : "",
       };
     }
   } catch {
-    // Fall back to plain-text summary when model replies without JSON.
+    // Do not persist broken or truncated JSON strings as plain-text summaries.
+    if (isCorruptedChapterSummary(trimmed)) {
+      return { summary: "", keyEvents: "", characterStates: "" };
+    }
   }
 
+  const plain = cleanGeneratedProse(trimmed);
+  if (isCorruptedChapterSummary(plain)) {
+    return { summary: "", keyEvents: "", characterStates: "" };
+  }
   return {
-    summary: cleanGeneratedProse(trimmed),
+    summary: plain,
     keyEvents: "",
     characterStates: "",
   };

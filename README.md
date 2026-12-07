@@ -162,8 +162,8 @@ Kết quả kiểm tra lần cuối: 41/41 test pass, ESLint không báo lỗi v
 ## Nhà máy AI — trạng thái triển khai
 
 - ✅ Worker local `--watch` claim/job lease, heartbeat, submit và xử lý lỗi hạ tầng.
-- ✅ Provider cloud Z.ai API/Gemini (`GEMINI_API_KEY`, `GEMINI_MODEL`), cron Vercel `/api/cron/factory` và chạy trực tiếp `/api/admin/factory/run`.
-- ✅ Đồng bộ trí nhớ liên nguồn AI (`/api/admin/factory/sync-memory`): tóm tắt có cấu trúc (`summary`, `keyEvents`, `characterStates`), `worldRules`, trích đoạn fallback cho chương chưa tóm tắt và tự đồng bộ runner khi đổi nguồn AI.
+- ✅ Provider cloud Z.ai API/Gemini (`GEMINI_API_KEY`, `GEMINI_MODEL`), tự động fallback model khi 404/503, cron Vercel `/api/cron/factory` và chạy trực tiếp `/api/admin/factory/run`.
+- ✅ Ngữ cảnh đa tầng cho Cloud AI (Master Story Bible + timeline `1→N-1` + 6 tóm tắt chi tiết + nguyên văn 2 chương liền trước + quy cách cấu trúc `## 1`, `## 2`), quy trình 2 bước (Outline Planner → Writer) + chỉnh độ dài, đồng bộ cuốn chiếu `1→N` (`/api/admin/factory/sync-memory`) và xem trước gói ngữ cảnh (`/api/admin/factory/context-preview`).
 - ✅ QA toàn phần, bản nháp `factory_job_drafts`, duyệt/viết lại/từ chối 1-click.
 - ✅ Lịch xuất bản 7 ngày theo giờ Việt Nam và đổi `publishAt` của chương hẹn giờ.
 - ✅ `autoPublish=false` mặc định; chương đạt QA vẫn có thể vào `qa_review` thay vì tự đăng.

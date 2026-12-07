@@ -1,14 +1,18 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildChapterOutlinePrompt,
   buildChapterSummaryPrompt,
   buildFactoryPrompt,
   buildStoryBibleSyncPrompt,
+  buildWordCountRevisionPrompt,
   cleanGeneratedProse,
   computeScheduledPublishAt,
   assertFactoryJobTransition,
   computeNextPublishSlot,
+  detectChapterStructureHint,
   evaluateChapterQuality,
+  isCorruptedChapterSummary,
   isValidFactoryJobTransition,
   normalizeFactoryChapterOutput,
   parseChapterSummaryOutput,
@@ -322,6 +326,80 @@ describe("factory job state and worker helpers", () => {
     const parsed = parseFactoryChapter(normalized, 20);
     assert.ok(parsed);
     assert.equal(parsed.title, "Ba nguồn");
+  });
+
+  it("detects corrupted summaries and refuses to save truncated JSON", () => {
+    assert.equal(isCorruptedChapterSummary('{\n  "summary": "Hội đồng gia tộc'), true);
+    assert.equal(isCorruptedChapterSummary("48 chars.\nSum: 70 +"), true);
+    assert.equal(isCorruptedChapterSummary("Tuệ Minh nhận bản đồ giếng khô từ cô Sáu."), false);
+
+    const broken = parseChapterSummaryOutput('{\n  "summary": "Bị cắt giữa chừng');
+    assert.equal(broken.summary, "");
+  });
+
+  it("detects chapter structure hints and builds 4-tier deep context & 2-step prompts", () => {
+    const structureGuide = detectChapterStructureHint([
+      { number: 18, title: "Gia phả", content: ["## 1", "Đoạn mở đầu.", "## 2", "Đoạn hai."] },
+      { number: 19, title: "Giếng khô", content: ["## 1", "Cô Sáu đến.", "## 2", "Bản đồ cũ."] },
+    ]);
+    assert.ok(structureGuide.includes("## 1"));
+
+    const prompt = buildFactoryPrompt({
+      novelTitle: "Huyền Sử Gia Tộc",
+      targetChapter: 21,
+      earlierSummaries: [
+        {
+          novelSlug: "vox-famiglia",
+          chapterNumber: 1,
+          summary: "Mở đầu tại Gia Định.",
+          keyEvents: "Phát hiện LẠC.",
+          characterStates: "",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+        {
+          novelSlug: "vox-famiglia",
+          chapterNumber: 2,
+          summary: '{"summary":"rác cắt cụt',
+          keyEvents: "",
+          characterStates: "",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+      ],
+      recentFullChapters: [
+        { number: 20, title: "Ba nguồn", content: ["## 1", "Bốn người xuống giếng khô."] },
+      ],
+      structureGuide,
+      minWords: 1500,
+      maxWords: 4000,
+    });
+
+    assert.ok(prompt.includes("Ch. 1: Mở đầu tại Gia Định."));
+    assert.equal(prompt.includes("rác cắt cụt"), false);
+    assert.ok(prompt.includes("Nguyên văn các chương gần nhất"));
+    assert.ok(prompt.includes("Bốn người xuống giếng khô."));
+    assert.ok(prompt.includes("4.000"));
+
+    const outlinePrompt = buildChapterOutlinePrompt({
+      novelTitle: "Huyền Sử Gia Tộc",
+      targetChapter: 21,
+      targetWords: 2500,
+      minWords: 1500,
+      maxWords: 4000,
+      structureGuide,
+      contextPrompt: prompt,
+    });
+    assert.ok(outlinePrompt.includes("DÀN Ý PHÂN CẢNH"));
+
+    const revisionPrompt = buildWordCountRevisionPrompt({
+      targetChapter: 21,
+      currentWordCount: 5258,
+      targetWords: 2500,
+      minWords: 1500,
+      maxWords: 4000,
+      draftText: "# Chương 21: Thử\n\nNội dung.",
+    });
+    assert.ok(revisionPrompt.includes("5.258"));
+    assert.ok(revisionPrompt.includes("4.000"));
   });
 });
 

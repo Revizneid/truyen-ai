@@ -206,4 +206,57 @@ describe("cloud LLM providers", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("retries without thinkingConfig on HTTP 400 and rejects truncated JSON on MAX_TOKENS", async () => {
+    const originalFetch = globalThis.fetch;
+    let attemptCount = 0;
+    globalThis.fetch = async (_url, init) => {
+      attemptCount += 1;
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        generationConfig?: { thinkingConfig?: unknown };
+      };
+      if (attemptCount === 1) {
+        assert.ok(body.generationConfig?.thinkingConfig !== undefined);
+        return new Response(JSON.stringify({ error: { message: "invalid thinkingConfig" } }), {
+          status: 400,
+        });
+      }
+      assert.equal(body.generationConfig?.thinkingConfig, undefined);
+      return new Response(
+        JSON.stringify({
+          candidates: [{ finishReason: "STOP", content: { parts: [{ text: '{"ok":true}' }] } }],
+        }),
+        { status: 200 }
+      );
+    };
+    try {
+      const provider = new GeminiLlmProvider("gem-key", "gemini-3.5-flash");
+      const ok = await provider.generate("summary", {
+        signal: new AbortController().signal,
+        timeoutMs: 2000,
+        thinkingBudget: 0,
+        responseMimeType: "application/json",
+      });
+      assert.equal(ok, '{"ok":true}');
+      assert.equal(attemptCount, 2);
+
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: '{"summary":"cut' }] } }],
+          }),
+          { status: 200 }
+        );
+      await assert.rejects(
+        provider.generate("summary", {
+          signal: new AbortController().signal,
+          timeoutMs: 2000,
+          responseMimeType: "application/json",
+        }),
+        /MAX_TOKENS/
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

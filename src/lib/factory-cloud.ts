@@ -1,7 +1,11 @@
 import {
+  buildChapterOutlinePrompt,
   buildChapterSummaryPrompt,
   buildStoryBibleSyncPrompt,
+  buildWordCountRevisionPrompt,
+  countVietnameseWords,
   FACTORY_WRITER_SYSTEM_INSTRUCTION,
+  isCorruptedChapterSummary,
   normalizeFactoryChapterOutput,
   parseChapterSummaryOutput,
   parseFactoryChapter,
@@ -56,18 +60,86 @@ export async function runSingleCloudFactoryJob(options: {
 
   const timeoutMs = options.timeoutMs ?? 120_000;
   try {
-    const rawChapter = await provider.generate(job.promptUsed, {
+    // Step 1: Outline Planner — locks scene structure and word budget before full prose generation.
+    const outlinePrompt = buildChapterOutlinePrompt({
+      novelTitle: job.novelSlug,
+      targetChapter: job.targetChapter,
+      targetWords: job.targetWords,
+      minWords: job.minWords,
+      maxWords: job.maxWords,
+      structureGuide: job.structureGuide,
+      contextPrompt: job.promptUsed,
+    });
+
+    const outline = await provider
+      .generate(outlinePrompt, {
+        signal: options.signal,
+        timeoutMs: Math.min(timeoutMs, 45_000),
+        systemInstruction:
+          "Bạn là biên tập viên lập dàn ý tiểu thuyết tiếng Việt. Hãy lập dàn ý phân cảnh chặt chẽ, giữ đúng mạch truyện và phân bổ số chữ chuẩn.",
+        temperature: 0.4,
+        maxOutputTokens: 2048,
+        thinkingBudget: 512,
+      })
+      .catch(() => "");
+
+    const writerPrompt = outline.trim()
+      ? `${job.promptUsed}\n\n## Dàn ý phân cảnh bắt buộc cho Chương ${job.targetChapter}\n${outline.trim()}`
+      : job.promptUsed;
+
+    // Step 2: Writer — generates full chapter using multi-tier context + outline.
+    const rawChapter = await provider.generate(writerPrompt, {
       signal: options.signal,
       timeoutMs,
       systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
       temperature: 0.7,
       maxOutputTokens: 16384,
-      thinkingBudget: 2048,
+      thinkingBudget: 1024,
     });
 
-    const chapterText = normalizeFactoryChapterOutput(rawChapter, job.targetChapter);
-    const parsed = parseFactoryChapter(chapterText, job.targetChapter);
+    let chapterText = normalizeFactoryChapterOutput(rawChapter, job.targetChapter);
+    let parsed = parseFactoryChapter(chapterText, job.targetChapter);
 
+    // Step 3: Word-count discipline pass if draft falls outside [minWords, maxWords].
+    const initialWords = countVietnameseWords(parsed?.content.join("\n\n") ?? chapterText);
+    if (
+      !options.signal.aborted &&
+      initialWords > 0 &&
+      (initialWords < job.minWords || initialWords > job.maxWords)
+    ) {
+      const revisionPrompt = buildWordCountRevisionPrompt({
+        targetChapter: job.targetChapter,
+        currentWordCount: initialWords,
+        targetWords: job.targetWords,
+        minWords: job.minWords,
+        maxWords: job.maxWords,
+        draftText: chapterText || rawChapter,
+      });
+      const revisedRaw = await provider
+        .generate(revisionPrompt, {
+          signal: options.signal,
+          timeoutMs: Math.min(timeoutMs, 90_000),
+          systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
+          temperature: 0.5,
+          maxOutputTokens: 16384,
+          thinkingBudget: 512,
+        })
+        .catch(() => "");
+      const revisedNormalized = normalizeFactoryChapterOutput(revisedRaw, job.targetChapter);
+      const revisedParsed = parseFactoryChapter(revisedNormalized, job.targetChapter);
+      const revisedWords = countVietnameseWords(
+        revisedParsed?.content.join("\n\n") ?? revisedNormalized
+      );
+      if (
+        revisedParsed &&
+        Math.abs(revisedWords - job.targetWords) < Math.abs(initialWords - job.targetWords)
+      ) {
+        chapterText = revisedNormalized;
+        parsed = revisedParsed;
+      }
+    }
+
+    // Step 4: Structured memory extraction with generous output token budget to avoid truncation.
     const summaryPrompt = buildChapterSummaryPrompt({
       chapterNumber: job.targetChapter,
       title: parsed?.title,
@@ -78,7 +150,7 @@ export async function runSingleCloudFactoryJob(options: {
       signal: options.signal,
       timeoutMs: Math.min(timeoutMs, 60_000),
       temperature: 0.3,
-      maxOutputTokens: 1024,
+      maxOutputTokens: 4096,
       thinkingBudget: 0,
       responseMimeType: "application/json",
     });
@@ -148,6 +220,10 @@ export async function syncNovelMemoryWithCloud(options: {
   summariesCreated: number;
   processedChapters: number[];
   bibleUpdated: boolean;
+  totalChapters: number;
+  cleanSummaryCount: number;
+  corruptedCount: number;
+  remainingCount: number;
 }> {
   const [{ novel }, overview] = await Promise.all([
     getNovelFromStore(options.novelSlug),
@@ -166,19 +242,24 @@ export async function syncNovelMemoryWithCloud(options: {
   const existingSummaries = overview.summaries.filter((s) => s.novelSlug === options.novelSlug);
   const summaryMap = new Map(existingSummaries.map((s) => [s.chapterNumber, s]));
   const sortedChapters = [...novel.chapters].sort((a, b) => a.number - b.number);
-  const maxMissing = Math.min(8, Math.max(1, options.maxMissingChapters ?? 5));
+  const maxBatch = Math.min(8, Math.max(1, options.maxMissingChapters ?? 3));
 
-  // Prioritize the most recent chapters missing summaries so switching AI models stays immediately coherent.
-  const missingChapters = sortedChapters
-    .filter((ch) => !summaryMap.has(ch.number))
-    .slice(-maxMissing);
+  const needsSync = sortedChapters.filter((ch) => {
+    const existing = summaryMap.get(ch.number);
+    return !existing || isCorruptedChapterSummary(existing.summary);
+  });
+
+  // Process in ascending order so earlier chapters feed sequential previousSummary context.
+  const batch = needsSync.slice(0, maxBatch);
 
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? 60_000;
   const processedChapters: number[] = [];
 
-  for (const chapter of missingChapters) {
-    const prevSummary = summaryMap.get(chapter.number - 1)?.summary;
+  for (const chapter of batch) {
+    const prev = summaryMap.get(chapter.number - 1);
+    const prevSummary =
+      prev && !isCorruptedChapterSummary(prev.summary) ? prev.summary : undefined;
     const prompt = buildChapterSummaryPrompt({
       chapterNumber: chapter.number,
       title: chapter.title,
@@ -189,7 +270,7 @@ export async function syncNovelMemoryWithCloud(options: {
       signal: controller.signal,
       timeoutMs,
       temperature: 0.3,
-      maxOutputTokens: 1024,
+      maxOutputTokens: 4096,
       thinkingBudget: 0,
       responseMimeType: "application/json",
     });
@@ -214,29 +295,52 @@ export async function syncNovelMemoryWithCloud(options: {
     processedChapters.push(chapter.number);
   }
 
+  if (processedChapters.length === 0 && batch.length > 0) {
+    throw new Error("Không trích xuất được tóm tắt hợp lệ từ phản hồi AI.");
+  }
+
+  let cleanSummaryCount = 0;
+  let corruptedCount = 0;
+  let remainingCount = 0;
+  for (const ch of sortedChapters) {
+    const item = summaryMap.get(ch.number);
+    if (!item) {
+      remainingCount += 1;
+    } else if (isCorruptedChapterSummary(item.summary)) {
+      corruptedCount += 1;
+      remainingCount += 1;
+    } else {
+      cleanSummaryCount += 1;
+    }
+  }
+
   let bibleUpdated = false;
   if (options.syncBible !== false && sortedChapters.length > 0) {
     const existingBible = overview.bibles.find((b) => b.novelSlug === options.novelSlug) ?? null;
-    const recentChapters = sortedChapters.slice(-6);
-    const digests = recentChapters.map((ch) => {
+    // Synthesize Master Bible across ALL chapters (clean summaries + recent full excerpts).
+    const recentSet = new Set(sortedChapters.slice(-3).map((c) => c.number));
+    const digests = sortedChapters.map((ch) => {
       const sum = summaryMap.get(ch.number);
-      if (sum) {
+      if (sum && !isCorruptedChapterSummary(sum.summary)) {
         const extra = [
           sum.keyEvents ? `Sự kiện: ${sum.keyEvents}` : "",
           sum.characterStates ? `Nhân vật: ${sum.characterStates}` : "",
         ]
           .filter(Boolean)
           .join(" | ");
+        const tail = recentSet.has(ch.number)
+          ? `\nTrích đoạn cuối: ${ch.content.slice(-2).join(" ").slice(0, 450)}`
+          : "";
         return {
           number: ch.number,
           title: ch.title,
-          excerpt: extra ? `${sum.summary}\n${extra}` : sum.summary,
+          excerpt: `${sum.summary}${extra ? `\n${extra}` : ""}${tail}`,
         };
       }
       return {
         number: ch.number,
         title: ch.title,
-        excerpt: ch.content.slice(0, 2).join(" ").slice(0, 600),
+        excerpt: ch.content.slice(0, 2).join(" ").slice(0, 450),
       };
     });
 
@@ -249,9 +353,9 @@ export async function syncNovelMemoryWithCloud(options: {
 
     const rawBible = await picked.provider.generate(biblePrompt, {
       signal: controller.signal,
-      timeoutMs,
+      timeoutMs: Math.max(timeoutMs, 90_000),
       temperature: 0.3,
-      maxOutputTokens: 2048,
+      maxOutputTokens: 8192,
       thinkingBudget: 512,
       responseMimeType: "application/json",
     });
@@ -270,14 +374,14 @@ export async function syncNovelMemoryWithCloud(options: {
     }
   }
 
-  if (processedChapters.length === 0 && !bibleUpdated && missingChapters.length > 0) {
-    throw new Error("Không trích xuất được tóm tắt từ phản hồi AI.");
-  }
-
   return {
     providerUsed: picked.providerType,
     summariesCreated: processedChapters.length,
     processedChapters,
     bibleUpdated,
+    totalChapters: sortedChapters.length,
+    cleanSummaryCount,
+    corruptedCount,
+    remainingCount,
   };
 }
