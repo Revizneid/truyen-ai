@@ -75,7 +75,7 @@ Các hạng mục dưới đây là kế hoạch đã được triển khai, gi�
 ## A. Trạng thái Sprint 2–3 đã triển khai
 
 - ✅ Worker local `--watch` claim atomically, lease/heartbeat, submit, retry hạ tầng và phát hành lại job treo.
-- ✅ Provider interface cloud Z.ai API/Gemini (`GEMINI_MODEL`, `systemInstruction`, `thinkingConfig`, auto-fallback 404/503), cron 1 lần/ngày và route `/api/admin/factory/run` chạy 2 bước (Outline Planner → Writer + chỉnh độ dài) từ `/admin`.
+- ✅ Provider interface cloud Z.ai API/Gemini (`GEMINI_MODEL=gemini-3.5-flash-lite`, `GEMINI_UTILITY_MODEL`, `systemInstruction`, `thinkingConfig`, auto-fallback 404/429/503), cron 1 lần/ngày và route `/api/admin/factory/run` chạy 2 bước (Outline Planner → Writer + chỉnh độ dài) từ `/admin`.
 - ✅ Liên tục mạch truyện đa nguồn AI (`zai-web` ↔ `zai-api` ↔ `gemini`): ngữ cảnh 4 tầng (Master Bible + Timeline `1→N-1` + 6 tóm tắt chi tiết + nguyên văn 2 chương liền trước + nhận diện cấu trúc phân cảnh), lọc/sửa tóm tắt JSON lỗi, đồng bộ toàn bộ `1→N` (`/api/admin/factory/sync-memory`) và xem trước ngữ cảnh (`/api/admin/factory/context-preview`).
 - ✅ QA tổng hợp trong một transaction, bản nháp riêng, duyệt/viết lại/từ chối 1-click.
 - ✅ Lịch 7 ngày theo giờ Việt Nam; thay đổi chương hẹn giờ qua route admin và kiểm tra trùng slot/quá khứ.

@@ -240,7 +240,7 @@ export function buildFactoryPrompt(options: {
   }
 
   sections.push(
-    `## Yêu cầu định dạng & liên tục mạch truyện\n- Giữ đúng giọng văn, cấu trúc chia cảnh, tên nhân vật, quy tắc thế giới và nối tiếp tự nhiên các tình tiết/lời thoại còn dang dở ở cuối chương trước.\n- Dòng đầu tiên: # Chương ${targetChapter}: <Tiêu đề chương>\n- Chỉ trả về nội dung chương truyện hoàn chỉnh, không thêm lời chào hay giải thích thừa.`
+    `## Yêu cầu định dạng & liên tục mạch truyện\n- Giữ đúng giọng văn, cấu trúc chia cảnh, tên nhân vật, quy tắc thế giới và nối tiếp tự nhiên các tình tiết/lời thoại còn dang dở ở cuối chương trước.\n- Dòng đầu tiên BẮT BUỘC là: # Chương ${targetChapter}: <Tiêu đề chương> (KHÔNG đặt ## 1 lên trên tiêu đề chương; chỉ đặt ## 1 ở dòng ngay sau tiêu đề chương).\n- Chỉ trả về nội dung chương truyện hoàn chỉnh, không thêm lời chào hay giải thích thừa.`
   );
 
   return sections.join("\n\n");
@@ -329,9 +329,20 @@ export function normalizeFactoryChapterOutput(
   }
 
   if (headingIdx < 0 || !parsedTitle) return cleaned;
-  const sliced = lines.slice(headingIdx);
-  sliced[0] = `# Chương ${parsedNum}: ${parsedTitle}`;
-  return sliced.join("\n").trim();
+  const leadingSectionMarker = lines
+    .slice(0, headingIdx)
+    .map((line) => line.trim())
+    .find((line) => /^#{1,3}\s*1$/.test(line) || line === "1");
+
+  const bodyLines = lines.slice(headingIdx + 1);
+  if (
+    leadingSectionMarker &&
+    !bodyLines.slice(0, 3).some((line) => /^#{1,3}\s*1\b/.test(line.trim()) || line.trim() === "1")
+  ) {
+    bodyLines.unshift(leadingSectionMarker);
+  }
+
+  return [`# Chương ${parsedNum}: ${parsedTitle}`, ...bodyLines].join("\n").trim();
 }
 
 export interface StructuredChapterSummary {

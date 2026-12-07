@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import {
   GeminiLlmProvider,
   getCloudProviderStatus,
+  getDefaultGeminiModel,
   ZaiLlmProvider,
 } from "../src/lib/llm-provider.ts";
 
@@ -257,6 +258,51 @@ describe("cloud LLM providers", () => {
       );
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("defaults Gemini to gemini-3.5-flash-lite and falls back immediately on 429 daily quota", async () => {
+    const prevModel = process.env.GEMINI_MODEL;
+    delete process.env.GEMINI_MODEL;
+    assert.equal(getDefaultGeminiModel(), "gemini-3.5-flash-lite");
+
+    const originalFetch = globalThis.fetch;
+    const calledModels: string[] = [];
+    globalThis.fetch = async (url) => {
+      const target = String(url);
+      calledModels.push(target);
+      if (target.includes("gemini-3.6-flash")) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              message: "Quota exceeded for metric: generate_content_free_tier_requests, limit: 20",
+            },
+          }),
+          { status: 429 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [{ finishReason: "STOP", content: { parts: [{ text: "OK lite" }] } }],
+        }),
+        { status: 200 }
+      );
+    };
+    try {
+      const provider = new GeminiLlmProvider("gem-key", "gemini-3.6-flash");
+      const text = await provider.generate("test", {
+        signal: new AbortController().signal,
+        timeoutMs: 2000,
+      });
+      assert.equal(text, "OK lite");
+      assert.equal(provider.getLastUsedModel(), "gemini-3.5-flash-lite");
+      assert.equal(calledModels.length, 2);
+      assert.match(calledModels[0], /gemini-3\.6-flash/);
+      assert.match(calledModels[1], /gemini-3\.5-flash-lite/);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (prevModel !== undefined) process.env.GEMINI_MODEL = prevModel;
     }
   });
 });

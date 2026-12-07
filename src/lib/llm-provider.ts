@@ -18,6 +18,7 @@ export interface LlmGenerateOptions {
 
 export interface LlmProvider {
   generate(prompt: string, options: LlmGenerateOptions): Promise<string>;
+  getLastUsedModel?(): string;
 }
 
 export interface CloudProviderStatus {
@@ -48,12 +49,16 @@ function geminiApiBaseUrl(): string {
 }
 
 export function getDefaultGeminiModel(): string {
-  return process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash";
+  return process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
+}
+
+export function getUtilityGeminiModel(): string {
+  return process.env.GEMINI_UTILITY_MODEL?.trim() || "gemini-3.5-flash-lite";
 }
 
 const GEMINI_FALLBACK_MODELS = [
-  "gemini-3.5-flash",
   "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
   "gemini-3.6-flash",
 ] as const;
 
@@ -70,10 +75,15 @@ export function getCloudProviderStatus(): CloudProviderStatus {
   };
 }
 
-export function resolveCloudProvider(provider: FactoryProvider): LlmProvider | null {
+export function resolveCloudProvider(
+  provider: FactoryProvider,
+  options?: { role?: "writer" | "utility" }
+): LlmProvider | null {
   if (provider === "gemini") {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
-    return apiKey ? new GeminiLlmProvider(apiKey) : null;
+    const model =
+      options?.role === "utility" ? getUtilityGeminiModel() : getDefaultGeminiModel();
+    return apiKey ? new GeminiLlmProvider(apiKey, model) : null;
   }
   if (provider === "zai-api") {
     const apiKey = process.env.ZAI_API_KEY?.trim();
@@ -100,7 +110,19 @@ async function fetchWithRetry(
 
     try {
       const response = await fetch(url, { ...init, signal: combinedSignal });
-      if ((response.status === 429 || response.status >= 500) && attempt < 2) {
+      if (response.status === 429) {
+        const bodySample = await response.clone().text().catch(() => "");
+        const isDailyQuota = /free_tier_requests|per day|limit:\s*0|retry in \d+[hm]/i.test(
+          bodySample
+        );
+        if (isDailyQuota || attempt >= 2) {
+          return response;
+        }
+        lastError = new LlmProviderError(`LLM HTTP 429`, {
+          status: 429,
+          retryable: true,
+        });
+      } else if (response.status >= 500 && attempt < 2) {
         lastError = new LlmProviderError(`LLM HTTP ${response.status}`, {
           status: response.status,
           retryable: true,
@@ -148,6 +170,10 @@ export class ZaiLlmProvider implements LlmProvider {
     this.model = model;
   }
 
+  getLastUsedModel(): string {
+    return this.model;
+  }
+
   async generate(prompt: string, options: LlmGenerateOptions): Promise<string> {
     const messages: Array<{ role: "system" | "user"; content: string }> = [];
     if (options.systemInstruction?.trim()) {
@@ -192,10 +218,16 @@ export class ZaiLlmProvider implements LlmProvider {
 export class GeminiLlmProvider implements LlmProvider {
   private apiKey: string;
   private model: string;
+  private lastModel: string;
 
   constructor(apiKey: string, model = getDefaultGeminiModel()) {
     this.apiKey = apiKey;
     this.model = model;
+    this.lastModel = model;
+  }
+
+  getLastUsedModel(): string {
+    return this.lastModel;
   }
 
   private async generateWithModel(
@@ -314,12 +346,17 @@ export class GeminiLlmProvider implements LlmProvider {
 
     let lastError: unknown;
     for (let i = 0; i < candidates.length; i++) {
+      const candidateModel = candidates[i];
       try {
-        return await this.generateWithModel(candidates[i], prompt, options);
+        const text = await this.generateWithModel(candidateModel, prompt, options);
+        this.lastModel = candidateModel;
+        return text;
       } catch (error) {
         lastError = error;
         const status = error instanceof LlmProviderError ? error.status : undefined;
-        const canFallback = (status === 404 || status === 503) && i < candidates.length - 1;
+        const canFallback =
+          (status === 404 || status === 503 || status === 429) &&
+          i < candidates.length - 1;
         if (!canFallback) {
           throw error;
         }

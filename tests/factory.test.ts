@@ -326,6 +326,12 @@ describe("factory job state and worker helpers", () => {
     const parsed = parseFactoryChapter(normalized, 20);
     assert.ok(parsed);
     assert.equal(parsed.title, "Ba nguồn");
+
+    const movedMarker = normalizeFactoryChapterOutput(
+      "## 1\n# Chương 21: Thử nghiệm\n\nBốn người bước lên.",
+      21
+    );
+    assert.equal(movedMarker, "# Chương 21: Thử nghiệm\n## 1\n\nBốn người bước lên.");
   });
 
   it("detects corrupted summaries and refuses to save truncated JSON", () => {

@@ -520,6 +520,7 @@ export function FactoryPanel({
         status?: string;
         qaScore?: number;
         providerUsed?: string;
+        modelUsed?: string;
       };
       if (!res.ok || !data.ok) {
         onNotice(data.error || "Không thể chạy Cloud AI.");
@@ -528,8 +529,9 @@ export function FactoryPanel({
       }
       setActiveTab("jobs");
       await loadFactory();
+      const modelLabel = data.modelUsed ? ` (${data.modelUsed})` : "";
       onNotice(
-        `Đã tạo Chương ${data.targetChapter} bằng ${data.providerUsed === "gemini" ? "Gemini API" : "Z.ai API"}: ${data.status === "qa_review" ? "Chờ duyệt QA" : "Hoàn thành"} (QA ${data.qaScore ?? "-"}/100).`
+        `Đã tạo Chương ${data.targetChapter} bằng ${data.providerUsed === "gemini" ? "Gemini API" : "Z.ai API"}${modelLabel}: ${data.status === "qa_review" ? "Chờ duyệt QA" : "Hoàn thành"} (QA ${data.qaScore ?? "-"}/100).`
       );
     } finally {
       setCloudRunning(false);
@@ -549,6 +551,7 @@ export function FactoryPanel({
       const maxBatches = syncAll ? 12 : 1;
       const allProcessed: number[] = [];
       let providerUsed = "";
+      let modelUsed = "";
       let bibleUpdated = false;
       let lastRemaining = 0;
 
@@ -568,6 +571,7 @@ export function FactoryPanel({
           ok?: boolean;
           error?: string;
           providerUsed?: string;
+          modelUsed?: string;
           processedChapters?: number[];
           bibleUpdated?: boolean;
           cleanSummaryCount?: number;
@@ -579,6 +583,7 @@ export function FactoryPanel({
           return;
         }
         providerUsed = data.providerUsed || providerUsed;
+        modelUsed = data.modelUsed || modelUsed;
         if (data.processedChapters?.length) {
           allProcessed.push(...data.processedChapters);
         }
@@ -617,8 +622,9 @@ export function FactoryPanel({
           ? `tóm tắt Chương ${allProcessed.join(", ")}`
           : "trí nhớ các chương đã đầy đủ";
       const remNote = lastRemaining > 0 ? ` (còn ${lastRemaining} chương)` : "";
+      const modelLabel = modelUsed ? ` (${modelUsed})` : "";
       onNotice(
-        `Đã đồng bộ bằng ${providerUsed === "gemini" ? "Gemini" : "Z.ai API"}: ${chNote}${bibleUpdated ? " + cập nhật Master Story Bible" : ""}${remNote}.`
+        `Đã đồng bộ bằng ${providerUsed === "gemini" ? "Gemini" : "Z.ai API"}${modelLabel}: ${chNote}${bibleUpdated ? " + cập nhật Master Story Bible" : ""}${remNote}.`
       );
     } finally {
       setMemorySyncing(false);
