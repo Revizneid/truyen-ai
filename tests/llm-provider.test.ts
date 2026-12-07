@@ -172,4 +172,38 @@ describe("cloud LLM providers", () => {
       else process.env.GEMINI_MODEL = prevModel;
     }
   });
+
+  it("falls back automatically from retired 404 Gemini model to gemini-3.5-flash", async () => {
+    const originalFetch = globalThis.fetch;
+    const calledModels: string[] = [];
+    globalThis.fetch = async (url) => {
+      const target = String(url);
+      calledModels.push(target);
+      if (target.includes("gemini-2.5-flash")) {
+        return new Response(
+          JSON.stringify({ error: { code: 404, message: "model not found" } }),
+          { status: 404 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [{ finishReason: "STOP", content: { parts: [{ text: "Nội dung fallback OK" }] } }],
+        }),
+        { status: 200 }
+      );
+    };
+    try {
+      const provider = new GeminiLlmProvider("gem-key", "gemini-2.5-flash");
+      const text = await provider.generate("Viết chương", {
+        signal: new AbortController().signal,
+        timeoutMs: 2000,
+      });
+      assert.equal(text, "Nội dung fallback OK");
+      assert.equal(calledModels.length, 2);
+      assert.match(calledModels[0], /gemini-2\.5-flash/);
+      assert.match(calledModels[1], /gemini-3\.5-flash/);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

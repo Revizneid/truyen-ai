@@ -521,7 +521,7 @@ export function FactoryPanel({
         body: JSON.stringify({
           novelSlug: selectedSlug,
           provider: targetProvider,
-          maxMissingChapters: 5,
+          maxMissingChapters: 3,
           syncBible: true,
         }),
       });
@@ -1395,11 +1395,11 @@ export function FactoryPanel({
                       </div>
                     )}
 
-                    {(job.qaNotes || job.lastError || job.errorLog) && (
+                    {(job.qaNotes || job.errorLog || job.lastError) && (
                       <p className="mt-2 rounded border border-hairline bg-surface px-3 py-1.5 text-[11px] text-muted">
                         {job.qaNotes
                           ? `QA: ${job.qaNotes}`
-                          : `Lỗi gần nhất: ${job.lastError || job.errorLog}`}
+                          : `Lỗi gần nhất${job.lastError ? ` (${job.lastError})` : ""}: ${job.errorLog || job.lastError}`}
                       </p>
                     )}
                   </li>

@@ -48,8 +48,14 @@ function geminiApiBaseUrl(): string {
 }
 
 export function getDefaultGeminiModel(): string {
-  return process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+  return process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash";
 }
+
+const GEMINI_FALLBACK_MODELS = [
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.6-flash",
+] as const;
 
 export function getDefaultZaiModel(): string {
   return process.env.ZAI_MODEL?.trim() || "glm-5.3";
@@ -94,7 +100,7 @@ async function fetchWithRetry(
 
     try {
       const response = await fetch(url, { ...init, signal: combinedSignal });
-      if (response.status === 429 || response.status >= 500) {
+      if ((response.status === 429 || response.status >= 500) && attempt < 2) {
         lastError = new LlmProviderError(`LLM HTTP ${response.status}`, {
           status: response.status,
           retryable: true,
@@ -192,8 +198,12 @@ export class GeminiLlmProvider implements LlmProvider {
     this.model = model;
   }
 
-  async generate(prompt: string, options: LlmGenerateOptions): Promise<string> {
-    const url = `${geminiApiBaseUrl()}/models/${encodeURIComponent(this.model)}:generateContent`;
+  private async generateWithModel(
+    model: string,
+    prompt: string,
+    options: LlmGenerateOptions
+  ): Promise<string> {
+    const url = `${geminiApiBaseUrl()}/models/${encodeURIComponent(model)}:generateContent`;
     const generationConfig: Record<string, unknown> = {
       temperature: options.temperature ?? 0.7,
       maxOutputTokens: options.maxOutputTokens ?? 16384,
@@ -203,7 +213,7 @@ export class GeminiLlmProvider implements LlmProvider {
       generationConfig.responseMimeType = options.responseMimeType;
     }
 
-    if (this.model.startsWith("gemini-2.5")) {
+    if (model.startsWith("gemini-2.5")) {
       generationConfig.thinkingConfig = {
         thinkingBudget: options.thinkingBudget ?? 2048,
       };
@@ -267,13 +277,35 @@ export class GeminiLlmProvider implements LlmProvider {
       });
     }
 
-    const text =
+    return (
       candidate?.content?.parts
         ?.filter((part) => !part.thought)
         .map((part) => part.text ?? "")
         .join("")
-        .trim() ?? "";
+        .trim() ?? ""
+    );
+  }
 
-    return text;
+  async generate(prompt: string, options: LlmGenerateOptions): Promise<string> {
+    const candidates = [
+      this.model,
+      ...GEMINI_FALLBACK_MODELS.filter((candidate) => candidate !== this.model),
+    ];
+
+    let lastError: unknown;
+    for (let i = 0; i < candidates.length; i++) {
+      try {
+        return await this.generateWithModel(candidates[i], prompt, options);
+      } catch (error) {
+        lastError = error;
+        const status = error instanceof LlmProviderError ? error.status : undefined;
+        const canFallback = (status === 404 || status === 503) && i < candidates.length - 1;
+        if (!canFallback) {
+          throw error;
+        }
+      }
+    }
+
+    throw lastError instanceof Error ? lastError : new Error("Gemini generation failed");
   }
 }
