@@ -91,6 +91,8 @@ export async function PATCH(
       title?: string;
       content?: string[];
       summary?: string;
+      keyEvents?: string;
+      characterStates?: string;
       note?: string;
       publishNow?: boolean;
     };
@@ -109,6 +111,12 @@ export async function PATCH(
       if (body.summary !== undefined && (typeof body.summary !== "string" || body.summary.length > 5000)) {
         return NextResponse.json({ error: "Invalid summary" }, { status: 400 });
       }
+      if (body.keyEvents !== undefined && (typeof body.keyEvents !== "string" || body.keyEvents.length > 2000)) {
+        return NextResponse.json({ error: "Invalid keyEvents" }, { status: 400 });
+      }
+      if (body.characterStates !== undefined && (typeof body.characterStates !== "string" || body.characterStates.length > 2000)) {
+        return NextResponse.json({ error: "Invalid characterStates" }, { status: 400 });
+      }
       if (body.content !== undefined) {
         if (!Array.isArray(body.content) || body.content.length > 2000) {
           return NextResponse.json({ error: "Invalid content" }, { status: 400 });
@@ -122,6 +130,8 @@ export async function PATCH(
         title: body.title,
         content: body.content,
         summary: body.summary,
+        keyEvents: body.keyEvents,
+        characterStates: body.characterStates,
         publishNow: body.publishNow === true,
       });
       revalidatePath("/");

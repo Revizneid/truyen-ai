@@ -188,9 +188,76 @@ export async function upsertStoryBibleDb(
   `;
 }
 
+function extractPreviousTail(paragraphs: string[]): string {
+  const selected: string[] = [];
+  let chars = 0;
+  for (let i = paragraphs.length - 1; i >= 0 && selected.length < 6; i--) {
+    const p = paragraphs[i]?.trim();
+    if (!p) continue;
+    if (selected.length >= 2 && chars + p.length > 3500) break;
+    selected.unshift(p);
+    chars += p.length;
+  }
+  return selected.join("\n\n");
+}
+
+function buildMissingSummaryExcerpt(chapter: { title: string; content: string[] }): string {
+  const first = chapter.content.slice(0, 2).join(" ").trim();
+  const last = chapter.content.length > 2 ? chapter.content[chapter.content.length - 1]?.trim() ?? "" : "";
+  const combined = last ? `${first} [...] ${last}` : first;
+  return combined.slice(0, 550);
+}
+
+function buildContinuityPromptForChapter(options: {
+  novel: { title: string; synopsis: string; chapters: Array<{ number: number; title: string; content: string[] }> };
+  targetChapter: number;
+  bible: StoryBible | null;
+  summaries: ChapterSummary[];
+  includeTail?: boolean;
+}): string {
+  const { novel, targetChapter, bible, summaries, includeTail = true } = options;
+  const relevantSummaries = summaries
+    .filter((s) => s.chapterNumber < targetChapter)
+    .slice(-6);
+  const summaryNumbers = new Set(relevantSummaries.map((s) => s.chapterNumber));
+
+  const priorChapters = [...novel.chapters]
+    .filter((chapter) => chapter.number < targetChapter)
+    .sort((a, b) => a.number - b.number);
+
+  const recentMissingSummaries = includeTail
+    ? priorChapters
+        .slice(-3)
+        .filter((chapter) => !summaryNumbers.has(chapter.number))
+        .map((chapter) => ({
+          number: chapter.number,
+          title: chapter.title,
+          snippet: buildMissingSummaryExcerpt(chapter),
+        }))
+    : [];
+
+  const previous = priorChapters[priorChapters.length - 1];
+  const previousChapterTail =
+    includeTail && previous ? extractPreviousTail(previous.content) : "";
+
+  return buildFactoryPrompt({
+    novelTitle: novel.title,
+    novelSynopsis: novel.synopsis,
+    targetChapter,
+    bible,
+    recentSummaries: relevantSummaries,
+    recentMissingSummaries,
+    previousChapterNumber: previous?.number ?? targetChapter - 1,
+    previousChapterTitle: previous?.title ?? "",
+    previousChapterTail,
+    targetWords: bible?.targetWords ?? 2500,
+  });
+}
+
 export async function upsertFactoryPipelineDb(
-  pipeline: Omit<FactoryPipeline, "updatedAt">
-): Promise<void> {
+  pipeline: Omit<FactoryPipeline, "updatedAt">,
+  options?: { syncPendingRunner?: boolean }
+): Promise<{ updatedPendingJobs: number }> {
   await ensureSchema();
   const sql = getSql();
   await sql`
@@ -207,6 +274,21 @@ export async function upsertFactoryPipelineDb(
       max_words = EXCLUDED.max_words,
       updated_at = NOW()
   `;
+
+  if (!options?.syncPendingRunner) {
+    return { updatedPendingJobs: 0 };
+  }
+
+  const nextRunner = pipeline.provider === "zai-web" ? "local" : "cloud";
+  const updated = await sql<{ id: number }[]>`
+    UPDATE factory_jobs
+    SET runner = ${nextRunner}, updated_at = NOW()
+    WHERE novel_slug = ${pipeline.novelSlug}
+      AND status IN ('pending', 'failed')
+      AND runner <> ${nextRunner}
+    RETURNING id
+  `;
+  return { updatedPendingJobs: updated.length };
 }
 
 export async function enqueueFactoryJobsDb(
@@ -245,7 +327,7 @@ export async function enqueueFactoryJobsDb(
     const summaryRows = await tx<Array<{
       novel_slug: string; chapter_number: number; summary: string; key_events: string;
       character_states: string; created_at: Date;
-    }>>`SELECT * FROM chapter_summaries WHERE novel_slug = ${slug} ORDER BY chapter_number DESC LIMIT 5`;
+    }>>`SELECT * FROM chapter_summaries WHERE novel_slug = ${slug} ORDER BY chapter_number DESC LIMIT 6`;
 
     const bible: StoryBible | null = bibleRow ? {
       novelSlug: bibleRow.novel_slug,
@@ -269,23 +351,18 @@ export async function enqueueFactoryJobsDb(
       }))
       .reverse();
 
-    const lastChapter = novel.chapters.length > 0
-      ? [...novel.chapters].sort((a, b) => a.number - b.number).pop()
-      : undefined;
-    const previousChapterTail = lastChapter ? lastChapter.content.slice(-3).join("\n\n") : "";
     const intervalHours = pipelineRow?.publish_interval_hours ?? 0;
     const now = new Date();
     const created: FactoryJob[] = [];
 
     for (let i = 0; i < count; i++) {
       const targetChapter = startChapter + i;
-      const promptUsed = buildFactoryPrompt({
-        novelTitle: novel.title,
+      const promptUsed = buildContinuityPromptForChapter({
+        novel,
         targetChapter,
         bible,
-        recentSummaries: summaries,
-        previousChapterTail: i === 0 ? previousChapterTail : "",
-        targetWords: bible?.targetWords ?? 2500,
+        summaries,
+        includeTail: i === 0,
       });
       const scheduledPublishAt = intervalHours > 0
         ? computeScheduledPublishAt(now, i, intervalHours)
@@ -337,6 +414,7 @@ export async function updateFactoryJobDb(
   id: number,
   patch: {
     status?: FactoryJobStatus;
+    runner?: "local" | "cloud";
     qaScore?: number | null;
     qaNotes?: string | null;
     attempts?: number;
@@ -363,10 +441,16 @@ export async function updateFactoryJobDb(
     }
   }
 
+  const nextStatus = patch.status ?? current.status;
+  if (patch.runner && nextStatus !== "pending" && nextStatus !== "failed") {
+    throw new FactoryJobConflictError("Chỉ có thể đổi runner khi job đang chờ xử lý hoặc lỗi.");
+  }
+
   const isFinished = patch.status === "completed" || patch.status === "failed";
   await sql`
     UPDATE factory_jobs SET
       status = COALESCE(${patch.status ?? null}, status),
+      runner = COALESCE(${patch.runner ?? null}, runner),
       qa_score = COALESCE(${patch.qaScore ?? null}, qa_score),
       qa_notes = COALESCE(${patch.qaNotes ?? null}, qa_notes),
       attempts = COALESCE(${patch.attempts ?? null}, attempts),
@@ -524,7 +608,7 @@ export async function claimFactoryJobDb(
   >`SELECT * FROM story_bibles WHERE novel_slug = ${job.novel_slug}`;
   const summaryRows = await sql<
     Array<{ novel_slug: string; chapter_number: number; summary: string; key_events: string; character_states: string; created_at: Date }>
-  >`SELECT * FROM chapter_summaries WHERE novel_slug = ${job.novel_slug} ORDER BY chapter_number DESC LIMIT 5`;
+  >`SELECT * FROM chapter_summaries WHERE novel_slug = ${job.novel_slug} AND chapter_number < ${job.target_chapter} ORDER BY chapter_number DESC LIMIT 6`;
 
   const bibleRow = bibleRows[0];
   const bible = bibleRow ? {
@@ -550,16 +634,12 @@ export async function claimFactoryJobDb(
       createdAt: row.created_at.toISOString(),
     }));
 
-  const previous = [...novel.chapters].sort((a, b) => b.number - a.number)
-    .find((chapter) => chapter.number < job.target_chapter);
-  const previousTail = previous ? previous.content.slice(-3).join("\n\n") : "";
-  const promptUsed = buildFactoryPrompt({
-    novelTitle: novel.title,
+  const promptUsed = buildContinuityPromptForChapter({
+    novel,
     targetChapter: job.target_chapter,
     bible,
-    recentSummaries,
-    previousChapterTail: previousTail,
-    targetWords: bible?.targetWords ?? 2500,
+    summaries: recentSummaries,
+    includeTail: true,
   });
 
   await sql`
@@ -584,6 +664,8 @@ export interface WorkerJobSubmitInput {
   title?: string;
   content: string;
   summary?: string;
+  keyEvents?: string;
+  characterStates?: string;
 }
 
 export async function heartbeatFactoryJobDb(
@@ -734,6 +816,9 @@ export async function submitJobResultDb(
       recentSummaries: recent.map((row) => row.summary),
     });
 
+    const keyEvents = input.keyEvents?.trim() ?? "";
+    const characterStates = input.characterStates?.trim() ?? "";
+
     await tx`
       INSERT INTO factory_job_drafts (job_id, title, content, summary, qa_json, updated_at)
       VALUES (
@@ -741,7 +826,14 @@ export async function submitJobResultDb(
         ${title},
         ${tx.json(content)},
         ${input.summary?.trim() ?? ""},
-        ${tx.json({ hardErrors: qa.hardErrors, softWarnings: qa.softWarnings, score: qa.score, wordCount: qa.wordCount })},
+        ${tx.json({
+          hardErrors: qa.hardErrors,
+          softWarnings: qa.softWarnings,
+          score: qa.score,
+          wordCount: qa.wordCount,
+          keyEvents,
+          characterStates,
+        })},
         NOW()
       )
       ON CONFLICT (job_id) DO UPDATE SET
@@ -842,11 +934,11 @@ export async function submitJobResultDb(
 
     await tx`
       INSERT INTO chapter_summaries (novel_slug, chapter_number, summary, key_events, character_states)
-      VALUES (${job.novel_slug}, ${job.target_chapter}, ${input.summary?.trim() || ""}, '', '')
+      VALUES (${job.novel_slug}, ${job.target_chapter}, ${input.summary?.trim() || ""}, ${keyEvents}, ${characterStates})
       ON CONFLICT (novel_slug, chapter_number) DO UPDATE SET
         summary = EXCLUDED.summary,
-        key_events = '',
-        character_states = '',
+        key_events = EXCLUDED.key_events,
+        character_states = EXCLUDED.character_states,
         created_at = NOW()
     `;
 
@@ -875,7 +967,14 @@ export async function submitJobResultDb(
 
 export async function approveFactoryDraftDb(
   id: number,
-  input: { title?: string; content?: string[]; summary?: string; publishNow?: boolean }
+  input: {
+    title?: string;
+    content?: string[];
+    summary?: string;
+    keyEvents?: string;
+    characterStates?: string;
+    publishNow?: boolean;
+  }
 ): Promise<{ qaScore: number; qaNotes: string }> {
   await ensureSchema();
   const sql = getSql();
@@ -887,10 +986,21 @@ export async function approveFactoryDraftDb(
     if (!job) throw new FactoryJobConflictError("Job không tồn tại.");
     if (job.status !== "qa_review") throw new FactoryJobConflictError("Job không ở trạng thái qa_review.");
 
-    const [draft] = await tx<Array<{ title: string; content: string[] | string; summary: string }>>`
-      SELECT title, content, summary FROM factory_job_drafts WHERE job_id = ${id}
+    const [draft] = await tx<Array<{ title: string; content: string[] | string; summary: string; qa_json: string | Record<string, unknown> }>>`
+      SELECT title, content, summary, qa_json FROM factory_job_drafts WHERE job_id = ${id}
     `;
     if (!draft) throw new FactoryJobConflictError("Không có bản nháp để duyệt.");
+
+    let draftQa: Record<string, unknown> = {};
+    if (typeof draft.qa_json === "string") {
+      try {
+        draftQa = JSON.parse(draft.qa_json) as Record<string, unknown>;
+      } catch {
+        draftQa = {};
+      }
+    } else if (draft.qa_json && typeof draft.qa_json === "object") {
+      draftQa = draft.qa_json;
+    }
 
     let content = input.content ?? (Array.isArray(draft.content) ? draft.content : []);
     if (!Array.isArray(content) || content.length === 0) {
@@ -900,6 +1010,12 @@ export async function approveFactoryDraftDb(
 
     const title = input.title?.trim() || draft.title;
     const summary = input.summary?.trim() ?? draft.summary;
+    const keyEvents =
+      input.keyEvents?.trim() ??
+      (typeof draftQa.keyEvents === "string" ? draftQa.keyEvents.trim() : "");
+    const characterStates =
+      input.characterStates?.trim() ??
+      (typeof draftQa.characterStates === "string" ? draftQa.characterStates.trim() : "");
 
     const [pipeline] = await tx<Array<{ min_words: number; max_words: number }>>`
       SELECT min_words, max_words FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}
@@ -922,7 +1038,14 @@ export async function approveFactoryDraftDb(
     await tx`
       UPDATE factory_job_drafts
       SET title = ${title}, content = ${tx.json(content)}, summary = ${summary},
-          qa_json = ${tx.json({ hardErrors: qa.hardErrors, softWarnings: qa.softWarnings, score: qa.score, wordCount: qa.wordCount })}, updated_at = NOW()
+          qa_json = ${tx.json({
+            hardErrors: qa.hardErrors,
+            softWarnings: qa.softWarnings,
+            score: qa.score,
+            wordCount: qa.wordCount,
+            keyEvents,
+            characterStates,
+          })}, updated_at = NOW()
       WHERE job_id = ${id}
     `;
 
@@ -942,8 +1065,12 @@ export async function approveFactoryDraftDb(
 
     await tx`
       INSERT INTO chapter_summaries (novel_slug, chapter_number, summary, key_events, character_states)
-      VALUES (${job.novel_slug}, ${job.target_chapter}, ${summary}, '', '')
-      ON CONFLICT (novel_slug, chapter_number) DO UPDATE SET summary = EXCLUDED.summary, key_events = '', character_states = '', created_at = NOW()
+      VALUES (${job.novel_slug}, ${job.target_chapter}, ${summary}, ${keyEvents}, ${characterStates})
+      ON CONFLICT (novel_slug, chapter_number) DO UPDATE SET
+        summary = EXCLUDED.summary,
+        key_events = EXCLUDED.key_events,
+        character_states = EXCLUDED.character_states,
+        created_at = NOW()
     `;
     await tx`
       UPDATE factory_jobs SET status = 'completed', qa_score = ${qa.score},

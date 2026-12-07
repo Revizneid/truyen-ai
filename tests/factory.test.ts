@@ -1,14 +1,19 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildChapterSummaryPrompt,
   buildFactoryPrompt,
+  buildStoryBibleSyncPrompt,
   cleanGeneratedProse,
   computeScheduledPublishAt,
   assertFactoryJobTransition,
   computeNextPublishSlot,
   evaluateChapterQuality,
   isValidFactoryJobTransition,
+  normalizeFactoryChapterOutput,
+  parseChapterSummaryOutput,
   parseFactoryChapter,
+  parseStoryBibleSyncOutput,
   formatVietnamDateKey,
   parseVietnamLocalInput,
 } from "../src/lib/factory.ts";
@@ -237,6 +242,86 @@ describe("factory job state and worker helpers", () => {
     assert.equal(formatVietnamDateKey("2026-11-30T13:00:00.000Z"), "2026-11-30");
     assert.equal(parseVietnamLocalInput("2026-11-30T20:00"), "2026-11-30T13:00:00.000Z");
     assert.throws(() => parseVietnamLocalInput("invalid"), /publishAt/);
+  });
+
+  it("includes cross-provider continuity metadata in buildFactoryPrompt", () => {
+    const prompt = buildFactoryPrompt({
+      novelTitle: "Huyền Sử Gia Tộc",
+      novelSynopsis: "Gia tộc giữ ký ức Long địa.",
+      targetChapter: 21,
+      recentSummaries: [
+        {
+          novelSlug: "vox-famiglia",
+          chapterNumber: 20,
+          summary: "Bốn người xuống giếng khô dưới Long địa.",
+          keyEvents: "Phát hiện khối đá ghi âm thanh.",
+          characterStates: "Lam giữ lời hứa với Kiên Định.",
+          createdAt: "2026-12-07T00:00:00Z",
+        },
+      ],
+      recentMissingSummaries: [
+        {
+          number: 19,
+          title: "Đêm trước giếng khô",
+          snippet: "Cả đội chuẩn bị dây thừng và đèn đo.",
+        },
+      ],
+      previousChapterNumber: 20,
+      previousChapterTitle: "Ba nguồn",
+      previousChapterTail: "Tiếng ghi ấy đang chờ ai đó đặt tai xuống.",
+    });
+
+    assert.ok(prompt.includes("Gia tộc giữ ký ức Long địa."));
+    assert.ok(prompt.includes("Phát hiện khối đá ghi âm thanh."));
+    assert.ok(prompt.includes("Lam giữ lời hứa với Kiên Định."));
+    assert.ok(prompt.includes("Chương 19 (Đêm trước giếng khô)"));
+    assert.ok(prompt.includes('Chương 20: "Ba nguồn"'));
+  });
+
+  it("builds and parses structured chapter summary and bible sync outputs", () => {
+    const summaryPrompt = buildChapterSummaryPrompt({
+      chapterNumber: 20,
+      title: "Ba nguồn",
+      chapterText: "Nội dung chương 20 đầy đủ.",
+      previousSummary: "Chương 19 chuẩn bị xuống giếng.",
+    });
+    assert.ok(summaryPrompt.includes("Nội dung chương 20 đầy đủ."));
+    assert.ok(summaryPrompt.includes("Chương 19 chuẩn bị xuống giếng."));
+
+    const parsedJson = parseChapterSummaryOutput(
+      '```json\n{"summary":"Tóm tắt ngắn.","keyEvents":"Sự kiện A.","characterStates":"Lam bình tĩnh."}\n```'
+    );
+    assert.deepEqual(parsedJson, {
+      summary: "Tóm tắt ngắn.",
+      keyEvents: "Sự kiện A.",
+      characterStates: "Lam bình tĩnh.",
+    });
+
+    const fallback = parseChapterSummaryOutput("Tóm tắt thuần không phải JSON.");
+    assert.equal(fallback.summary, "Tóm tắt thuần không phải JSON.");
+    assert.equal(fallback.keyEvents, "");
+
+    const biblePrompt = buildStoryBibleSyncPrompt({
+      novelTitle: "Huyền Sử Gia Tộc",
+      chapterDigests: [{ number: 20, title: "Ba nguồn", excerpt: "Xuống giếng Long địa." }],
+    });
+    assert.ok(biblePrompt.includes("Xuống giếng Long địa."));
+    const parsedBible = parseStoryBibleSyncOutput(
+      '{"worldRules":"Có Long địa","characters":"Lam, Kiên Định","currentArc":"Khảo sát giếng"}'
+    );
+    assert.equal(parsedBible?.worldRules, "Có Long địa");
+    assert.equal(parsedBible?.currentArc, "Khảo sát giếng");
+  });
+
+  it("normalizes chapter heading when model omits markdown hash", () => {
+    const normalized = normalizeFactoryChapterOutput(
+      "2527 chữ — đúng mục tiêu.\n\nChương 20: Ba nguồn\n\nGiếng khô nằm giữa Long địa.",
+      20
+    );
+    assert.equal(normalized, "# Chương 20: Ba nguồn\n\nGiếng khô nằm giữa Long địa.");
+    const parsed = parseFactoryChapter(normalized, 20);
+    assert.ok(parsed);
+    assert.equal(parsed.title, "Ba nguồn");
   });
 });
 

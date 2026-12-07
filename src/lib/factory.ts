@@ -44,17 +44,25 @@ export function calculateBackoffMs(
 
 export function buildFactoryPrompt(options: {
   novelTitle: string;
+  novelSynopsis?: string;
   targetChapter: number;
   bible?: StoryBible | null;
   recentSummaries?: ChapterSummary[];
+  recentMissingSummaries?: Array<{ number: number; title: string; snippet: string }>;
+  previousChapterNumber?: number;
+  previousChapterTitle?: string;
   previousChapterTail?: string;
   targetWords?: number;
 }): string {
   const {
     novelTitle,
+    novelSynopsis = "",
     targetChapter,
     bible,
     recentSummaries = [],
+    recentMissingSummaries = [],
+    previousChapterNumber = targetChapter - 1,
+    previousChapterTitle = "",
     previousChapterTail = "",
     targetWords = bible?.targetWords || 2500,
   } = options;
@@ -64,6 +72,9 @@ export function buildFactoryPrompt(options: {
     `Độ dài mục tiêu: khoảng ${targetWords.toLocaleString("vi-VN")} chữ.`,
   ];
 
+  if (novelSynopsis.trim() && !bible?.plotOutline?.trim()) {
+    sections.push(`## Giới thiệu truyện\n${novelSynopsis.trim()}`);
+  }
   if (bible?.styleGuide?.trim()) {
     sections.push(`## Văn phong & Giọng kể\n${bible.styleGuide.trim()}`);
   }
@@ -82,23 +93,213 @@ export function buildFactoryPrompt(options: {
 
   if (recentSummaries.length > 0) {
     const summaryLines = recentSummaries
-      .slice(-5)
-      .map((s) => `- Chương ${s.chapterNumber}: ${s.summary}`)
+      .slice(-6)
+      .map((s) => {
+        const parts = [`- Chương ${s.chapterNumber}: ${s.summary.trim()}`];
+        if (s.keyEvents?.trim()) {
+          parts.push(`  • Sự kiện chính: ${s.keyEvents.trim()}`);
+        }
+        if (s.characterStates?.trim()) {
+          parts.push(`  • Trạng thái nhân vật: ${s.characterStates.trim()}`);
+        }
+        return parts.join("\n");
+      })
       .join("\n");
-    sections.push(`## Tóm tắt các chương gần nhất\n${summaryLines}`);
+    sections.push(`## Tóm tắt & Trí nhớ các chương gần nhất\n${summaryLines}`);
+  }
+
+  if (recentMissingSummaries.length > 0) {
+    const fallbackLines = recentMissingSummaries
+      .map((item) => `- Chương ${item.number} (${item.title}): ${item.snippet.trim()}`)
+      .join("\n");
+    sections.push(
+      `## Trích đoạn bổ sung các chương chưa có tóm tắt\n${fallbackLines}`
+    );
   }
 
   if (previousChapterTail.trim()) {
+    const prevHeading = previousChapterTitle.trim()
+      ? `Chương ${previousChapterNumber}: "${previousChapterTitle.trim()}"`
+      : `Chương ${previousChapterNumber}`;
     sections.push(
-      `## Đoạn kết Chương ${targetChapter - 1} (để nối mạch trực tiếp)\n${previousChapterTail.trim()}`
+      `## Đoạn kết ${prevHeading} (để nối mạch trực tiếp)\n${previousChapterTail.trim()}`
     );
   }
 
   sections.push(
-    `## Yêu cầu định dạng bắt buộc\n- Dòng đầu tiên: # Chương ${targetChapter}: <Tiêu đề chương>\n- Chỉ trả về nội dung chương truyện, không thêm lời chào hay giải thích thừa.`
+    `## Yêu cầu định dạng & liên tục mạch truyện\n- Giữ đúng giọng văn, tên nhân vật, quy tắc thế giới và nối tiếp tự nhiên các tình tiết/lời thoại còn dang dở ở cuối chương trước.\n- Dòng đầu tiên: # Chương ${targetChapter}: <Tiêu đề chương>\n- Chỉ trả về nội dung chương truyện hoàn chỉnh, không thêm lời chào hay giải thích thừa.`
   );
 
   return sections.join("\n\n");
+}
+
+export const FACTORY_WRITER_SYSTEM_INSTRUCTION =
+  "Bạn là tiểu thuyết gia tiếng Việt chuyên nghiệp đang viết tiếp một bộ truyện dài kỳ. Hãy tuân thủ chặt chẽ Story Bible, trí nhớ tóm tắt các chương trước và nối mạch trực tiếp từ đoạn kết chương liền trước. Không bịa mâu thuẫn với sự kiện đã xảy ra, không thêm lời chào, ghi chú hậu trường hay giải thích ngoài nội dung chương.";
+
+export function normalizeFactoryChapterOutput(
+  rawText: string,
+  expectedNumber: number
+): string {
+  const cleaned = cleanGeneratedProse(rawText);
+  if (!cleaned) return "";
+
+  const lines = cleaned.replace(/\r\n/g, "\n").split("\n");
+  const headingRe =
+    /^\s*(?:#{1,3}\s*)?(?:chương|chuong)\s+(\d+)\s*[:.\-–—]\s*(.+)$/i;
+
+  let headingIdx = -1;
+  let parsedNum = expectedNumber;
+  let parsedTitle = "";
+
+  const scanLimit = Math.min(lines.length, 30);
+  for (let i = 0; i < scanLimit; i++) {
+    const m = lines[i].trim().match(headingRe);
+    if (!m) continue;
+    const n = Number(m[1]);
+    if (n === expectedNumber || headingIdx === -1) {
+      headingIdx = i;
+      parsedNum = Number.isFinite(n) && n > 0 ? n : expectedNumber;
+      parsedTitle = m[2].trim();
+      if (n === expectedNumber) break;
+    }
+  }
+
+  if (headingIdx < 0 || !parsedTitle) return cleaned;
+  const sliced = lines.slice(headingIdx);
+  sliced[0] = `# Chương ${parsedNum}: ${parsedTitle}`;
+  return sliced.join("\n").trim();
+}
+
+export interface StructuredChapterSummary {
+  summary: string;
+  keyEvents: string;
+  characterStates: string;
+}
+
+export function buildChapterSummaryPrompt(options: {
+  chapterNumber: number;
+  title?: string;
+  chapterText: string;
+  previousSummary?: string;
+}): string {
+  const excerpt = options.chapterText.trim().slice(0, 40_000);
+  const prevLine = options.previousSummary?.trim()
+    ? `\nBối cảnh ngay trước đó: ${options.previousSummary.trim()}\n`
+    : "";
+  const titleHint = options.title?.trim() ? ` (${options.title.trim()})` : "";
+
+  return [
+    `Hãy đọc kỹ Chương ${options.chapterNumber}${titleHint} dưới đây và trích xuất trí nhớ nối mạch cho các chương sau (dùng cho cả Gemini, Z.ai và các nguồn AI khác).${prevLine}`,
+    `Trả về DUY NHẤT một đối tượng JSON hợp lệ theo mẫu sau (không bọc markdown, không giải thích thêm):`,
+    `{
+  "summary": "Tóm tắt súc tích diễn biến chính của chương trong đúng 160 đến 240 ký tự tiếng Việt (tính cả khoảng trắng).",
+  "keyEvents": "Liệt kê 2-4 sự kiện, phát hiện hoặc manh mối cốt truyện quan trọng (1-2 câu ngắn).",
+  "characterStates": "Vị trí, tình trạng sức khỏe/tâm lý, mục tiêu và lời hứa của các nhân vật chính ở cuối chương (1-2 câu ngắn)."
+}`,
+    `## Nội dung Chương ${options.chapterNumber}\n${excerpt}`,
+  ].join("\n\n");
+}
+
+function stripJsonCodeFence(rawText: string): string {
+  const trimmed = rawText.trim();
+  const fence = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fence) return fence[1].trim();
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
+}
+
+export function parseChapterSummaryOutput(rawText: string): StructuredChapterSummary {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return { summary: "", keyEvents: "", characterStates: "" };
+  }
+
+  try {
+    const parsed = JSON.parse(stripJsonCodeFence(trimmed)) as Partial<StructuredChapterSummary>;
+    if (parsed && typeof parsed === "object" && typeof parsed.summary === "string") {
+      return {
+        summary: parsed.summary.trim(),
+        keyEvents: typeof parsed.keyEvents === "string" ? parsed.keyEvents.trim() : "",
+        characterStates:
+          typeof parsed.characterStates === "string" ? parsed.characterStates.trim() : "",
+      };
+    }
+  } catch {
+    // Fall back to plain-text summary when model replies without JSON.
+  }
+
+  return {
+    summary: cleanGeneratedProse(trimmed),
+    keyEvents: "",
+    characterStates: "",
+  };
+}
+
+export interface StoryBibleSyncResult {
+  worldRules?: string;
+  characters?: string;
+  plotOutline?: string;
+  styleGuide?: string;
+  currentArc?: string;
+}
+
+export function buildStoryBibleSyncPrompt(options: {
+  novelTitle: string;
+  novelSynopsis?: string;
+  existingBible?: StoryBible | null;
+  chapterDigests: Array<{ number: number; title: string; excerpt: string }>;
+}): string {
+  const digestText = options.chapterDigests
+    .map((c) => `### Chương ${c.number}: ${c.title}\n${c.excerpt}`)
+    .join("\n\n");
+
+  const currentBible = options.existingBible
+    ? JSON.stringify(
+        {
+          worldRules: options.existingBible.worldRules,
+          characters: options.existingBible.characters,
+          plotOutline: options.existingBible.plotOutline,
+          styleGuide: options.existingBible.styleGuide,
+          currentArc: options.existingBible.currentArc,
+        },
+        null,
+        2
+      )
+    : "{}";
+
+  return [
+    `Hãy tổng hợp và cập nhật Story Bible cho truyện "${options.novelTitle}" để bất kỳ AI nào (Gemini, Z.ai API, Z.ai Web) cũng có thể viết tiếp liền mạch, không sai lệch nhân vật và quy tắc thế giới.`,
+    options.novelSynopsis?.trim()
+      ? `Giới thiệu truyện: ${options.novelSynopsis.trim()}`
+      : "",
+    `Story Bible hiện có:\n${currentBible}`,
+    `Trả về DUY NHẤT JSON hợp lệ với 5 trường chuỗi tiếng Việt súc tích, giữ nguyên thông tin đúng đã có và bổ sung chi tiết mới từ các chương dưới đây:\n{\n  "worldRules": "...",\n  "characters": "...",\n  "plotOutline": "...",\n  "styleGuide": "...",\n  "currentArc": "..."\n}`,
+    `## Tư liệu các chương hiện có\n${digestText}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export function parseStoryBibleSyncOutput(rawText: string): StoryBibleSyncResult | null {
+  try {
+    const parsed = JSON.parse(stripJsonCodeFence(rawText)) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return null;
+    const pick = (key: keyof StoryBibleSyncResult) =>
+      typeof parsed[key] === "string" && parsed[key].trim() ? parsed[key].trim() : undefined;
+    return {
+      worldRules: pick("worldRules"),
+      characters: pick("characters"),
+      plotOutline: pick("plotOutline"),
+      styleGuide: pick("styleGuide"),
+      currentArc: pick("currentArc"),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function cleanGeneratedProse(rawText: string): string {

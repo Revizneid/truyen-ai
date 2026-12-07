@@ -23,6 +23,8 @@ export async function POST(
       title?: string;
       content?: string;
       summary?: string;
+      keyEvents?: string;
+      characterStates?: string;
     };
     if (!Number.isInteger(jobId) || jobId <= 0) {
       return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
@@ -39,12 +41,20 @@ export async function POST(
     if (body.summary !== undefined && (typeof body.summary !== "string" || body.summary.length > 2_000)) {
       return NextResponse.json({ error: "Invalid summary" }, { status: 400 });
     }
+    if (body.keyEvents !== undefined && (typeof body.keyEvents !== "string" || body.keyEvents.length > 2_000)) {
+      return NextResponse.json({ error: "Invalid keyEvents" }, { status: 400 });
+    }
+    if (body.characterStates !== undefined && (typeof body.characterStates !== "string" || body.characterStates.length > 2_000)) {
+      return NextResponse.json({ error: "Invalid characterStates" }, { status: 400 });
+    }
 
     const result = await submitJobResultDb(jobId, {
       workerId: body.workerId,
       title: body.title,
       content: body.content,
       summary: body.summary,
+      keyEvents: body.keyEvents,
+      characterStates: body.characterStates,
     });
     revalidatePath(`/catalog/${jobId}`);
     revalidatePath(`/chapter/${jobId}`);

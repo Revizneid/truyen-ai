@@ -2,13 +2,9 @@ import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { verifyPasswordMatch } from "@/lib/auth-token";
 import { isDatabaseConfigured } from "@/lib/db";
-import {
-  claimFactoryJobDb,
-  failFactoryJobInfraDb,
-  getFactoryOverviewFromStore,
-  submitJobResultDb,
-} from "@/lib/factory-repo";
-import { GeminiLlmProvider, ZaiLlmProvider, type LlmProvider } from "@/lib/llm-provider";
+import { runSingleCloudFactoryJob } from "@/lib/factory-cloud";
+import { getFactoryOverviewFromStore } from "@/lib/factory-repo";
+import { resolveCloudProvider } from "@/lib/llm-provider";
 
 export const maxDuration = 300;
 
@@ -64,64 +60,32 @@ export async function GET(req: Request) {
         continue;
       }
 
-      let provider: LlmProvider | null = null;
-      if (pipeline.provider === "zai-api") {
-        if (!process.env.ZAI_API_KEY?.trim()) {
-          skipped += 1;
-          continue;
-        }
-        provider = new ZaiLlmProvider(process.env.ZAI_API_KEY.trim());
-      } else if (pipeline.provider === "gemini") {
-        if (!process.env.GEMINI_API_KEY?.trim()) {
-          skipped += 1;
-          continue;
-        }
-        provider = new GeminiLlmProvider(process.env.GEMINI_API_KEY.trim());
-      }
-      if (!provider) {
+      if (!resolveCloudProvider(pipeline.provider)) {
         skipped += 1;
         continue;
       }
 
-      const workerId = `cron-${process.env.VERCEL_DEPLOYMENT_ID || "local"}-${Date.now()}`;
-      const job = await claimFactoryJobDb("cloud", workerId, pipeline.novelSlug);
-      if (!job) continue;
-      claimed += 1;
-
       const remainingMs = deadline - Date.now();
       if (remainingMs < 30_000) break;
 
+      const workerId = `cron-${process.env.VERCEL_DEPLOYMENT_ID || "local"}-${Date.now()}`;
       const controller = new AbortController();
-      const timeoutMs = 120_000;
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const result = await runSingleCloudFactoryJob({
+        novelSlug: pipeline.novelSlug,
+        providerType: pipeline.provider,
+        workerId,
+        signal: controller.signal,
+        timeoutMs: Math.min(120_000, remainingMs - 10_000),
+      });
 
-      try {
-        const chapterText = await provider.generate(job.promptUsed, { signal: controller.signal, timeoutMs });
-        const summary = await provider.generate(
-          `Hãy tóm tắt chương vừa viết trong 150–250 chữ tiếng Việt. Chỉ trả về phần tóm tắt, không thêm lời chào hoặc giải thích.`,
-          { signal: controller.signal, timeoutMs }
-        );
-        const result = await submitJobResultDb(job.id, {
-          workerId,
-          content: chapterText,
-          summary,
-        });
-        if (result.status === "completed") {
-          completed += 1;
-          revalidatePath(`/novel/${pipeline.novelSlug}`);
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Cloud generation failed";
-        const code = /429|quota|rate limit/i.test(message)
-          ? "RATE_LIMITED"
-          : /abort|timeout/i.test(message)
-            ? "TIMEOUT"
-            : "CDP_UNAVAILABLE";
-        await failFactoryJobInfraDb(job.id, { workerId, code, message: message.slice(0, 500) });
-        if (code === "RATE_LIMITED") break;
-      } finally {
-        clearTimeout(timer);
+      if (!result.claimed) continue;
+      claimed += 1;
+
+      if (result.status === "completed") {
+        completed += 1;
+        revalidatePath(`/truyen/${pipeline.novelSlug}`);
       }
+      if (result.errorCode === "RATE_LIMITED") break;
     }
 
     revalidatePath("/");

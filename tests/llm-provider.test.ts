@@ -1,7 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { GeminiLlmProvider, ZaiLlmProvider } from "../src/lib/llm-provider.ts";
+import {
+  GeminiLlmProvider,
+  getCloudProviderStatus,
+  ZaiLlmProvider,
+} from "../src/lib/llm-provider.ts";
 
 async function withServer(handler: Parameters<typeof createServer>[0], run: (baseUrl: string) => Promise<void>) {
   const server: Server = createServer(handler);
@@ -82,5 +86,90 @@ describe("cloud LLM providers", () => {
       assert.equal(calls, 1);
       delete process.env.ZAI_API_BASE_URL;
     });
+  });
+
+  it("sends systemInstruction, thinkingConfig, and skips thought parts for Gemini", async () => {
+    const originalFetch = globalThis.fetch;
+    let capturedUrl = "";
+    let capturedBody: Record<string, unknown> = {};
+    globalThis.fetch = async (url, init) => {
+      capturedUrl = String(url);
+      capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: "STOP",
+              content: {
+                parts: [
+                  { text: "suy nghĩ nội bộ", thought: true },
+                  { text: "# Chương 21: Ánh sáng\n\nNội dung chính." },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    };
+    try {
+      const provider = new GeminiLlmProvider("gem-key", "gemini-2.5-flash");
+      const text = await provider.generate("Viết chương 21", {
+        signal: new AbortController().signal,
+        timeoutMs: 2000,
+        systemInstruction: "Viết mạch lạc",
+        thinkingBudget: 1024,
+        maxOutputTokens: 12000,
+      });
+      assert.match(capturedUrl, /models\/gemini-2\.5-flash:generateContent$/);
+      assert.deepEqual(capturedBody.systemInstruction, { parts: [{ text: "Viết mạch lạc" }] });
+      assert.deepEqual(
+        (capturedBody.generationConfig as Record<string, unknown>).thinkingConfig,
+        { thinkingBudget: 1024 }
+      );
+      assert.equal(text, "# Chương 21: Ánh sáng\n\nNội dung chính.");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("surfaces Gemini safety blocks and HTTP error messages cleanly", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ candidates: [{ finishReason: "SAFETY" }] }), { status: 200 });
+    try {
+      const provider = new GeminiLlmProvider("gem-key");
+      await assert.rejects(
+        provider.generate("prompt", { signal: new AbortController().signal, timeoutMs: 1000 }),
+        /SAFETY/
+      );
+
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ error: { message: "API key not valid" } }), { status: 400 });
+      await assert.rejects(
+        provider.generate("prompt", { signal: new AbortController().signal, timeoutMs: 1000 }),
+        /Gemini HTTP 400: API key not valid/
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("reports cloud provider configuration status without leaking secrets", () => {
+    const prevGem = process.env.GEMINI_API_KEY;
+    const prevModel = process.env.GEMINI_MODEL;
+    process.env.GEMINI_API_KEY = "super-secret-value";
+    process.env.GEMINI_MODEL = "gemini-2.5-pro";
+    try {
+      const status = getCloudProviderStatus();
+      assert.equal(status.geminiConfigured, true);
+      assert.equal(status.geminiModel, "gemini-2.5-pro");
+      assert.equal(JSON.stringify(status).includes("super-secret-value"), false);
+    } finally {
+      if (prevGem === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGem;
+      if (prevModel === undefined) delete process.env.GEMINI_MODEL;
+      else process.env.GEMINI_MODEL = prevModel;
+    }
   });
 });

@@ -54,6 +54,7 @@ export async function PATCH(req: Request) {
     const body = (await req.json()) as {
       id?: number;
       status?: FactoryJobStatus;
+      runner?: "local" | "cloud";
       qaScore?: number | null;
       qaNotes?: string | null;
       attempts?: number;
@@ -61,6 +62,9 @@ export async function PATCH(req: Request) {
     };
     if (!body?.id) {
       return NextResponse.json({ error: "Missing job id" }, { status: 400 });
+    }
+    if (body.runner !== undefined && body.runner !== "local" && body.runner !== "cloud") {
+      return NextResponse.json({ error: "Invalid runner" }, { status: 400 });
     }
     await updateFactoryJobDb(body.id, body);
     return NextResponse.json({ ok: true });

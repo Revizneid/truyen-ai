@@ -1,11 +1,42 @@
-// Docs check 2026-11-30:
+// Docs check 2026-12-07:
 // Z.ai API: https://docs.z.ai/api-reference/introduction
 // Z.ai chat completions: https://docs.z.ai/api-reference/introduction#call-examples
-// Gemini REST/keys/rate limits: https://aistudio.google.com/docs/text-generation, https://aistudio.google.com/docs/api-key, https://aistudio.google.com/docs/rate-limits
+// Gemini REST/keys/rate limits: https://ai.google.com/gemini-api/docs/text-generation, https://ai.google.com/gemini-api/docs/thinking
 // Vercel maxDuration: https://vercel.com/docs/functions/configuring-functions/duration
 
+import type { FactoryProvider } from "../types/novel.ts";
+
+export interface LlmGenerateOptions {
+  signal: AbortSignal;
+  timeoutMs: number;
+  systemInstruction?: string;
+  temperature?: number;
+  maxOutputTokens?: number;
+  thinkingBudget?: number;
+  responseMimeType?: string;
+}
+
 export interface LlmProvider {
-  generate(prompt: string, options: { signal: AbortSignal; timeoutMs: number }): Promise<string>;
+  generate(prompt: string, options: LlmGenerateOptions): Promise<string>;
+}
+
+export interface CloudProviderStatus {
+  geminiConfigured: boolean;
+  zaiApiConfigured: boolean;
+  geminiModel: string;
+  zaiModel: string;
+}
+
+export class LlmProviderError extends Error {
+  readonly status?: number;
+  readonly retryable: boolean;
+
+  constructor(message: string, options?: { status?: number; retryable?: boolean }) {
+    super(message);
+    this.name = "LlmProviderError";
+    this.status = options?.status;
+    this.retryable = options?.retryable ?? false;
+  }
 }
 
 function zaiApiBaseUrl(): string {
@@ -16,38 +47,108 @@ function geminiApiBaseUrl(): string {
   return (process.env.GEMINI_API_BASE_URL?.trim() || "https://generativelanguage.googleapis.com/v1beta").replace(/\/$/, "");
 }
 
-async function fetchWithRetry(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+export function getDefaultGeminiModel(): string {
+  return process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+}
+
+export function getDefaultZaiModel(): string {
+  return process.env.ZAI_MODEL?.trim() || "glm-5.3";
+}
+
+export function getCloudProviderStatus(): CloudProviderStatus {
+  return {
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    zaiApiConfigured: Boolean(process.env.ZAI_API_KEY?.trim()),
+    geminiModel: getDefaultGeminiModel(),
+    zaiModel: getDefaultZaiModel(),
+  };
+}
+
+export function resolveCloudProvider(provider: FactoryProvider): LlmProvider | null {
+  if (provider === "gemini") {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    return apiKey ? new GeminiLlmProvider(apiKey) : null;
+  }
+  if (provider === "zai-api") {
+    const apiKey = process.env.ZAI_API_KEY?.trim();
+    return apiKey ? new ZaiLlmProvider(apiKey) : null;
+  }
+  return null;
+}
+
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  options: { signal?: AbortSignal; timeoutMs: number }
+): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    if (options.signal?.aborted) {
+      throw new LlmProviderError("LLM request aborted", { retryable: false });
+    }
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(), options.timeoutMs);
+    const combinedSignal = options.signal
+      ? AbortSignal.any([options.signal, timeoutController.signal])
+      : timeoutController.signal;
+
     try {
-      const response = await fetch(url, { ...init, signal: controller.signal });
+      const response = await fetch(url, { ...init, signal: combinedSignal });
       if (response.status === 429 || response.status >= 500) {
-        lastError = new Error(`LLM HTTP ${response.status}`);
+        lastError = new LlmProviderError(`LLM HTTP ${response.status}`, {
+          status: response.status,
+          retryable: true,
+        });
       } else {
         return response;
       }
     } catch (error) {
+      if (options.signal?.aborted) {
+        throw new LlmProviderError("LLM request aborted", { retryable: false });
+      }
       lastError = error;
     } finally {
       clearTimeout(timer);
     }
-    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+
+    if (attempt < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+    }
   }
   throw lastError instanceof Error ? lastError : new Error("LLM request failed");
+}
+
+async function readErrorDetail(response: Response): Promise<string> {
+  try {
+    const payload = (await response.json()) as {
+      error?: { message?: string } | string;
+      message?: string;
+    };
+    if (typeof payload?.error === "string") return payload.error;
+    if (payload?.error?.message) return payload.error.message;
+    if (payload?.message) return payload.message;
+  } catch {
+    // Ignore non-JSON error bodies.
+  }
+  return "";
 }
 
 export class ZaiLlmProvider implements LlmProvider {
   private apiKey: string;
   private model: string;
-  constructor(apiKey: string, model = "glm-5.3") {
+
+  constructor(apiKey: string, model = getDefaultZaiModel()) {
     this.apiKey = apiKey;
     this.model = model;
   }
 
-  async generate(prompt: string, options: { signal: AbortSignal; timeoutMs: number }): Promise<string> {
-    void options.signal;
+  async generate(prompt: string, options: LlmGenerateOptions): Promise<string> {
+    const messages: Array<{ role: "system" | "user"; content: string }> = [];
+    if (options.systemInstruction?.trim()) {
+      messages.push({ role: "system", content: options.systemInstruction.trim() });
+    }
+    messages.push({ role: "user", content: prompt });
+
     const response = await fetchWithRetry(
       `${zaiApiBaseUrl()}/chat/completions`,
       {
@@ -58,16 +159,26 @@ export class ZaiLlmProvider implements LlmProvider {
         },
         body: JSON.stringify({
           model: this.model,
-          messages: [{ role: "user", content: prompt }],
+          messages,
           thinking: { type: "disabled" },
-          max_tokens: 8192,
-          temperature: 0.7,
+          max_tokens: options.maxOutputTokens ?? 8192,
+          temperature: options.temperature ?? 0.7,
         }),
       },
-      options.timeoutMs
+      { signal: options.signal, timeoutMs: options.timeoutMs }
     );
-    if (!response.ok) throw new Error(`Z.ai HTTP ${response.status}`);
-    const data = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+
+    if (!response.ok) {
+      const detail = await readErrorDetail(response);
+      throw new LlmProviderError(
+        detail ? `Z.ai HTTP ${response.status}: ${detail}` : `Z.ai HTTP ${response.status}`,
+        { status: response.status, retryable: response.status === 429 || response.status >= 500 }
+      );
+    }
+
+    const data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
+    };
     return data.choices?.[0]?.message?.content?.trim() ?? "";
   }
 }
@@ -75,14 +186,40 @@ export class ZaiLlmProvider implements LlmProvider {
 export class GeminiLlmProvider implements LlmProvider {
   private apiKey: string;
   private model: string;
-  constructor(apiKey: string, model = "gemini-2.5-flash") {
+
+  constructor(apiKey: string, model = getDefaultGeminiModel()) {
     this.apiKey = apiKey;
     this.model = model;
   }
 
-  async generate(prompt: string, options: { signal: AbortSignal; timeoutMs: number }): Promise<string> {
-    void options.signal;
+  async generate(prompt: string, options: LlmGenerateOptions): Promise<string> {
     const url = `${geminiApiBaseUrl()}/models/${encodeURIComponent(this.model)}:generateContent`;
+    const generationConfig: Record<string, unknown> = {
+      temperature: options.temperature ?? 0.7,
+      maxOutputTokens: options.maxOutputTokens ?? 16384,
+    };
+
+    if (options.responseMimeType) {
+      generationConfig.responseMimeType = options.responseMimeType;
+    }
+
+    if (this.model.startsWith("gemini-2.5")) {
+      generationConfig.thinkingConfig = {
+        thinkingBudget: options.thinkingBudget ?? 2048,
+      };
+    }
+
+    const body: Record<string, unknown> = {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig,
+    };
+
+    if (options.systemInstruction?.trim()) {
+      body.systemInstruction = {
+        parts: [{ text: options.systemInstruction.trim() }],
+      };
+    }
+
     const response = await fetchWithRetry(
       url,
       {
@@ -91,15 +228,52 @@ export class GeminiLlmProvider implements LlmProvider {
           "x-goog-api-key": this.apiKey,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.7, maxOutputTokens: 8192 },
-        }),
+        body: JSON.stringify(body),
       },
-      options.timeoutMs
+      { signal: options.signal, timeoutMs: options.timeoutMs }
     );
-    if (!response.ok) throw new Error(`Gemini HTTP ${response.status}`);
-    const data = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-    return data.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("").trim() ?? "";
+
+    if (!response.ok) {
+      const detail = await readErrorDetail(response);
+      throw new LlmProviderError(
+        detail ? `Gemini HTTP ${response.status}: ${detail}` : `Gemini HTTP ${response.status}`,
+        { status: response.status, retryable: response.status === 429 || response.status >= 500 }
+      );
+    }
+
+    const data = (await response.json()) as {
+      promptFeedback?: { blockReason?: string };
+      candidates?: Array<{
+        finishReason?: string;
+        content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+      }>;
+    };
+
+    if (data.promptFeedback?.blockReason) {
+      throw new LlmProviderError(`Gemini blocked prompt: ${data.promptFeedback.blockReason}`, {
+        retryable: false,
+      });
+    }
+
+    const candidate = data.candidates?.[0];
+    if (
+      candidate?.finishReason &&
+      ["SAFETY", "PROHIBITED_CONTENT", "RECITATION", "SPII", "BLOCKLIST"].includes(
+        candidate.finishReason
+      )
+    ) {
+      throw new LlmProviderError(`Gemini stopped response: ${candidate.finishReason}`, {
+        retryable: false,
+      });
+    }
+
+    const text =
+      candidate?.content?.parts
+        ?.filter((part) => !part.thought)
+        .map((part) => part.text ?? "")
+        .join("")
+        .trim() ?? "";
+
+    return text;
   }
 }

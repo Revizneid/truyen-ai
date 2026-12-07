@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isAdminOrWorkerAuthenticated } from "@/lib/auth";
 import { getFactoryOverviewFromStore } from "@/lib/factory-repo";
+import { getCloudProviderStatus } from "@/lib/llm-provider";
 
 export async function GET(req: Request) {
   if (!(await isAdminOrWorkerAuthenticated(req))) {
@@ -15,6 +16,9 @@ export async function GET(req: Request) {
     .filter((job) => !status || job.status === status)
     .filter((job) => !novelSlug || job.novelSlug === novelSlug)
     .slice(0, limit);
-  return NextResponse.json({ ...overview, jobs });
+  return NextResponse.json({
+    ...overview,
+    jobs,
+    cloudProviders: getCloudProviderStatus(),
+  });
 }
-

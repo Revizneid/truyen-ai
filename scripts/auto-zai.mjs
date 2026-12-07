@@ -10,8 +10,7 @@ const DEFAULT_CHAT_URL =
 const DEFAULT_SLUG = "vox-famiglia";
 
 const ZAI_DOM = {
-  assistantCandidates:
-    '[data-message-author-role="assistant"], .markdown-prose, [class*="assistant"]',
+  assistantCandidates: '[data-message-author-role="assistant"], .chat-assistant, [class*="assistant"]',
   stopButton:
     'button[aria-label*="Stop" i], button[aria-label*="Dừng" i], button[aria-label*="Ngừng" i], button[data-state="loading"], [class*="stop"]',
   loginText: /đăng nhập|login required|session (expired|invalid)|phiên đăng nhập|hết phiên/i,
@@ -79,8 +78,78 @@ function resolveCdpEndpoint(explicitUrl) {
   return "http://127.0.0.1:9222";
 }
 
-function parseChapterOutput(rawText, fallbackNumber, isPublished) {
+function normalizeZaiChapterMarkdown(rawText, expectedNumber) {
   const cleaned = rawText.replace(/\r\n/g, "\n").trim();
+  if (!cleaned) return "";
+
+  const lines = cleaned.split("\n");
+  const headingRe =
+    /^\s*(?:#{1,3}\s*)?(?:chương|chuong)\s+(\d+)\s*[:.\-–—]\s*(.+)$/i;
+
+  let headingIdx = -1;
+  let parsedNum = expectedNumber;
+  let parsedTitle = "";
+
+  const scanLimit = Math.min(lines.length, 40);
+  for (let i = 0; i < scanLimit; i++) {
+    const m = lines[i].trim().match(headingRe);
+    if (!m) continue;
+    const n = Number(m[1]);
+    if (n === expectedNumber || headingIdx === -1) {
+      headingIdx = i;
+      parsedNum = Number.isFinite(n) && n > 0 ? n : expectedNumber;
+      parsedTitle = m[2].trim();
+      if (n === expectedNumber) break;
+    }
+  }
+
+  const sliced = headingIdx >= 0 ? lines.slice(headingIdx) : lines;
+  if (headingIdx >= 0 && parsedTitle) {
+    sliced[0] = `# Chương ${parsedNum}: ${parsedTitle}`;
+  }
+
+  // Strip trailing Z.ai Generated files widget text if present.
+  while (sliced.length > 0) {
+    const tail = sliced[sliced.length - 1].trim();
+    if (
+      !tail ||
+      /^(Generated files|Save to Cloud|·\s*md|\d+)$/.test(tail) &&
+        sliced.slice(-5).some((l) => l.trim() === "Generated files")
+    ) {
+      sliced.pop();
+    } else {
+      break;
+    }
+  }
+
+  return sliced.join("\n").trim();
+}
+
+function parseZaiSummaryOutput(rawText) {
+  const trimmed = rawText.trim();
+  if (!trimmed) return { summary: "", keyEvents: "", characterStates: "" };
+  try {
+    const fence = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    const candidate = fence ? fence[1].trim() : trimmed;
+    const first = candidate.indexOf("{");
+    const last = candidate.lastIndexOf("}");
+    const jsonSlice = first >= 0 && last > first ? candidate.slice(first, last + 1) : candidate;
+    const parsed = JSON.parse(jsonSlice);
+    if (parsed && typeof parsed === "object" && typeof parsed.summary === "string") {
+      return {
+        summary: parsed.summary.trim(),
+        keyEvents: typeof parsed.keyEvents === "string" ? parsed.keyEvents.trim() : "",
+        characterStates: typeof parsed.characterStates === "string" ? parsed.characterStates.trim() : "",
+      };
+    }
+  } catch {
+    // Fallback to plain-text summary
+  }
+  return { summary: trimmed, keyEvents: "", characterStates: "" };
+}
+
+function parseChapterOutput(rawText, fallbackNumber, isPublished) {
+  const cleaned = normalizeZaiChapterMarkdown(rawText, fallbackNumber);
   if (!cleaned) return null;
 
   const lines = cleaned.split("\n");
@@ -129,10 +198,36 @@ function parseChapterOutput(rawText, fallbackNumber, isPublished) {
 
 async function getLatestAssistantText(page) {
   return page.evaluate((assistantCandidates) => {
+    const extractProse = (node) => {
+      if (!node) return "";
+      const container =
+        node.querySelector("#response-content-container > .markdown-prose") ||
+        node.querySelector(".markdown-prose") ||
+        node;
+      if (container.children.length > 0) {
+        const parts = [];
+        for (const child of Array.from(container.children)) {
+          if (child.matches(".toolCallTrace, .not-prose, button")) continue;
+          const text = (child.innerText || child.textContent || "").trim();
+          if (text) parts.push(text);
+        }
+        if (parts.length > 0) return parts.join("\n\n");
+      }
+      return (container.innerText || container.textContent || "").trim();
+    };
+
     const explicit = Array.from(document.querySelectorAll('[data-message-author-role="assistant"]'))
-      .map((node) => (node.innerText || node.textContent || "").trim())
+      .map(extractProse)
       .filter((text) => text.length > 0);
     if (explicit.length > 0) return explicit[explicit.length - 1];
+
+    const chatAssistants = Array.from(document.querySelectorAll(".chat-assistant"));
+    if (chatAssistants.length > 0) {
+      const lastNode = chatAssistants[chatAssistants.length - 1];
+      const extracted = extractProse(lastNode);
+      if (extracted) return extracted;
+      return (lastNode.innerText || lastNode.textContent || "").trim();
+    }
 
     const candidates = Array.from(document.querySelectorAll(assistantCandidates));
     const texts = candidates
@@ -140,6 +235,20 @@ async function getLatestAssistantText(page) {
       .filter((text) => text.length > 0);
     return texts.length > 0 ? texts[texts.length - 1] : "";
   }, ZAI_DOM.assistantCandidates);
+}
+
+async function isZaiGenerating(page) {
+  return page.evaluate((stopSelector) => {
+    const sendBtn = document.querySelector("#send-message-button");
+    if (sendBtn) {
+      const aria = (sendBtn.getAttribute("aria-label") || "").trim();
+      if (aria && !/^send message$/i.test(aria)) {
+        return true;
+      }
+    }
+    const stopNodes = Array.from(document.querySelectorAll(stopSelector));
+    return stopNodes.some((node) => node.offsetParent !== null);
+  }, ZAI_DOM.stopButton);
 }
 
 async function waitForZaiResponse(page, previousText, timeoutMs = 300_000) {
@@ -151,6 +260,7 @@ async function waitForZaiResponse(page, previousText, timeoutMs = 300_000) {
   while (Date.now() - start < timeoutMs) {
     await page.waitForTimeout(1500);
     const currentText = await getLatestAssistantText(page);
+    const generating = await isZaiGenerating(page);
 
     if (ZAI_DOM.loginText.test(currentText)) {
       throw new Error("LOGIN_REQUIRED: Phiên Z.ai đã hết hạn hoặc yêu cầu đăng nhập.");
@@ -159,7 +269,12 @@ async function waitForZaiResponse(page, previousText, timeoutMs = 300_000) {
       throw new Error("RATE_LIMITED: Z.ai đang giới hạn yêu cầu.");
     }
 
-    if (currentText && currentText !== lastText) {
+    if (generating) {
+      if (currentText && currentText !== lastText) {
+        lastText = currentText;
+      }
+      stableSince = Date.now();
+    } else if (currentText && currentText !== lastText) {
       lastText = currentText;
       stableSince = Date.now();
     } else if (
@@ -280,11 +395,15 @@ async function runWatch(args) {
     const context = browser.contexts()[0];
     if (!context) throw new Error("CDP_UNAVAILABLE: No open Chrome browser context found.");
 
-    let page = context.pages().find((p) => p.url().startsWith(args.chatUrl)) || context.pages()[0];
+    let page = context.pages().find((p) => p.url().startsWith(args.chatUrl));
     if (!page) page = await context.newPage();
     if (!page.url().startsWith(args.chatUrl)) {
       console.log(`Opening ${args.chatUrl}...`);
       await page.goto(args.chatUrl, { waitUntil: "domcontentloaded" });
+      await page.waitForTimeout(2000);
+    }
+    if (page.url().includes("/auth")) {
+      throw new Error("LOGIN_REQUIRED: Z.ai chuyển hướng tới trang đăng nhập.");
     }
 
     while (!stopping && (args.maxJobs === 0 || processed < args.maxJobs)) {
@@ -297,7 +416,10 @@ async function runWatch(args) {
       );
 
       if (!claim?.job) {
-        if (args.once) break;
+        if (args.once) {
+          console.log("[worker] No claimable job right now.");
+          break;
+        }
         await new Promise((resolve) => setTimeout(resolve, args.pollSeconds * 1000));
         continue;
       }
@@ -318,24 +440,32 @@ async function runWatch(args) {
         const beforeText = await getLatestAssistantText(page);
         await sendZaiPrompt(page, activeJob.promptUsed);
         console.log("Waiting for Z.ai chapter response...");
-        const chapterText = await waitForZaiResponse(page, beforeText, args.timeoutMs);
+        const rawChapterText = await waitForZaiResponse(page, beforeText, args.timeoutMs);
+        const chapterText = normalizeZaiChapterMarkdown(rawChapterText, activeJob.targetChapter);
 
         const summaryBefore = await getLatestAssistantText(page);
         await sendZaiPrompt(
           page,
-          `Hãy tóm tắt chương vừa viết trong 150–250 chữ tiếng Việt. Chỉ trả về phần tóm tắt, không thêm lời chào hoặc giải thích.`
+          `Hãy trích xuất trí nhớ chương vừa viết và trả về DUY NHẤT JSON hợp lệ (không thêm lời chào hay giải thích): {"summary":"Tóm tắt 160-240 ký tự tiếng Việt","keyEvents":"2-4 sự kiện/manh mối chính","characterStates":"Trạng thái/vị trí/lời hứa nhân vật cuối chương"}.`
         );
         console.log("Waiting for Z.ai summary response...");
-        const summary = await waitForZaiResponse(page, summaryBefore, args.timeoutMs);
+        const rawSummary = await waitForZaiResponse(page, summaryBefore, args.timeoutMs);
+        const structuredSummary = parseZaiSummaryOutput(rawSummary);
 
         const submit = await workerRequest(
           args.apiBase,
           token,
           "POST",
           `/api/worker/factory/jobs/${activeJob.id}/submit`,
-          { workerId, content: chapterText, summary }
+          {
+            workerId,
+            content: chapterText,
+            summary: structuredSummary.summary,
+            keyEvents: structuredSummary.keyEvents,
+            characterStates: structuredSummary.characterStates,
+          }
         );
-        console.log(`[worker] Submitted job ${activeJob.id}: ${submit.status}.`);
+        console.log(`[worker] Submitted job ${activeJob.id}: ${submit.status} (qaScore=${submit.qaScore ?? "n/a"}).`);
         processed += 1;
         activeJob = null;
       } catch (error) {
@@ -359,6 +489,8 @@ async function runWatch(args) {
   } finally {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     await releaseActiveJob();
+    // On connectOverCDP, browser.close() only disconnects the CDP client so Node exits cleanly.
+    await browser.close().catch(() => {});
   }
 }
 
@@ -404,15 +536,17 @@ async function main() {
           throw new Error("No open Chrome browser context found.");
         }
 
-        let page =
-          context.pages().find((p) => p.url().startsWith(args.chatUrl)) ||
-          context.pages()[0];
+        let page = context.pages().find((p) => p.url().startsWith(args.chatUrl));
         if (!page) {
           page = await context.newPage();
         }
         if (!page.url().startsWith(args.chatUrl)) {
           console.log(`Opening ${args.chatUrl}...`);
           await page.goto(args.chatUrl, { waitUntil: "domcontentloaded" });
+          await page.waitForTimeout(2000);
+        }
+        if (page.url().includes("/auth")) {
+          throw new Error("LOGIN_REQUIRED: Z.ai chuyển hướng tới trang đăng nhập.");
         }
 
         for (let i = 0; i < args.count; i++) {

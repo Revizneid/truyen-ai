@@ -1,8 +1,10 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
 import { upsertFactoryPipelineDb } from "@/lib/factory-repo";
-import type { FactoryPipeline } from "@/types/novel";
+import type { FactoryPipeline, FactoryProvider } from "@/types/novel";
+
+const VALID_PROVIDERS: readonly FactoryProvider[] = ["zai-web", "zai-api", "gemini"];
 
 export async function POST(req: Request) {
   if (!(await isAdminAuthenticated())) {
@@ -15,26 +17,33 @@ export async function POST(req: Request) {
     );
   }
   try {
-    const body = (await req.json()) as Omit<FactoryPipeline, "updatedAt">;
+    const body = (await req.json()) as Omit<FactoryPipeline, "updatedAt"> & {
+      syncPendingRunner?: boolean;
+    };
     if (!body?.novelSlug) {
       return NextResponse.json({ error: "Missing novelSlug" }, { status: 400 });
     }
-    await upsertFactoryPipelineDb({
-      novelSlug: body.novelSlug,
-      enabled: Boolean(body.enabled),
-      provider: body.provider || "zai-web",
-      chatUrl: body.chatUrl ?? "",
-      autoPublish: body.autoPublish ?? false,
-      publishIntervalHours: Number(body.publishIntervalHours) || 0,
-      publishTimeLocal: typeof body.publishTimeLocal === "string" ? body.publishTimeLocal : "20:00",
-      minWords: Number(body.minWords) || 1500,
-      maxWords: Number(body.maxWords) || 4000,
-    });
-    return NextResponse.json({ ok: true });
+    const provider: FactoryProvider = VALID_PROVIDERS.includes(body.provider)
+      ? body.provider
+      : "zai-web";
+
+    const result = await upsertFactoryPipelineDb(
+      {
+        novelSlug: body.novelSlug,
+        enabled: Boolean(body.enabled),
+        provider,
+        chatUrl: body.chatUrl ?? "",
+        autoPublish: body.autoPublish ?? false,
+        publishIntervalHours: Number(body.publishIntervalHours) || 0,
+        publishTimeLocal: typeof body.publishTimeLocal === "string" ? body.publishTimeLocal : "20:00",
+        minWords: Number(body.minWords) || 1500,
+        maxWords: Number(body.maxWords) || 4000,
+      },
+      { syncPendingRunner: Boolean(body.syncPendingRunner) }
+    );
+    return NextResponse.json({ ok: true, updatedPendingJobs: result.updatedPendingJobs });
   } catch (err) {
     console.error("POST /api/admin/factory/pipeline failed:", err);
     return NextResponse.json({ error: "Database error" }, { status: 500 });
   }
 }
-
-

@@ -10,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import type {
@@ -20,6 +21,13 @@ import type {
   Novel,
   StoryBible,
 } from "@/types/novel";
+
+interface CloudProvidersInfo {
+  geminiConfigured: boolean;
+  zaiApiConfigured: boolean;
+  geminiModel: string;
+  zaiModel: string;
+}
 
 interface FactoryPanelProps {
   novels: Novel[];
@@ -57,6 +65,9 @@ export function FactoryPanel({
   const [pipelines, setPipelines] = useState<FactoryPipeline[]>([]);
   const [jobs, setJobs] = useState<FactoryJob[]>([]);
   const [summaries, setSummaries] = useState<ChapterSummary[]>([]);
+  const [cloudProviders, setCloudProviders] = useState<CloudProvidersInfo | null>(null);
+  const [cloudRunning, setCloudRunning] = useState(false);
+  const [memorySyncing, setMemorySyncing] = useState(false);
 
   // Form states for selected novel
   const [enabled, setEnabled] = useState(false);
@@ -86,11 +97,15 @@ export function FactoryPanel({
     title: string;
     content: string[];
     summary: string;
+    keyEvents: string;
+    characterStates: string;
     qaJson: unknown;
   } | null>(null);
 
   const [sumChapter, setSumChapter] = useState(1);
   const [sumText, setSumText] = useState("");
+  const [sumKeyEvents, setSumKeyEvents] = useState("");
+  const [sumCharacterStates, setSumCharacterStates] = useState("");
 
   const [scheduleDays, setScheduleDays] = useState<Array<{
     date: string;
@@ -113,8 +128,10 @@ export function FactoryPanel({
     nextBibles: StoryBible[]
   ) => {
     const p = nextPipelines.find((x) => x.novelSlug === slug);
+    const nextProvider = p?.provider ?? "zai-web";
     setEnabled(p?.enabled ?? false);
-    setProvider(p?.provider ?? "zai-web");
+    setProvider(nextProvider);
+    setEnqueueRunner(nextProvider === "zai-web" ? "local" : "cloud");
     setChatUrl(
       p?.chatUrl ??
         (slug === "vox-famiglia"
@@ -149,6 +166,7 @@ export function FactoryPanel({
         pipelines: FactoryPipeline[];
         jobs: FactoryJob[];
         summaries: ChapterSummary[];
+        cloudProviders?: CloudProvidersInfo;
       };
       const nextBibles = data.bibles ?? [];
       const nextPipelines = data.pipelines ?? [];
@@ -156,6 +174,7 @@ export function FactoryPanel({
       setPipelines(nextPipelines);
       setJobs(data.jobs ?? []);
       setSummaries(data.summaries ?? []);
+      if (data.cloudProviders) setCloudProviders(data.cloudProviders);
       syncFormForNovel(selectedSlug, nextPipelines, nextBibles);
       void loadSchedule(selectedSlug);
     } finally {
@@ -195,6 +214,7 @@ export function FactoryPanel({
             pipelines: FactoryPipeline[];
             jobs: FactoryJob[];
             summaries: ChapterSummary[];
+            cloudProviders?: CloudProvidersInfo;
           } | null
         ) => {
           if (!active || !data) return;
@@ -204,6 +224,7 @@ export function FactoryPanel({
           setPipelines(nextPipelines);
           setJobs(data.jobs ?? []);
           setSummaries(data.summaries ?? []);
+          if (data.cloudProviders) setCloudProviders(data.cloudProviders);
           syncFormForNovel(selectedSlug, nextPipelines, nextBibles);
           void loadSchedule(selectedSlug);
         }
@@ -248,10 +269,16 @@ export function FactoryPanel({
           publishIntervalHours,
           minWords,
           maxWords,
+          syncPendingRunner: true,
         }),
       });
+      const data = (await res.json().catch(() => ({}))) as { updatedPendingJobs?: number };
       if (res.ok) {
-        onNotice("Đã lưu cấu hình Pipeline.");
+        const syncedNote =
+          data.updatedPendingJobs && data.updatedPendingJobs > 0
+            ? ` (đã đồng bộ ${data.updatedPendingJobs} job chờ sang ${provider === "zai-web" ? "Local" : "Cloud"})`
+            : "";
+        onNotice(`Đã lưu cấu hình Pipeline${syncedNote}.`);
         await loadFactory();
       } else {
         onNotice("Không thể lưu Pipeline.");
@@ -340,6 +367,114 @@ export function FactoryPanel({
     await loadFactory();
   };
 
+  const handleSwitchJobRunner = async (id: number, runner: "local" | "cloud") => {
+    setSaving(true);
+    try {
+      const res = await fetch("/api/admin/factory/jobs", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, runner }),
+      });
+      if (res.ok) {
+        await loadFactory();
+        onNotice(`Đã chuyển Job #${id} sang runner ${runner === "cloud" ? "Cloud" : "Local"}.`);
+      } else {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        onNotice(data.error || "Không thể đổi runner cho job.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRunCloudNow = async () => {
+    if (!dbConnected || !selectedSlug) {
+      onNotice("Cần kết nối PostgreSQL và chọn truyện để chạy Cloud AI.");
+      return;
+    }
+    setCloudRunning(true);
+    try {
+      const targetProvider =
+        provider === "gemini" || provider === "zai-api"
+          ? provider
+          : cloudProviders?.geminiConfigured
+            ? "gemini"
+            : "zai-api";
+      const res = await fetch("/api/admin/factory/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          novelSlug: selectedSlug,
+          provider: targetProvider,
+          autoEnqueue: true,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        targetChapter?: number;
+        status?: string;
+        qaScore?: number;
+        providerUsed?: string;
+      };
+      if (!res.ok || !data.ok) {
+        onNotice(data.error || "Không thể chạy Cloud AI.");
+        await loadFactory();
+        return;
+      }
+      await loadFactory();
+      onNotice(
+        `Đã chạy ${data.providerUsed === "gemini" ? "Gemini API" : "Z.ai API"} cho Chương ${data.targetChapter}: ${data.status} (QA ${data.qaScore ?? "-"}).`
+      );
+    } finally {
+      setCloudRunning(false);
+    }
+  };
+
+  const handleSyncMemoryWithCloud = async () => {
+    if (!dbConnected || !selectedSlug) {
+      onNotice("Cần kết nối PostgreSQL để đồng bộ trí nhớ AI.");
+      return;
+    }
+    setMemorySyncing(true);
+    try {
+      const targetProvider =
+        provider === "gemini" || provider === "zai-api" ? provider : undefined;
+      const res = await fetch("/api/admin/factory/sync-memory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          novelSlug: selectedSlug,
+          provider: targetProvider,
+          maxMissingChapters: 5,
+          syncBible: true,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        providerUsed?: string;
+        summariesCreated?: number;
+        processedChapters?: number[];
+        bibleUpdated?: boolean;
+      };
+      if (!res.ok || !data.ok) {
+        onNotice(data.error || "Không thể đồng bộ trí nhớ bằng Cloud AI.");
+        return;
+      }
+      await loadFactory();
+      const chNote =
+        data.processedChapters && data.processedChapters.length > 0
+          ? `tóm tắt Chương ${data.processedChapters.join(", ")}`
+          : "không có chương mới thiếu tóm tắt";
+      onNotice(
+        `Đã đồng bộ bằng ${data.providerUsed === "gemini" ? "Gemini" : "Z.ai API"}: ${chNote}${data.bibleUpdated ? " + cập nhật Story Bible" : ""}.`
+      );
+    } finally {
+      setMemorySyncing(false);
+    }
+  };
+
   const handleAddSummary = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sumText.trim() || !dbConnected) return;
@@ -352,12 +487,14 @@ export function FactoryPanel({
           novelSlug: selectedSlug,
           chapterNumber: sumChapter,
           summary: sumText.trim(),
-          keyEvents: "",
-          characterStates: "",
+          keyEvents: sumKeyEvents.trim(),
+          characterStates: sumCharacterStates.trim(),
         }),
       });
       if (res.ok) {
         setSumText("");
+        setSumKeyEvents("");
+        setSumCharacterStates("");
         onNotice(`Đã lưu tóm tắt Chương ${sumChapter}.`);
         await loadFactory();
       }
@@ -414,10 +551,17 @@ export function FactoryPanel({
         };
       };
       if (data.draft) {
+        const qaObj =
+          data.draft.qaJson && typeof data.draft.qaJson === "object"
+            ? (data.draft.qaJson as Record<string, unknown>)
+            : {};
         setDraftEditor({
           title: data.draft.title,
           content: data.draft.content,
           summary: data.draft.summary,
+          keyEvents: typeof qaObj.keyEvents === "string" ? qaObj.keyEvents : "",
+          characterStates:
+            typeof qaObj.characterStates === "string" ? qaObj.characterStates : "",
           qaJson: data.draft.qaJson,
         });
       }
@@ -437,6 +581,8 @@ export function FactoryPanel({
         body.title = draftEditor.title;
         body.content = draftEditor.content;
         body.summary = draftEditor.summary;
+        body.keyEvents = draftEditor.keyEvents;
+        body.characterStates = draftEditor.characterStates;
       }
 
       const res = await fetch(`/api/admin/factory/jobs/${jobId}/draft`, {
@@ -558,7 +704,7 @@ export function FactoryPanel({
           </select>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             type="number"
             min={1}
@@ -585,8 +731,54 @@ export function FactoryPanel({
             <Play className="h-3.5 w-3.5" />
             <span>Đặt hàng {enqueueCount} chương</span>
           </button>
+          <button
+            type="button"
+            disabled={
+              cloudRunning ||
+              saving ||
+              !selectedSlug ||
+              (!cloudProviders?.geminiConfigured && !cloudProviders?.zaiApiConfigured)
+            }
+            onClick={handleRunCloudNow}
+            title="Sinh ngay 1 chương bằng Gemini API / Z.ai API"
+            className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-page px-3.5 py-2 font-medium text-ink hover:bg-surface disabled:opacity-50 cursor-pointer"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>
+              {cloudRunning
+                ? "Đang chạy Cloud AI..."
+                : provider === "gemini" || (provider === "zai-web" && cloudProviders?.geminiConfigured)
+                  ? "Chạy ngay (Gemini)"
+                  : "Chạy ngay (Z.ai API)"}
+            </span>
+          </button>
         </div>
       </div>
+
+      {cloudProviders && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-surface/60 px-4 py-2.5 text-[11px] text-muted">
+          <div className="flex flex-wrap items-center gap-3">
+            <span>
+              Gemini API:{" "}
+              <strong className="text-ink">
+                {cloudProviders.geminiConfigured
+                  ? `Sẵn sàng (${cloudProviders.geminiModel})`
+                  : "Chưa cấu hình GEMINI_API_KEY"}
+              </strong>
+            </span>
+            <span>·</span>
+            <span>
+              Z.ai API:{" "}
+              <strong className="text-ink">
+                {cloudProviders.zaiApiConfigured
+                  ? `Sẵn sàng (${cloudProviders.zaiModel})`
+                  : "Chưa cấu hình ZAI_API_KEY"}
+              </strong>
+            </span>
+          </div>
+          <span>Đổi nguồn AI tự đồng bộ Story Bible + tóm tắt 6 chương + 6 đoạn kết nối mạch.</span>
+        </div>
+      )}
 
       {/* Pipeline & Story Bible Grid */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -615,7 +807,11 @@ export function FactoryPanel({
               <label className="mb-1 block text-muted">Nguồn AI</label>
               <select
                 value={provider}
-                onChange={(e) => setProvider(e.target.value as FactoryProvider)}
+                onChange={(e) => {
+                  const next = e.target.value as FactoryProvider;
+                  setProvider(next);
+                  setEnqueueRunner(next === "zai-web" ? "local" : "cloud");
+                }}
                 className="w-full rounded-md border border-hairline bg-page px-2.5 py-2 text-ink"
               >
                 <option value="zai-web">Z.ai Web (Chrome)</option>
@@ -752,7 +948,20 @@ export function FactoryPanel({
 
           <div>
             <label className="mb-1 block text-muted">
-              Bối cảnh & Mạch cốt truyện
+              Bối cảnh & Quy tắc thế giới (World Rules)
+            </label>
+            <textarea
+              rows={2}
+              value={worldRules}
+              onChange={(e) => setWorldRules(e.target.value)}
+              placeholder="Luật thế giới, hệ thống sức mạnh, địa danh, tổ chức và mốc thời gian cố định..."
+              className="w-full rounded-md border border-hairline bg-page px-3 py-1.5 text-ink"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-muted">
+              Mạch cốt truyện
             </label>
             <textarea
               rows={3}
@@ -763,14 +972,34 @@ export function FactoryPanel({
             />
           </div>
 
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-page px-4 py-2 font-medium text-ink hover:bg-surface cursor-pointer"
-          >
-            <Check className="h-3.5 w-3.5" />
-            <span>Lưu Story Bible</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-page px-4 py-2 font-medium text-ink hover:bg-surface cursor-pointer"
+            >
+              <Check className="h-3.5 w-3.5" />
+              <span>Lưu Story Bible</span>
+            </button>
+            <button
+              type="button"
+              disabled={
+                memorySyncing ||
+                saving ||
+                !selectedSlug ||
+                (!cloudProviders?.geminiConfigured && !cloudProviders?.zaiApiConfigured)
+              }
+              onClick={handleSyncMemoryWithCloud}
+              className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-surface px-3.5 py-2 font-medium text-ink hover:bg-page disabled:opacity-50 cursor-pointer"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>
+                {memorySyncing
+                  ? "Đang đồng bộ trí nhớ..."
+                  : "Đồng bộ Bible & tóm tắt (AI)"}
+              </span>
+            </button>
+          </div>
         </form>
       </div>
 
@@ -843,6 +1072,21 @@ export function FactoryPanel({
                           ? "Xem bản nháp QA"
                           : "Xem prompt"}
                     </button>
+                    {(job.status === "pending" || job.status === "failed") && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() =>
+                          handleSwitchJobRunner(
+                            job.id,
+                            job.runner === "cloud" ? "local" : "cloud"
+                          )
+                        }
+                        className="rounded border border-hairline px-2 py-1 text-[11px] text-muted hover:text-ink disabled:opacity-50 cursor-pointer"
+                      >
+                        {job.runner === "cloud" ? "Đổi sang Local" : "Đổi sang Cloud"}
+                      </button>
+                    )}
                     {job.status === "failed" && (
                       <button
                         type="button"
@@ -910,6 +1154,28 @@ export function FactoryPanel({
                               maxLength={5000}
                               className="w-full rounded border border-hairline bg-page px-3 py-2 text-sm text-ink"
                             />
+                          </div>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <div>
+                              <label className="mb-1 block text-[11px] text-muted">Sự kiện chính (Key Events)</label>
+                              <textarea
+                                value={draftEditor.keyEvents}
+                                onChange={(e) => setDraftEditor({ ...draftEditor, keyEvents: e.target.value })}
+                                rows={2}
+                                maxLength={2000}
+                                className="w-full rounded border border-hairline bg-page px-3 py-2 text-xs text-ink"
+                              />
+                            </div>
+                            <div>
+                              <label className="mb-1 block text-[11px] text-muted">Trạng thái nhân vật (Character States)</label>
+                              <textarea
+                                value={draftEditor.characterStates}
+                                onChange={(e) => setDraftEditor({ ...draftEditor, characterStates: e.target.value })}
+                                rows={2}
+                                maxLength={2000}
+                                className="w-full rounded border border-hairline bg-page px-3 py-2 text-xs text-ink"
+                              />
+                            </div>
                           </div>
                           <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap rounded border border-hairline bg-page p-2 text-[10px] text-muted">
                             Điểm/lý do QA: {JSON.stringify(draftEditor.qaJson)}
@@ -979,40 +1245,74 @@ export function FactoryPanel({
           </h3>
         </div>
 
-        <form onSubmit={handleAddSummary} className="mb-4 flex flex-col gap-2 sm:flex-row">
-          <input
-            type="number"
-            min={1}
-            value={sumChapter}
-            onChange={(e) => setSumChapter(Number(e.target.value))}
-            className="w-24 rounded-md border border-hairline bg-page px-3 py-1.5 font-mono text-ink"
-            placeholder="Ch."
-          />
-          <input
-            type="text"
-            value={sumText}
-            onChange={(e) => setSumText(e.target.value)}
-            placeholder="Tóm tắt ngắn gọn diễn biến chính của chương..."
-            className="flex-1 rounded-md border border-hairline bg-page px-3 py-1.5 text-ink"
-          />
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center justify-center gap-1 rounded-md border border-hairline bg-page px-3.5 py-1.5 font-medium text-ink hover:bg-surface cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Lưu tóm tắt</span>
-          </button>
+        <form onSubmit={handleAddSummary} className="mb-4 space-y-2">
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="number"
+              min={1}
+              value={sumChapter}
+              onChange={(e) => setSumChapter(Number(e.target.value))}
+              className="w-24 rounded-md border border-hairline bg-page px-3 py-1.5 font-mono text-ink"
+              placeholder="Ch."
+            />
+            <input
+              type="text"
+              value={sumText}
+              onChange={(e) => setSumText(e.target.value)}
+              placeholder="Tóm tắt ngắn gọn diễn biến chính của chương..."
+              className="flex-1 rounded-md border border-hairline bg-page px-3 py-1.5 text-ink"
+            />
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center justify-center gap-1 rounded-md border border-hairline bg-page px-3.5 py-1.5 font-medium text-ink hover:bg-surface cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Lưu tóm tắt</span>
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <input
+              type="text"
+              value={sumKeyEvents}
+              onChange={(e) => setSumKeyEvents(e.target.value)}
+              placeholder="Sự kiện/manh mối chính (tuỳ chọn)..."
+              className="rounded-md border border-hairline bg-page px-3 py-1.5 text-ink"
+            />
+            <input
+              type="text"
+              value={sumCharacterStates}
+              onChange={(e) => setSumCharacterStates(e.target.value)}
+              placeholder="Trạng thái nhân vật cuối chương (tuỳ chọn)..."
+              className="rounded-md border border-hairline bg-page px-3 py-1.5 text-ink"
+            />
+          </div>
         </form>
 
         {novelSummaries.length > 0 && (
           <ul className="divide-y divide-hairline rounded border border-hairline bg-page">
             {novelSummaries.map((s) => (
-              <li key={s.chapterNumber} className="p-3">
-                <span className="font-mono font-semibold text-ink">
-                  Chương {s.chapterNumber}:
-                </span>{" "}
-                <span className="text-muted">{s.summary}</span>
+              <li key={s.chapterNumber} className="space-y-1 p-3">
+                <div>
+                  <span className="font-mono font-semibold text-ink">
+                    Chương {s.chapterNumber}:
+                  </span>{" "}
+                  <span className="text-muted">{s.summary}</span>
+                </div>
+                {(s.keyEvents || s.characterStates) && (
+                  <div className="text-[11px] text-muted/90">
+                    {s.keyEvents && (
+                      <div>
+                        <span className="font-medium text-ink">Sự kiện:</span> {s.keyEvents}
+                      </div>
+                    )}
+                    {s.characterStates && (
+                      <div>
+                        <span className="font-medium text-ink">Nhân vật:</span> {s.characterStates}
+                      </div>
+                    )}
+                  </div>
+                )}
               </li>
             ))}
           </ul>
