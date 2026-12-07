@@ -48,6 +48,7 @@ export async function POST(req: Request) {
         plannedChapters: Math.max(0, Math.floor(Number(body.plannedChapters) || 0)),
         structureTemplate:
           typeof body.structureTemplate === "string" ? body.structureTemplate.trim() : "",
+        enableCritic: Boolean(body.enableCritic),
       },
       { syncPendingRunner: Boolean(body.syncPendingRunner) }
     );

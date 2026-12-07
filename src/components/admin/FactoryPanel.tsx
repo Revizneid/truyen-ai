@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Save,
   Settings2,
+  ShieldCheck,
   Sparkles,
   Square,
   Terminal,
@@ -32,12 +33,14 @@ import {
 import type {
   ChapterBlueprint,
   ChapterSummary,
+  ContinuityCriticReport,
   DraftRevisionSnapshot,
   FactoryJob,
   FactoryPipeline,
   FactoryProductionMode,
   FactoryProvider,
   Novel,
+  NovelStatus,
   StoryBible,
 } from "@/types/novel";
 
@@ -57,6 +60,7 @@ interface FactoryPanelProps {
   dbConnected: boolean;
   onNotice: (msg: string) => void;
   onNovelCreated?: (novel: Novel) => void;
+  onNovelStatusChange?: (slug: string, status: NovelStatus) => void;
 }
 
 type FactorySubTab = "jobs" | "planner" | "memory" | "keys" | "settings";
@@ -103,6 +107,7 @@ export function FactoryPanel({
   dbConnected,
   onNotice,
   onNovelCreated,
+  onNovelStatusChange,
 }: FactoryPanelProps) {
   const defaultSlug = useMemo(
     () =>
@@ -157,6 +162,7 @@ export function FactoryPanel({
     useState<FactoryProductionMode>("economy");
   const [plannedChapters, setPlannedChapters] = useState(0);
   const [structureTemplate, setStructureTemplate] = useState("");
+  const [enableCritic, setEnableCritic] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
 
   // Batch runner states
@@ -171,6 +177,7 @@ export function FactoryPanel({
   const [plotOutline, setPlotOutline] = useState("");
   const [styleGuide, setStyleGuide] = useState("");
   const [currentArc, setCurrentArc] = useState("");
+  const [loreGlossary, setLoreGlossary] = useState("");
   const [targetWords, setTargetWords] = useState(2500);
 
   const [enqueueCount, setEnqueueCount] = useState(1);
@@ -178,6 +185,7 @@ export function FactoryPanel({
   const [draftLoadingId, setDraftLoadingId] = useState<number | null>(null);
   const [draftActionId, setDraftActionId] = useState<number | null>(null);
   const [polishingId, setPolishingId] = useState<number | null>(null);
+  const [criticLoadingId, setCriticLoadingId] = useState<number | null>(null);
   const [polishInstruction, setPolishInstruction] = useState("");
   const [draftNote, setDraftNote] = useState("");
   const [draftContext, setDraftContext] = useState<{
@@ -240,6 +248,7 @@ export function FactoryPanel({
     setProductionMode(p?.productionMode ?? "economy");
     setPlannedChapters(p?.plannedChapters ?? 0);
     setStructureTemplate(p?.structureTemplate ?? "");
+    setEnableCritic(Boolean(p?.enableCritic));
 
     const b = nextBibles.find((x) => x.novelSlug === slug);
     setWorldRules(b?.worldRules ?? "");
@@ -247,6 +256,7 @@ export function FactoryPanel({
     setPlotOutline(b?.plotOutline ?? "");
     setStyleGuide(b?.styleGuide ?? "");
     setCurrentArc(b?.currentArc ?? "");
+    setLoreGlossary(b?.loreGlossary ?? "");
     setTargetWords(b?.targetWords ?? 2500);
   };
 
@@ -416,6 +426,7 @@ export function FactoryPanel({
         productionMode,
         plannedChapters,
         structureTemplate,
+        enableCritic,
         syncPendingRunner: true,
       }),
     });
@@ -496,6 +507,7 @@ export function FactoryPanel({
           plotOutline,
           styleGuide,
           currentArc,
+          loreGlossary,
           targetWords,
         }),
       });
@@ -1084,6 +1096,41 @@ export function FactoryPanel({
     () => countVietnameseWords(draftEditor?.content.join("\n\n") ?? ""),
     [draftEditor]
   );
+
+  const handleRunCritic = async (jobId: number) => {
+    setCriticLoadingId(jobId);
+    try {
+      const res = await fetch(`/api/admin/factory/jobs/${jobId}/critic`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: provider === "zai-api" ? "zai-api" : "gemini",
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        report?: ContinuityCriticReport;
+        qaJson?: Record<string, unknown>;
+        modelUsed?: string;
+        keyUsed?: string;
+      };
+      if (!res.ok || !data.report) {
+        onNotice(data.error || "Không thể chạy Continuity Critic.");
+        return;
+      }
+      if (draftEditor && data.qaJson) {
+        setDraftEditor({ ...draftEditor, qaJson: data.qaJson });
+      }
+      await loadFactory();
+      const meta = [data.modelUsed, data.keyUsed].filter(Boolean).join(" · ");
+      onNotice(
+        `AI Critic chấm ${data.report.overallScore}/100 (${data.report.verdict === "pass" ? "Đạt nhất quán" : "Cần sửa"}${meta ? ` · ${meta}` : ""}).`
+      );
+    } finally {
+      setCriticLoadingId(null);
+    }
+  };
 
   const handleUpdateSchedule = async (
     chapterNumber: number,
@@ -1772,6 +1819,23 @@ export function FactoryPanel({
                                     {(draftContext?.maxWords ?? maxWords).toLocaleString("vi-VN")})
                                   </span>
                                 </div>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    criticLoadingId === job.id ||
+                                    polishingId === job.id ||
+                                    draftActionId === job.id
+                                  }
+                                  onClick={() => void handleRunCritic(job.id)}
+                                  className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-2.5 py-1 text-[11px] font-medium text-ink hover:bg-elevated disabled:opacity-50 cursor-pointer"
+                                >
+                                  <ShieldCheck className="h-3.5 w-3.5" />
+                                  <span>
+                                    {criticLoadingId === job.id
+                                      ? "AI Critic đang rà soát..."
+                                      : "Kiểm tra nhất quán (AI Critic)"}
+                                  </span>
+                                </button>
                               </div>
 
                               <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -1838,6 +1902,68 @@ export function FactoryPanel({
                                         </ul>
                                       )}
                                   </div>
+
+                                  {Boolean(draftEditor.qaJson.criticReport) && (() => {
+                                    const report = draftEditor.qaJson.criticReport as ContinuityCriticReport;
+                                    return (
+                                      <div className="space-y-2 rounded border border-hairline bg-page p-3">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-ink">
+                                            <ShieldCheck className="h-3.5 w-3.5" />
+                                            <span>AI Continuity Critic</span>
+                                          </p>
+                                          <span
+                                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                                              report.verdict === "pass"
+                                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                                : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                            }`}
+                                          >
+                                            {report.overallScore}/100 ·{" "}
+                                            {report.verdict === "pass" ? "Đạt" : "Cần sửa"}
+                                          </span>
+                                        </div>
+                                        <p className="text-[11px] text-muted">{report.summary}</p>
+                                        {report.issues.length > 0 && (
+                                          <div className="max-h-52 space-y-2 overflow-y-auto">
+                                            {report.issues.map((issue, idx) => (
+                                              <div
+                                                key={idx}
+                                                className="rounded border border-hairline bg-surface p-2 text-[11px]"
+                                              >
+                                                <div className="flex items-center justify-between gap-1">
+                                                  <span className="font-mono text-[10px] text-ink">
+                                                    {issue.paragraphIndex
+                                                      ? `[Đoạn ${issue.paragraphIndex}] `
+                                                      : ""}
+                                                    {issue.category} · {issue.severity}
+                                                  </span>
+                                                </div>
+                                                <p className="mt-0.5 text-ink">{issue.message}</p>
+                                                {issue.suggestion && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                      const prefix = issue.paragraphIndex
+                                                        ? `Đoạn ${issue.paragraphIndex}: `
+                                                        : "";
+                                                      setPolishInstruction(
+                                                        `${prefix}${issue.suggestion}`
+                                                      );
+                                                      onNotice("Đã nạp gợi ý Critic vào khung Sửa theo chỉ dẫn.");
+                                                    }}
+                                                    className="mt-1 rounded border border-hairline px-2 py-0.5 text-[10px] text-ink hover:bg-page cursor-pointer"
+                                                  >
+                                                    Nạp vào Sửa AI
+                                                  </button>
+                                                )}
+                                              </div>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
 
                                   {Array.isArray(draftEditor.qaJson.revisionHistory) &&
                                     draftEditor.qaJson.revisionHistory.length > 0 && (
@@ -2092,12 +2218,14 @@ export function FactoryPanel({
         <StudioPlannerSection
           novelSlug={selectedSlug}
           novelTitle={selectedNovel?.title || selectedSlug}
+          novelStatus={selectedNovel?.status || "Đang ra"}
           latestChapterNumber={latestChapterNumber}
           plannedChapters={plannedChapters}
           preferredProvider={provider}
           dbConnected={dbConnected}
           onNotice={onNotice}
           onOpenWizard={() => setWizardOpen(true)}
+          onNovelStatusChange={onNovelStatusChange}
         />
       )}
 
@@ -2175,6 +2303,19 @@ export function FactoryPanel({
                 value={worldRules}
                 onChange={(e) => setWorldRules(e.target.value)}
                 placeholder="Luật thế giới, hệ thống sức mạnh, địa danh, tổ chức..."
+                className="w-full rounded-md border border-hairline bg-page px-3 py-1.5 text-ink"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-muted">
+                Lore Glossary (Thuật ngữ, Địa danh, Danh xưng cố định)
+              </label>
+              <textarea
+                rows={2}
+                value={loreGlossary}
+                onChange={(e) => setLoreGlossary(e.target.value)}
+                placeholder="LẠC: thiết bị/thực thể cổ; Long địa: mạch đá ngầm Gia Định..."
                 className="w-full rounded-md border border-hairline bg-page px-3 py-1.5 text-ink"
               />
             </div>
@@ -2519,6 +2660,18 @@ export function FactoryPanel({
                 />
               </div>
             </div>
+
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={enableCritic}
+                onChange={(e) => setEnableCritic(e.target.checked)}
+                className="accent-ink"
+              />
+              <span className="text-ink">
+                Tự động chạy AI Continuity Critic sau khi tạo nháp QA
+              </span>
+            </label>
 
             <button
               type="submit"

@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
+  Download,
+  Flag,
   Layers,
   ListChecks,
   Plus,
@@ -19,6 +21,7 @@ import type {
   FactoryProductionMode,
   FactoryProvider,
   Novel,
+  NovelStatus,
   SceneBeat,
   StoryArc,
   StoryArcStatus,
@@ -482,12 +485,14 @@ export function ProjectWizardModal({
 interface StudioPlannerSectionProps {
   novelSlug: string;
   novelTitle: string;
+  novelStatus: NovelStatus;
   latestChapterNumber: number;
   plannedChapters: number;
   preferredProvider: FactoryProvider;
   dbConnected: boolean;
   onNotice: (msg: string) => void;
   onOpenWizard: () => void;
+  onNovelStatusChange?: (slug: string, status: NovelStatus) => void;
 }
 
 const BLUEPRINT_STATUS_LABEL: Record<BlueprintStatus, string> = {
@@ -505,12 +510,14 @@ const ARC_STATUS_LABEL: Record<StoryArcStatus, string> = {
 export function StudioPlannerSection({
   novelSlug,
   novelTitle,
+  novelStatus,
   latestChapterNumber,
   plannedChapters,
   preferredProvider,
   dbConnected,
   onNotice,
   onOpenWizard,
+  onNovelStatusChange,
 }: StudioPlannerSectionProps) {
   const [arcs, setArcs] = useState<StoryArc[]>([]);
   const [blueprints, setBlueprints] = useState<ChapterBlueprint[]>([]);
@@ -582,6 +589,34 @@ export function StudioPlannerSection({
     if (!plannedChapters || plannedChapters <= 0) return null;
     return Math.min(100, Math.round((latestChapterNumber / plannedChapters) * 100));
   }, [latestChapterNumber, plannedChapters]);
+
+  const isNearFinale =
+    plannedChapters > 0 && latestChapterNumber >= Math.max(1, plannedChapters - 2);
+
+  const handleToggleNovelStatus = async () => {
+    const nextStatus: NovelStatus =
+      novelStatus === "Hoàn thành" ? "Đang ra" : "Hoàn thành";
+    setBusy(true);
+    try {
+      const res = await fetch("/api/admin/factory/finale", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ novelSlug, status: nextStatus }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        status?: NovelStatus;
+      };
+      if (!res.ok) {
+        onNotice(data.error || "Không thể cập nhật trạng thái truyện.");
+        return;
+      }
+      onNovelStatusChange?.(novelSlug, data.status || nextStatus);
+      onNotice(`Đã chuyển trạng thái "${novelTitle}" sang "${nextStatus}".`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const resetArcForm = (nextIdx: number) => {
     setEditingArcId(null);
@@ -802,6 +837,42 @@ export function StudioPlannerSection({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`rounded px-2 py-1 text-[11px] font-medium ${
+                novelStatus === "Hoàn thành"
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "bg-surface text-ink"
+              }`}
+            >
+              {novelStatus}
+            </span>
+            <button
+              type="button"
+              disabled={busy || !dbConnected}
+              onClick={() => void handleToggleNovelStatus()}
+              className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-surface disabled:opacity-50 cursor-pointer"
+            >
+              <Flag className="h-3.5 w-3.5" />
+              <span>
+                {novelStatus === "Hoàn thành" ? "Mở lại Đang ra" : "Chốt Hoàn thành"}
+              </span>
+            </button>
+            <a
+              href={`/api/admin/factory/export?novelSlug=${encodeURIComponent(novelSlug)}&format=markdown`}
+              download
+              className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-2.5 py-1.5 text-xs text-ink hover:bg-surface"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export .md</span>
+            </a>
+            <a
+              href={`/api/admin/factory/export?novelSlug=${encodeURIComponent(novelSlug)}&format=json`}
+              download
+              className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-2.5 py-1.5 text-xs text-ink hover:bg-surface"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export .json</span>
+            </a>
             <button
               type="button"
               onClick={onOpenWizard}
@@ -821,6 +892,12 @@ export function StudioPlannerSection({
             </button>
           </div>
         </div>
+        {isNearFinale && novelStatus !== "Hoàn thành" && (
+          <div className="mt-3 rounded border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-ink">
+            <strong>Chuẩn bị Kết truyện (Finale Workflow):</strong> Bộ truyện đã đạt{" "}
+            {latestChapterNumber}/{plannedChapters} chương dự kiến. Hãy kiểm tra chốt các nút thắt còn mở trong Plot Outline / Beat Sheet trước khi bấm <strong>Chốt Hoàn thành</strong>.
+          </div>
+        )}
         {progressPercent !== null && (
           <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-surface">
             <div

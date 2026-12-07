@@ -165,6 +165,9 @@ export function buildFactoryPrompt(options: {
   if (bible?.worldRules?.trim()) {
     sections.push(`## Bối cảnh & Quy tắc thế giới\n${bible.worldRules.trim()}`);
   }
+  if (bible?.loreGlossary?.trim()) {
+    sections.push(`## Bảng Thuật Ngữ, Địa Danh & Tổ Chức Cố Định (Lore Glossary)\n${bible.loreGlossary.trim()}`);
+  }
   if (bible?.characters?.trim()) {
     sections.push(`## Nhân vật chính & Quan hệ\n${bible.characters.trim()}`);
   }
@@ -330,6 +333,7 @@ export function buildDraftPolishPrompt(options: {
 
   if (options.bible) {
     const bibleSummary = [
+      options.bible.loreGlossary?.trim() && `- Lore Glossary: ${options.bible.loreGlossary.trim()}`,
       options.bible.worldRules && `- Quy tắc thế giới: ${options.bible.worldRules}`,
       options.bible.characters && `- Nhân vật & xưng hô: ${options.bible.characters}`,
       options.bible.styleGuide && `- Văn phong: ${options.bible.styleGuide}`,
@@ -503,16 +507,16 @@ export function buildStoryBibleSyncPrompt(options: {
 
   const currentBible = options.existingBible
     ? JSON.stringify(
-        {
-          worldRules: options.existingBible.worldRules,
-          characters: options.existingBible.characters,
-          plotOutline: options.existingBible.plotOutline,
-          styleGuide: options.existingBible.styleGuide,
-          currentArc: options.existingBible.currentArc,
-        },
-        null,
-        2
-      )
+      {
+        worldRules: options.existingBible.worldRules,
+        characters: options.existingBible.characters,
+        plotOutline: options.existingBible.plotOutline,
+        styleGuide: options.existingBible.styleGuide,
+        currentArc: options.existingBible.currentArc,
+      },
+      null,
+      2
+    )
     : "{}";
 
   return [

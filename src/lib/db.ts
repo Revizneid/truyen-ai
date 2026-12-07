@@ -184,6 +184,8 @@ async function initSchemaAndSeed(): Promise<void> {
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS production_mode TEXT NOT NULL DEFAULT 'economy'`;
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS planned_chapters INTEGER NOT NULL DEFAULT 0`;
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS structure_template TEXT NOT NULL DEFAULT ''`;
+    await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS enable_critic BOOLEAN NOT NULL DEFAULT false`;
+    await tx`ALTER TABLE story_bibles ADD COLUMN IF NOT EXISTS lore_glossary TEXT NOT NULL DEFAULT ''`;
     await tx`ALTER TABLE factory_pipelines ALTER COLUMN auto_publish SET DEFAULT false`;
     await tx`ALTER TABLE chapters ADD COLUMN IF NOT EXISTS source TEXT`;
 

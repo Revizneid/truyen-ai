@@ -12,6 +12,11 @@ import {
   parseFactoryChapter,
   parseStoryBibleSyncOutput,
 } from "./factory.ts";
+import { ensureSchema, getSql } from "./db.ts";
+import {
+  buildContinuityCriticPrompt,
+  parseContinuityCriticOutput,
+} from "./factory-critic.ts";
 import {
   applyPolishedDraftDb,
   claimFactoryJobDb,
@@ -19,13 +24,18 @@ import {
   failFactoryJobInfraDb,
   getFactoryDraftContextDb,
   getFactoryOverviewFromStore,
+  saveDraftCriticReportDb,
   submitJobResultDb,
   upsertChapterSummaryDb,
   upsertStoryBibleDb,
 } from "./factory-repo.ts";
 import { resolveCloudProviderWithPool, type LlmProvider } from "./llm-provider.ts";
 import { getNovelFromStore } from "./novel-repo.ts";
-import type { FactoryJobStatus, FactoryProvider } from "../types/novel.ts";
+import type {
+  ContinuityCriticReport,
+  FactoryJobStatus,
+  FactoryProvider,
+} from "../types/novel.ts";
 
 export function classifyCloudErrorCode(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
@@ -190,6 +200,19 @@ export async function runSingleCloudFactoryJob(options: {
       keyEvents: structured.keyEvents,
       characterStates: structured.characterStates,
     });
+
+    if (
+      result.status === "qa_review" &&
+      job.enableCritic &&
+      !options.signal.aborted
+    ) {
+      await runContinuityCriticWithCloud({
+        jobId: job.id,
+        preferredProvider: options.providerType,
+        signal: options.signal,
+        timeoutMs: Math.min(timeoutMs, 60_000),
+      }).catch(() => null);
+    }
 
     return {
       claimed: true,
@@ -405,6 +428,7 @@ export async function syncNovelMemoryWithCloud(options: {
         plotOutline: parsedBible.plotOutline ?? existingBible?.plotOutline ?? "",
         styleGuide: parsedBible.styleGuide ?? existingBible?.styleGuide ?? "",
         currentArc: parsedBible.currentArc ?? existingBible?.currentArc ?? "",
+        loreGlossary: existingBible?.loreGlossary ?? "",
         targetWords: existingBible?.targetWords ?? 2500,
       });
       bibleUpdated = true;
@@ -546,5 +570,96 @@ export async function polishJobDraftWithCloud(options: {
     providerUsed: pickedWriter.providerType,
     modelUsed: pickedWriter.provider.getLastUsedModel?.(),
     keyUsed: pickedWriter.provider.getLastUsedKeyLabel?.(),
+  };
+}
+
+export async function runContinuityCriticWithCloud(options: {
+  jobId: number;
+  preferredProvider?: FactoryProvider;
+  signal: AbortSignal;
+  timeoutMs?: number;
+}): Promise<{
+  report: ContinuityCriticReport;
+  qaJson: Record<string, unknown>;
+  providerUsed: "gemini" | "zai-api";
+  modelUsed?: string;
+  keyUsed?: string;
+}> {
+  const ctx = await getFactoryDraftContextDb(options.jobId);
+  if (!ctx) {
+    throw new FactoryJobConflictError("Không tìm thấy bản nháp cho job này.");
+  }
+  if (ctx.context.status !== "qa_review") {
+    throw new FactoryJobConflictError("Chỉ chạy Continuity Critic cho bản nháp ở trạng thái qa_review.");
+  }
+
+  const picked = await pickAvailableCloudProvider(options.preferredProvider, {
+    role: "utility",
+    taskType: "critic",
+    novelSlug: ctx.context.novelSlug,
+    jobId: options.jobId,
+  });
+  if (!picked) {
+    throw new Error("Chưa cấu hình API key cloud (Gemini hoặc Z.ai API).");
+  }
+
+  await ensureSchema();
+  const sql = getSql();
+  const summaryRows = await sql<
+    Array<{
+      chapter_number: number;
+      summary: string;
+      key_events: string;
+      character_states: string;
+    }>
+  >`
+    SELECT chapter_number, summary, key_events, character_states
+    FROM chapter_summaries
+    WHERE novel_slug = ${ctx.context.novelSlug}
+      AND chapter_number < ${ctx.context.targetChapter}
+    ORDER BY chapter_number DESC
+    LIMIT 5
+  `;
+
+  const criticPrompt = buildContinuityCriticPrompt({
+    novelTitle: ctx.context.novelTitle,
+    targetChapter: ctx.context.targetChapter,
+    bible: ctx.context.bible,
+    recentSummaries: summaryRows
+      .reverse()
+      .map((row) => ({
+        chapterNumber: row.chapter_number,
+        summary: row.summary,
+        keyEvents: row.key_events,
+        characterStates: row.character_states,
+      }))
+      .filter((s) => !isCorruptedChapterSummary(s.summary)),
+    previousEnding: ctx.context.previousEnding,
+    blueprint: ctx.context.blueprint,
+    draftTitle: ctx.draft.title,
+    paragraphs: ctx.draft.content,
+  });
+
+  const raw = await picked.provider.generate(criticPrompt, {
+    signal: options.signal,
+    timeoutMs: options.timeoutMs ?? 60_000,
+    temperature: 0.25,
+    maxOutputTokens: 4096,
+    thinkingBudget: 256,
+    responseMimeType: "application/json",
+  });
+
+  const report = parseContinuityCriticOutput(raw);
+  if (!report) {
+    throw new Error("AI Critic không trả về JSON hợp lệ.");
+  }
+
+  const qaJson = await saveDraftCriticReportDb(options.jobId, report);
+  return {
+    report,
+    qaJson,
+    providerUsed: picked.providerType,
+    modelUsed: picked.provider.getLastUsedModel?.(),
+    keyUsed: picked.provider.getLastUsedKeyLabel?.(),
   };
 }

@@ -60,6 +60,7 @@ export interface StoryBible {
   plotOutline: string;
   styleGuide: string;
   currentArc: string;
+  loreGlossary?: string;
   targetWords: number;
   updatedAt: string;
 }
@@ -88,6 +89,7 @@ export interface FactoryPipeline {
   productionMode?: FactoryProductionMode;
   plannedChapters?: number;
   structureTemplate?: string;
+  enableCritic?: boolean;
   updatedAt: string;
 }
 
@@ -237,4 +239,29 @@ export interface ChapterBlueprint {
   status: BlueprintStatus;
   createdAt: string;
   updatedAt: string;
+}
+
+export type CriticSeverity = "high" | "medium" | "low";
+
+export type CriticCategory =
+  | "character_name"
+  | "world_rule"
+  | "beat_sheet"
+  | "structure"
+  | "style";
+
+export interface CriticIssue {
+  category: CriticCategory;
+  severity: CriticSeverity;
+  paragraphIndex: number | null;
+  message: string;
+  suggestion: string;
+}
+
+export interface ContinuityCriticReport {
+  checkedAt: string;
+  overallScore: number;
+  verdict: "pass" | "needs_polish";
+  summary: string;
+  issues: CriticIssue[];
 }

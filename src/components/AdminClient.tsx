@@ -1038,6 +1038,13 @@ export function AdminClient({
               ]);
             }
           }}
+          onNovelStatusChange={(slug, status) => {
+            if (dbConnected) {
+              setDbNovels((prev) =>
+                prev.map((n) => (n.slug === slug ? { ...n, status } : n))
+              );
+            }
+          }}
         />
       ) : activeTab === "genres" ? (
         <section className="space-y-5">

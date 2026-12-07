@@ -12,6 +12,10 @@ import {
   type FactoryJobStatusValue,
 } from "./factory.ts";
 import {
+  buildNovelExportPayload,
+  type NovelExportBundle,
+} from "./factory-critic.ts";
+import {
   mapChapterBlueprintRow,
   mapStoryArcRow,
   type ChapterBlueprintRow,
@@ -21,15 +25,43 @@ import { getNovelFromStore } from "./novel-repo.ts";
 import type {
   ChapterBlueprint,
   ChapterSummary,
+  ContinuityCriticReport,
   DraftRevisionSnapshot,
   FactoryJob,
   FactoryJobStatus,
   FactoryPipeline,
   FactoryProductionMode,
   FactoryProvider,
+  NovelStatus,
   StoryArc,
   StoryBible,
 } from "../types/novel.ts";
+
+interface StoryBibleDbRow {
+  novel_slug: string;
+  world_rules: string;
+  characters: string;
+  plot_outline: string;
+  style_guide: string;
+  current_arc: string;
+  lore_glossary?: string | null;
+  target_words: number;
+  updated_at: Date | string;
+}
+
+function mapStoryBibleRow(r: StoryBibleDbRow): StoryBible {
+  return {
+    novelSlug: r.novel_slug,
+    worldRules: r.world_rules,
+    characters: r.characters,
+    plotOutline: r.plot_outline,
+    styleGuide: r.style_guide,
+    currentArc: r.current_arc,
+    loreGlossary: r.lore_glossary ?? "",
+    targetWords: r.target_words,
+    updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+  };
+}
 
 function parseParagraphArray(raw: unknown): string[] {
   if (Array.isArray(raw)) {
@@ -135,6 +167,7 @@ export async function getFactoryOverviewFromStore(): Promise<{
         production_mode: string | null;
         planned_chapters: number | null;
         structure_template: string | null;
+        enable_critic: boolean | null;
         updated_at: Date | string;
       }>
     >`SELECT * FROM factory_pipelines ORDER BY updated_at DESC`,
@@ -179,16 +212,7 @@ export async function getFactoryOverviewFromStore(): Promise<{
 
   return {
     dbConnected: true,
-    bibles: bibleRows.map((r) => ({
-      novelSlug: r.novel_slug,
-      worldRules: r.world_rules,
-      characters: r.characters,
-      plotOutline: r.plot_outline,
-      styleGuide: r.style_guide,
-      currentArc: r.current_arc,
-      targetWords: r.target_words,
-      updatedAt: toIso(r.updated_at),
-    })),
+    bibles: bibleRows.map(mapStoryBibleRow),
     pipelines: pipelineRows.map((r) => ({
       novelSlug: r.novel_slug,
       enabled: r.enabled,
@@ -203,6 +227,7 @@ export async function getFactoryOverviewFromStore(): Promise<{
         r.production_mode === "studio-quality" ? "studio-quality" : "economy",
       plannedChapters: Number(r.planned_chapters) || 0,
       structureTemplate: r.structure_template || "",
+      enableCritic: Boolean(r.enable_critic),
       updatedAt: toIso(r.updated_at),
     })),
     jobs: jobRows.map((r) => ({
@@ -243,15 +268,17 @@ export async function upsertStoryBibleDb(
 ): Promise<void> {
   await ensureSchema();
   const sql = getSql();
+  const loreGlossary = bible.loreGlossary?.trim() ?? "";
   await sql`
-    INSERT INTO story_bibles (novel_slug, world_rules, characters, plot_outline, style_guide, current_arc, target_words, updated_at)
-    VALUES (${bible.novelSlug}, ${bible.worldRules}, ${bible.characters}, ${bible.plotOutline}, ${bible.styleGuide}, ${bible.currentArc}, ${bible.targetWords}, NOW())
+    INSERT INTO story_bibles (novel_slug, world_rules, characters, plot_outline, style_guide, current_arc, lore_glossary, target_words, updated_at)
+    VALUES (${bible.novelSlug}, ${bible.worldRules}, ${bible.characters}, ${bible.plotOutline}, ${bible.styleGuide}, ${bible.currentArc}, ${loreGlossary}, ${bible.targetWords}, NOW())
     ON CONFLICT (novel_slug) DO UPDATE SET
       world_rules = EXCLUDED.world_rules,
       characters = EXCLUDED.characters,
       plot_outline = EXCLUDED.plot_outline,
       style_guide = EXCLUDED.style_guide,
       current_arc = EXCLUDED.current_arc,
+      lore_glossary = EXCLUDED.lore_glossary,
       target_words = EXCLUDED.target_words,
       updated_at = NOW()
   `;
@@ -378,9 +405,10 @@ export async function upsertFactoryPipelineDb(
     pipeline.productionMode === "studio-quality" ? "studio-quality" : "economy";
   const plannedChapters = Math.max(0, Math.floor(Number(pipeline.plannedChapters) || 0));
   const structureTemplate = pipeline.structureTemplate?.trim() ?? "";
+  const enableCritic = Boolean(pipeline.enableCritic);
   await sql`
-    INSERT INTO factory_pipelines (novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours, publish_time_local, min_words, max_words, production_mode, planned_chapters, structure_template, updated_at)
-    VALUES (${pipeline.novelSlug}, ${pipeline.enabled}, ${pipeline.provider}, ${pipeline.chatUrl}, ${pipeline.autoPublish}, ${pipeline.publishIntervalHours}, ${pipeline.publishTimeLocal}, ${pipeline.minWords}, ${pipeline.maxWords}, ${productionMode}, ${plannedChapters}, ${structureTemplate}, NOW())
+    INSERT INTO factory_pipelines (novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours, publish_time_local, min_words, max_words, production_mode, planned_chapters, structure_template, enable_critic, updated_at)
+    VALUES (${pipeline.novelSlug}, ${pipeline.enabled}, ${pipeline.provider}, ${pipeline.chatUrl}, ${pipeline.autoPublish}, ${pipeline.publishIntervalHours}, ${pipeline.publishTimeLocal}, ${pipeline.minWords}, ${pipeline.maxWords}, ${productionMode}, ${plannedChapters}, ${structureTemplate}, ${enableCritic}, NOW())
     ON CONFLICT (novel_slug) DO UPDATE SET
       enabled = EXCLUDED.enabled,
       provider = EXCLUDED.provider,
@@ -393,6 +421,7 @@ export async function upsertFactoryPipelineDb(
       production_mode = EXCLUDED.production_mode,
       planned_chapters = EXCLUDED.planned_chapters,
       structure_template = EXCLUDED.structure_template,
+      enable_critic = EXCLUDED.enable_critic,
       updated_at = NOW()
   `;
 
@@ -436,10 +465,7 @@ export async function enqueueFactoryJobsDb(
     `;
     const startChapter = Math.max(Number(max_ch), Number(max_job)) + 1;
 
-    const [bibleRow] = await tx<Array<{
-      novel_slug: string; world_rules: string; characters: string; plot_outline: string;
-      style_guide: string; current_arc: string; target_words: number; updated_at: Date;
-    }>>`SELECT * FROM story_bibles WHERE novel_slug = ${slug}`;
+    const [bibleRow] = await tx<StoryBibleDbRow[]>`SELECT * FROM story_bibles WHERE novel_slug = ${slug}`;
 
     const [pipelineRow] = await tx<Array<{
       publish_interval_hours: number;
@@ -470,16 +496,7 @@ export async function enqueueFactoryJobsDb(
       })
     );
 
-    const bible: StoryBible | null = bibleRow ? {
-      novelSlug: bibleRow.novel_slug,
-      worldRules: bibleRow.world_rules,
-      characters: bibleRow.characters,
-      plotOutline: bibleRow.plot_outline,
-      styleGuide: bibleRow.style_guide,
-      currentArc: bibleRow.current_arc,
-      targetWords: bibleRow.target_words,
-      updatedAt: bibleRow.updated_at.toISOString(),
-    } : null;
+    const bible: StoryBible | null = bibleRow ? mapStoryBibleRow(bibleRow) : null;
 
     const summaries: ChapterSummary[] = summaryRows.map((r) => ({
       novelSlug: r.novel_slug,
@@ -673,6 +690,7 @@ export interface ClaimedFactoryJob {
   minWords: number;
   maxWords: number;
   productionMode: FactoryProductionMode;
+  enableCritic: boolean;
   structureGuide: string;
 }
 
@@ -782,12 +800,10 @@ export async function claimFactoryJobDb(
   }
 
   const [bibleRows, pipelineRows, summaryRows, arcRows, blueprintRows] = await Promise.all([
+    sql<StoryBibleDbRow[]>`SELECT * FROM story_bibles WHERE novel_slug = ${job.novel_slug}`,
     sql<
-      Array<{ novel_slug: string; world_rules: string; characters: string; plot_outline: string; style_guide: string; current_arc: string; target_words: number; updated_at: Date }>
-    >`SELECT * FROM story_bibles WHERE novel_slug = ${job.novel_slug}`,
-    sql<
-      Array<{ min_words: number; max_words: number; production_mode: string | null; structure_template: string | null }>
-    >`SELECT min_words, max_words, production_mode, structure_template FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
+      Array<{ min_words: number; max_words: number; production_mode: string | null; structure_template: string | null; enable_critic: boolean | null }>
+    >`SELECT min_words, max_words, production_mode, structure_template, enable_critic FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
     sql<
       Array<{ novel_slug: string; chapter_number: number; summary: string; key_events: string; character_states: string; created_at: Date }>
     >`SELECT * FROM chapter_summaries WHERE novel_slug = ${job.novel_slug} AND chapter_number < ${job.target_chapter} ORDER BY chapter_number ASC`,
@@ -800,16 +816,7 @@ export async function claimFactoryJobDb(
   ]);
 
   const bibleRow = bibleRows[0];
-  const bible = bibleRow ? {
-    novelSlug: bibleRow.novel_slug,
-    worldRules: bibleRow.world_rules,
-    characters: bibleRow.characters,
-    plotOutline: bibleRow.plot_outline,
-    styleGuide: bibleRow.style_guide,
-    currentArc: bibleRow.current_arc,
-    targetWords: bibleRow.target_words,
-    updatedAt: bibleRow.updated_at.toISOString(),
-  } : null;
+  const bible = bibleRow ? mapStoryBibleRow(bibleRow) : null;
 
   const minWords = pipelineRows[0]?.min_words ?? 1500;
   const maxWords = pipelineRows[0]?.max_words ?? 4000;
@@ -817,6 +824,7 @@ export async function claimFactoryJobDb(
     pipelineRows[0]?.production_mode === "studio-quality"
       ? "studio-quality"
       : "economy";
+  const enableCritic = Boolean(pipelineRows[0]?.enable_critic);
   const targetWords = bible?.targetWords ?? 2500;
 
   const allSummaries = summaryRows.map((row) => ({
@@ -871,6 +879,7 @@ export async function claimFactoryJobDb(
     minWords,
     maxWords,
     productionMode,
+    enableCritic,
     structureGuide,
   };
 }
@@ -897,10 +906,7 @@ export async function getFactoryContextPreviewDb(
   if (!novel) throw new Error(`Novel "${novelSlug}" not found`);
 
   const [bibleRows, pipelineRows, summaryRows, arcRows, blueprintRows] = await Promise.all([
-    sql<Array<{
-      novel_slug: string; world_rules: string; characters: string; plot_outline: string;
-      style_guide: string; current_arc: string; target_words: number; updated_at: Date;
-    }>>`SELECT * FROM story_bibles WHERE novel_slug = ${novelSlug}`,
+    sql<StoryBibleDbRow[]>`SELECT * FROM story_bibles WHERE novel_slug = ${novelSlug}`,
     sql<Array<{ provider: string; min_words: number; max_words: number; structure_template: string | null }>>`
       SELECT provider, min_words, max_words, structure_template FROM factory_pipelines WHERE novel_slug = ${novelSlug}
     `,
@@ -923,16 +929,7 @@ export async function getFactoryContextPreviewDb(
   const runner = runnerOverride ?? (pipeline?.provider === "zai-web" ? "local" : "cloud");
 
   const bibleRow = bibleRows[0];
-  const bible: StoryBible | null = bibleRow ? {
-    novelSlug: bibleRow.novel_slug,
-    worldRules: bibleRow.world_rules,
-    characters: bibleRow.characters,
-    plotOutline: bibleRow.plot_outline,
-    styleGuide: bibleRow.style_guide,
-    currentArc: bibleRow.current_arc,
-    targetWords: bibleRow.target_words,
-    updatedAt: bibleRow.updated_at.toISOString(),
-  } : null;
+  const bible: StoryBible | null = bibleRow ? mapStoryBibleRow(bibleRow) : null;
 
   const summaries: ChapterSummary[] = summaryRows.map((row) => ({
     novelSlug: row.novel_slug,
@@ -1541,18 +1538,7 @@ export async function getFactoryDraftContextDb(
 
   const [{ novel }, bibleRows, pipelineRows, previousRows, blueprintRows] = await Promise.all([
     getNovelFromStore(row.novel_slug),
-    sql<
-      Array<{
-        novel_slug: string;
-        world_rules: string;
-        characters: string;
-        plot_outline: string;
-        style_guide: string;
-        current_arc: string;
-        target_words: number;
-        updated_at: Date | string;
-      }>
-    >`SELECT * FROM story_bibles WHERE novel_slug = ${row.novel_slug}`,
+    sql<StoryBibleDbRow[]>`SELECT * FROM story_bibles WHERE novel_slug = ${row.novel_slug}`,
     sql<Array<{ min_words: number; max_words: number }>>`
       SELECT min_words, max_words FROM factory_pipelines WHERE novel_slug = ${row.novel_slug}
     `,
@@ -1569,21 +1555,7 @@ export async function getFactoryDraftContextDb(
   const previousParagraphs = parseParagraphArray(previousRows[0]?.content);
   const previousEnding = previousParagraphs.slice(-4).join("\n\n");
   const bibleRow = bibleRows[0];
-  const bible: StoryBible | null = bibleRow
-    ? {
-        novelSlug: bibleRow.novel_slug,
-        worldRules: bibleRow.world_rules,
-        characters: bibleRow.characters,
-        plotOutline: bibleRow.plot_outline,
-        styleGuide: bibleRow.style_guide,
-        currentArc: bibleRow.current_arc,
-        targetWords: bibleRow.target_words,
-        updatedAt:
-          bibleRow.updated_at instanceof Date
-            ? bibleRow.updated_at.toISOString()
-            : String(bibleRow.updated_at),
-      }
-    : null;
+  const bible: StoryBible | null = bibleRow ? mapStoryBibleRow(bibleRow) : null;
 
   return {
     draft: {
@@ -1905,6 +1877,120 @@ export async function updateScheduledChapterDb(
       SET publish_at = ${normalized.toISOString()}, is_published = false, updated_at = NOW()
       WHERE novel_slug = ${novelSlug} AND number = ${chapterNumber}
     `;
+  });
+}
+
+export async function saveDraftCriticReportDb(
+  jobId: number,
+  report: ContinuityCriticReport
+): Promise<Record<string, unknown>> {
+  await ensureSchema();
+  const sql = getSql();
+  return sql.begin(async (tx) => {
+    const [job] = await tx<Array<{ id: number; status: string; qa_notes: string | null }>>`
+      SELECT id, status, qa_notes FROM factory_jobs WHERE id = ${jobId} FOR UPDATE
+    `;
+    if (!job) throw new FactoryJobConflictError("Job không tồn tại.");
+    if (job.status !== "qa_review") {
+      throw new FactoryJobConflictError("Chỉ có thể chạy Continuity Critic khi job đang ở trạng thái qa_review.");
+    }
+
+    const [draft] = await tx<Array<{ qa_json: unknown }>>`
+      SELECT qa_json FROM factory_job_drafts WHERE job_id = ${jobId} FOR UPDATE
+    `;
+    if (!draft) throw new FactoryJobConflictError("Không tìm thấy bản nháp.");
+
+    const oldQa = parseQaJson(draft.qa_json);
+    const nextQaJson = {
+      ...oldQa,
+      criticReport: report,
+    };
+
+    await tx`
+      UPDATE factory_job_drafts
+      SET qa_json = ${tx.json(nextQaJson)}, updated_at = NOW()
+      WHERE job_id = ${jobId}
+    `;
+
+    const criticNote = `AI Critic: ${report.overallScore}/100 (${report.verdict === "pass" ? "Đạt" : "Cần sửa"}) — ${report.summary}`;
+    await tx`
+      UPDATE factory_jobs
+      SET qa_notes = ${criticNote.slice(0, 500)}, updated_at = NOW()
+      WHERE id = ${jobId}
+    `;
+
+    return nextQaJson;
+  });
+}
+
+export async function markNovelStatusDb(
+  novelSlug: string,
+  status: NovelStatus
+): Promise<{ novelSlug: string; status: NovelStatus }> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
+  await ensureSchema();
+  const sql = getSql();
+  const [updated] = await sql<{ slug: string; status: string }[]>`
+    UPDATE novels
+    SET status = ${status}, updated_at = NOW()
+    WHERE slug = ${novelSlug}
+    RETURNING slug, status
+  `;
+  if (!updated) {
+    throw new FactoryJobConflictError(`Không tìm thấy truyện "${novelSlug}".`);
+  }
+  return {
+    novelSlug: updated.slug,
+    status: updated.status === "Hoàn thành" ? "Hoàn thành" : "Đang ra",
+  };
+}
+
+export async function getNovelExportBundleDb(
+  novelSlug: string
+): Promise<NovelExportBundle> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
+  await ensureSchema();
+  const sql = getSql();
+
+  const [{ novel }, bibleRows, arcRows, blueprintRows, summaryRows] = await Promise.all([
+    getNovelFromStore(novelSlug),
+    sql<StoryBibleDbRow[]>`SELECT * FROM story_bibles WHERE novel_slug = ${novelSlug}`,
+    sql<StoryArcRow[]>`
+      SELECT * FROM story_arcs WHERE novel_slug = ${novelSlug} ORDER BY arc_index ASC
+    `,
+    sql<ChapterBlueprintRow[]>`
+      SELECT * FROM chapter_blueprints WHERE novel_slug = ${novelSlug} ORDER BY chapter_number ASC
+    `,
+    sql<Array<{
+      novel_slug: string;
+      chapter_number: number;
+      summary: string;
+      key_events: string;
+      character_states: string;
+      created_at: Date | string;
+    }>>`
+      SELECT * FROM chapter_summaries WHERE novel_slug = ${novelSlug} ORDER BY chapter_number ASC
+    `,
+  ]);
+
+  if (!novel) {
+    throw new FactoryJobConflictError(`Không tìm thấy truyện "${novelSlug}".`);
+  }
+
+  return buildNovelExportPayload({
+    novel,
+    bible: bibleRows[0] ? mapStoryBibleRow(bibleRows[0]) : null,
+    arcs: arcRows.map(mapStoryArcRow),
+    blueprints: blueprintRows.map(mapChapterBlueprintRow),
+    summaries: summaryRows.map((row) => ({
+      novelSlug: row.novel_slug,
+      chapterNumber: row.chapter_number,
+      summary: row.summary,
+      keyEvents: row.key_events,
+      characterStates: row.character_states,
+      createdAt:
+        row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+    })),
   });
 }
 

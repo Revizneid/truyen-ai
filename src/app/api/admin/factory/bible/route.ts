@@ -1,4 +1,4 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
 import { upsertStoryBibleDb } from "@/lib/factory-repo";
@@ -26,6 +26,7 @@ export async function POST(req: Request) {
       plotOutline: body.plotOutline ?? "",
       styleGuide: body.styleGuide ?? "",
       currentArc: body.currentArc ?? "",
+      loreGlossary: body.loreGlossary ?? "",
       targetWords: Number(body.targetWords) || 2500,
     });
     return NextResponse.json({ ok: true });

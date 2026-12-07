@@ -48,3 +48,4 @@ Ngày: 2026-12-07
 - **`npm.cmd test`**: **60/60** unit test qua **14 suites** pass (`fail 0`, bổ sung [tests/studio.test.ts](file:///d:/Projects/TruyenAI/tests/studio.test.ts)); riêng [tests/factory-integration.test.ts](file:///d:/Projects/TruyenAI/tests/factory-integration.test.ts) bị `# SKIP` do chưa có `TEST_DATABASE_URL` hợp lệ.
 - **`npm.cmd run lint`**: Đạt (0 lỗi).
 - **`npm.cmd run build`**: Next.js 16.4.6 compile & typecheck thành công, build **62/62** route/trang bao gồm `/api/admin/factory/wizard`, `/api/admin/factory/arcs`, `/api/admin/factory/blueprints`.
+
