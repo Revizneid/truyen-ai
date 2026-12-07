@@ -83,6 +83,8 @@ CHROME_CDP_URL=http://127.0.0.1:9222
 CRON_SECRET=token-cron
 ZAI_API_KEY=
 GEMINI_API_KEY=
+GEMINI_API_KEYS=
+API_KEY_ENCRYPTION_SECRET=
 GEMINI_MODEL=gemini-3.5-flash-lite
 GEMINI_UTILITY_MODEL=gemini-3.5-flash-lite
 ZAI_MODEL=glm-5.3
@@ -163,7 +165,8 @@ Kết quả kiểm tra lần cuối: 41/41 test pass, ESLint không báo lỗi v
 ## Nhà máy AI — trạng thái triển khai
 
 - ✅ Worker local `--watch` claim/job lease, heartbeat, submit và xử lý lỗi hạ tầng.
-- ✅ Provider cloud Z.ai API/Gemini (`GEMINI_API_KEY`, `GEMINI_MODEL`), tự động fallback model khi 404/503, cron Vercel `/api/cron/factory` và chạy trực tiếp `/api/admin/factory/run`.
+- ✅ Multi-Account Gemini Key Pool (`ai_api_keys`, `ai_usage_logs`), mã hóa AES-256-GCM, xoay vòng 2 chiều `Key × Model` theo ngày Pacific Time, test key trực tiếp và quản trị trên tab **API Keys & Quota**.
+- ✅ Provider cloud Z.ai API/Gemini (`GEMINI_API_KEY`, `GEMINI_API_KEYS`, `GEMINI_MODEL`), tự động fallback model khi 404/429/503, cron Vercel `/api/cron/factory` và chạy trực tiếp `/api/admin/factory/run`.
 - ✅ Ngữ cảnh đa tầng cho Cloud AI (Master Story Bible + timeline `1→N-1` + 6 tóm tắt chi tiết + nguyên văn 2 chương liền trước + quy cách cấu trúc `## 1`, `## 2`), quy trình 2 bước (Outline Planner → Writer) + chỉnh độ dài, đồng bộ cuốn chiếu `1→N` (`/api/admin/factory/sync-memory`) và xem trước gói ngữ cảnh (`/api/admin/factory/context-preview`).
 - ✅ QA toàn phần, bản nháp `factory_job_drafts`, duyệt/viết lại/từ chối 1-click.
 - ✅ Lịch xuất bản 7 ngày theo giờ Việt Nam và đổi `publishAt` của chương hẹn giờ.

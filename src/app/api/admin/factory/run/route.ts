@@ -8,7 +8,7 @@ import {
   getFactoryOverviewFromStore,
   prepareCloudJobForImmediateRunDb,
 } from "@/lib/factory-repo";
-import { resolveCloudProvider } from "@/lib/llm-provider";
+import { resolveCloudProviderWithPool } from "@/lib/llm-provider";
 import type { FactoryProvider } from "@/types/novel";
 
 export const maxDuration = 300;
@@ -50,7 +50,7 @@ export async function POST(req: Request) {
     } else if (pipeline?.provider === "gemini" || pipeline?.provider === "zai-api") {
       providerType = pipeline.provider;
     } else {
-      const available = pickAvailableCloudProvider();
+      const available = await pickAvailableCloudProvider();
       if (!available) {
         return NextResponse.json(
           { error: "Chưa cấu hình GEMINI_API_KEY hoặc ZAI_API_KEY trên server." },
@@ -60,7 +60,7 @@ export async function POST(req: Request) {
       providerType = available.providerType;
     }
 
-    if (!resolveCloudProvider(providerType)) {
+    if (!(await resolveCloudProviderWithPool(providerType))) {
       return NextResponse.json(
         {
           error:

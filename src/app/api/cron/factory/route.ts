@@ -4,7 +4,7 @@ import { verifyPasswordMatch } from "@/lib/auth-token";
 import { isDatabaseConfigured } from "@/lib/db";
 import { runSingleCloudFactoryJob } from "@/lib/factory-cloud";
 import { getFactoryOverviewFromStore } from "@/lib/factory-repo";
-import { resolveCloudProvider } from "@/lib/llm-provider";
+import { resolveCloudProviderWithPool } from "@/lib/llm-provider";
 
 export const maxDuration = 300;
 
@@ -60,7 +60,7 @@ export async function GET(req: Request) {
         continue;
       }
 
-      if (!resolveCloudProvider(pipeline.provider)) {
+      if (!(await resolveCloudProviderWithPool(pipeline.provider))) {
         skipped += 1;
         continue;
       }

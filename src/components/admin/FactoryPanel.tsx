@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   Eye,
+  KeyRound,
   Play,
   Plus,
   RefreshCw,
@@ -19,6 +20,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { isCorruptedChapterSummary } from "@/lib/factory";
+import { KeyPoolSection } from "@/components/admin/KeyPoolSection";
 import type {
   ChapterSummary,
   FactoryJob,
@@ -32,7 +34,10 @@ interface CloudProvidersInfo {
   geminiConfigured: boolean;
   zaiApiConfigured: boolean;
   geminiModel: string;
+  geminiUtilityModel?: string;
   zaiModel: string;
+  geminiKeyCount?: number;
+  geminiActiveKeyCount?: number;
 }
 
 interface FactoryPanelProps {
@@ -41,7 +46,7 @@ interface FactoryPanelProps {
   onNotice: (msg: string) => void;
 }
 
-type FactorySubTab = "jobs" | "memory" | "settings";
+type FactorySubTab = "jobs" | "memory" | "keys" | "settings";
 
 const JOB_STATUS_LABEL: Record<FactoryJob["status"], string> = {
   pending: "Chờ xử lý",
@@ -528,6 +533,7 @@ export function FactoryPanel({
         qaScore?: number;
         providerUsed?: string;
         modelUsed?: string;
+        keyUsed?: string;
       };
       if (!res.ok || !data.ok) {
         const errMsg = data.error || `Không thể chạy Cloud AI (HTTP ${res.status}).`;
@@ -538,7 +544,8 @@ export function FactoryPanel({
       }
       setActiveTab("jobs");
       await loadFactory();
-      const modelLabel = data.modelUsed ? ` (${data.modelUsed})` : "";
+      const metaParts = [data.modelUsed, data.keyUsed].filter(Boolean).join(" · ");
+      const modelLabel = metaParts ? ` (${metaParts})` : "";
       onNotice(
         `Đã tạo Chương ${data.targetChapter} bằng ${data.providerUsed === "gemini" ? "Gemini API" : "Z.ai API"}${modelLabel}: ${data.status === "qa_review" ? "Chờ duyệt QA" : "Hoàn thành"} (QA ${data.qaScore ?? "-"}/100).`
       );
@@ -561,6 +568,7 @@ export function FactoryPanel({
       const allProcessed: number[] = [];
       let providerUsed = "";
       let modelUsed = "";
+      let keyUsed = "";
       let bibleUpdated = false;
       let lastRemaining = 0;
 
@@ -581,6 +589,7 @@ export function FactoryPanel({
           error?: string;
           providerUsed?: string;
           modelUsed?: string;
+          keyUsed?: string;
           processedChapters?: number[];
           bibleUpdated?: boolean;
           cleanSummaryCount?: number;
@@ -593,6 +602,7 @@ export function FactoryPanel({
         }
         providerUsed = data.providerUsed || providerUsed;
         modelUsed = data.modelUsed || modelUsed;
+        keyUsed = data.keyUsed || keyUsed;
         if (data.processedChapters?.length) {
           allProcessed.push(...data.processedChapters);
         }
@@ -631,7 +641,8 @@ export function FactoryPanel({
           ? `tóm tắt Chương ${allProcessed.join(", ")}`
           : "trí nhớ các chương đã đầy đủ";
       const remNote = lastRemaining > 0 ? ` (còn ${lastRemaining} chương)` : "";
-      const modelLabel = modelUsed ? ` (${modelUsed})` : "";
+      const metaParts = [modelUsed, keyUsed].filter(Boolean).join(" · ");
+      const modelLabel = metaParts ? ` (${metaParts})` : "";
       onNotice(
         `Đã đồng bộ bằng ${providerUsed === "gemini" ? "Gemini" : "Z.ai API"}${modelLabel}: ${chNote}${bibleUpdated ? " + cập nhật Master Story Bible" : ""}${remNote}.`
       );
@@ -1023,8 +1034,8 @@ export function FactoryPanel({
               const statusBadge =
                 card.id === "gemini"
                   ? cloudProviders?.geminiConfigured
-                    ? `Sẵn sàng (${cloudProviders.geminiModel})`
-                    : "Chưa có GEMINI_API_KEY"
+                    ? `Sẵn sàng (${cloudProviders.geminiModel}${cloudProviders.geminiActiveKeyCount ? ` · ${cloudProviders.geminiActiveKeyCount} key` : ""})`
+                    : "Chưa có Gemini API key"
                   : card.id === "zai-api"
                     ? cloudProviders?.zaiApiConfigured
                       ? `Sẵn sàng (${cloudProviders.zaiModel})`
@@ -1283,6 +1294,24 @@ export function FactoryPanel({
           <span className="rounded bg-black/15 px-1.5 py-0.2 font-mono text-[10px]">
             {novelSummaries.length}
           </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("keys")}
+          className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 font-medium cursor-pointer ${
+            activeTab === "keys"
+              ? "bg-accent text-accent-contrast"
+              : "border border-hairline bg-page text-muted hover:text-ink"
+          }`}
+        >
+          <KeyRound className="h-3.5 w-3.5" />
+          <span>API Keys & Quota</span>
+          {cloudProviders?.geminiKeyCount !== undefined && (
+            <span className="rounded bg-black/15 px-1.5 py-0.2 font-mono text-[10px]">
+              {cloudProviders.geminiActiveKeyCount ?? 0}/{cloudProviders.geminiKeyCount}
+            </span>
+          )}
         </button>
 
         <button
@@ -1857,7 +1886,18 @@ export function FactoryPanel({
         </div>
       )}
 
-      {/* TAB 3: PIPELINE SETTINGS & SCHEDULE */}
+      {/* TAB 3: API KEYS & QUOTA POOL */}
+      {activeTab === "keys" && (
+        <KeyPoolSection
+          dbConnected={dbConnected}
+          onNotice={onNotice}
+          onPoolChanged={() => {
+            void loadFactory();
+          }}
+        />
+      )}
+
+      {/* TAB 4: PIPELINE SETTINGS & SCHEDULE */}
       {activeTab === "settings" && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <form

@@ -232,6 +232,63 @@ async function initSchemaAndSeed(): Promise<void> {
       CREATE INDEX IF NOT EXISTS factory_jobs_claim_idx
       ON factory_jobs(status, runner, next_retry_at, created_at, target_chapter)
     `;
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS ai_api_keys (
+        id SERIAL PRIMARY KEY,
+        provider TEXT NOT NULL DEFAULT 'gemini',
+        label TEXT NOT NULL,
+        account_hint TEXT NOT NULL DEFAULT '',
+        encrypted_key TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        auth_tag TEXT NOT NULL,
+        key_fingerprint TEXT NOT NULL UNIQUE,
+        key_preview TEXT NOT NULL,
+        tier TEXT NOT NULL DEFAULT 'free',
+        priority INTEGER NOT NULL DEFAULT 100,
+        enabled BOOLEAN NOT NULL DEFAULT true,
+        status TEXT NOT NULL DEFAULT 'active',
+        cooldown_until TIMESTAMPTZ,
+        exhausted_models JSONB NOT NULL DEFAULT '{}'::jsonb,
+        requests_today INTEGER NOT NULL DEFAULT 0,
+        tokens_today INTEGER NOT NULL DEFAULT 0,
+        usage_date_pt TEXT NOT NULL DEFAULT '',
+        consecutive_errors INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        last_used_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await tx`
+      CREATE INDEX IF NOT EXISTS ai_api_keys_pool_idx
+      ON ai_api_keys(provider, enabled, status, priority, requests_today)
+    `;
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS ai_usage_logs (
+        id BIGSERIAL PRIMARY KEY,
+        key_id INTEGER REFERENCES ai_api_keys(id) ON DELETE SET NULL,
+        key_label TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        task_type TEXT NOT NULL,
+        novel_slug TEXT,
+        job_id INTEGER,
+        status_code INTEGER NOT NULL,
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        error_message TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await tx`
+      CREATE INDEX IF NOT EXISTS ai_usage_logs_created_idx
+      ON ai_usage_logs(created_at DESC)
+    `;
   }).catch((error) => {
     console.warn("Factory Sprint 2 schema migration warning:", error instanceof Error ? error.message : "unknown migration error");
   });

@@ -19,7 +19,7 @@ import {
   upsertChapterSummaryDb,
   upsertStoryBibleDb,
 } from "./factory-repo.ts";
-import { resolveCloudProvider, type LlmProvider } from "./llm-provider.ts";
+import { resolveCloudProviderWithPool, type LlmProvider } from "./llm-provider.ts";
 import { getNovelFromStore } from "./novel-repo.ts";
 import type { FactoryJobStatus, FactoryProvider } from "../types/novel.ts";
 
@@ -46,18 +46,35 @@ export async function runSingleCloudFactoryJob(options: {
   qaScore?: number;
   qaNotes?: string;
   modelUsed?: string;
+  keyUsed?: string;
   errorCode?: string;
   errorMessage?: string;
 }> {
-  const writerProvider = resolveCloudProvider(options.providerType, { role: "writer" });
-  const utilityProvider = resolveCloudProvider(options.providerType, { role: "utility" }) ?? writerProvider;
-  if (!writerProvider || !utilityProvider) {
-    throw new Error(`Provider "${options.providerType}" chưa được cấu hình API key.`);
-  }
-
   const job = await claimFactoryJobDb("cloud", options.workerId, options.novelSlug);
   if (!job) {
     return { claimed: false };
+  }
+
+  const writerProvider = await resolveCloudProviderWithPool(options.providerType, {
+    role: "writer",
+    taskType: "writer",
+    novelSlug: options.novelSlug,
+    jobId: job.id,
+  });
+  const utilityProvider =
+    (await resolveCloudProviderWithPool(options.providerType, {
+      role: "utility",
+      taskType: "utility",
+      novelSlug: options.novelSlug,
+      jobId: job.id,
+    })) ?? writerProvider;
+  if (!writerProvider || !utilityProvider) {
+    await failFactoryJobInfraDb(job.id, {
+      workerId: options.workerId,
+      code: "AUTH_ERROR",
+      message: `Provider "${options.providerType}" chưa được cấu hình API key.`,
+    });
+    throw new Error(`Provider "${options.providerType}" chưa được cấu hình API key.`);
   }
 
   const timeoutMs = options.timeoutMs ?? 120_000;
@@ -175,6 +192,7 @@ export async function runSingleCloudFactoryJob(options: {
       qaScore: result.qaScore,
       qaNotes: result.qaNotes,
       modelUsed: writerProvider.getLastUsedModel?.(),
+      keyUsed: writerProvider.getLastUsedKeyLabel?.(),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Cloud generation failed";
@@ -194,20 +212,20 @@ export async function runSingleCloudFactoryJob(options: {
   }
 }
 
-export function pickAvailableCloudProvider(
+export async function pickAvailableCloudProvider(
   preferred?: FactoryProvider,
-  options?: { role?: "writer" | "utility" }
-): {
+  options?: { role?: "writer" | "utility"; taskType?: string; novelSlug?: string }
+): Promise<{
   providerType: "gemini" | "zai-api";
   provider: LlmProvider;
-} | null {
+} | null> {
   const candidates: Array<"gemini" | "zai-api"> =
     preferred === "zai-api"
       ? ["zai-api", "gemini"]
       : ["gemini", "zai-api"];
 
   for (const candidate of candidates) {
-    const instance = resolveCloudProvider(candidate, options);
+    const instance = await resolveCloudProviderWithPool(candidate, options);
     if (instance) {
       return { providerType: candidate, provider: instance };
     }
@@ -224,6 +242,7 @@ export async function syncNovelMemoryWithCloud(options: {
 }): Promise<{
   providerUsed: "gemini" | "zai-api";
   modelUsed?: string;
+  keyUsed?: string;
   summariesCreated: number;
   processedChapters: number[];
   bibleUpdated: boolean;
@@ -241,8 +260,10 @@ export async function syncNovelMemoryWithCloud(options: {
   }
 
   const pipeline = overview.pipelines.find((p) => p.novelSlug === options.novelSlug);
-  const picked = pickAvailableCloudProvider(options.providerOverride ?? pipeline?.provider, {
+  const picked = await pickAvailableCloudProvider(options.providerOverride ?? pipeline?.provider, {
     role: "utility",
+    taskType: "sync_memory",
+    novelSlug: options.novelSlug,
   });
   if (!picked) {
     throw new Error("Chưa cấu hình GEMINI_API_KEY hoặc ZAI_API_KEY trên server.");
@@ -386,6 +407,7 @@ export async function syncNovelMemoryWithCloud(options: {
   return {
     providerUsed: picked.providerType,
     modelUsed: picked.provider.getLastUsedModel?.(),
+    keyUsed: picked.provider.getLastUsedKeyLabel?.(),
     summariesCreated: processedChapters.length,
     processedChapters,
     bibleUpdated,

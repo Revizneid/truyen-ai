@@ -139,3 +139,47 @@ export interface FactoryJobDraft {
   createdAt: string;
   updatedAt: string;
 }
+
+export type AiKeyTier = "free" | "paid";
+
+export type AiKeyStatus = "active" | "cooldown" | "exhausted" | "invalid";
+
+export interface AiApiKeySummary {
+  id: number | null;
+  source: "db" | "env";
+  provider: "gemini" | "zai-api";
+  label: string;
+  accountHint: string;
+  keyPreview: string;
+  tier: AiKeyTier;
+  priority: number;
+  enabled: boolean;
+  status: AiKeyStatus;
+  cooldownUntil: string | null;
+  exhaustedModels: Record<string, string>;
+  requestsToday: number;
+  tokensToday: number;
+  usageDatePt: string;
+  consecutiveErrors: number;
+  lastError: string | null;
+  lastUsedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiUsageLogEntry {
+  id: number;
+  keyId: number | null;
+  keyLabel: string;
+  provider: string;
+  model: string;
+  taskType: string;
+  novelSlug: string | null;
+  jobId: number | null;
+  statusCode: number;
+  promptTokens: number;
+  outputTokens: number;
+  durationMs: number;
+  errorMessage: string | null;
+  createdAt: string;
+}

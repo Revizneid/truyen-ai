@@ -5,6 +5,7 @@ import {
   GeminiLlmProvider,
   getCloudProviderStatus,
   getDefaultGeminiModel,
+  KeyPoolGeminiProvider,
   ZaiLlmProvider,
 } from "../src/lib/llm-provider.ts";
 
@@ -303,6 +304,79 @@ describe("cloud LLM providers", () => {
     } finally {
       globalThis.fetch = originalFetch;
       if (prevModel !== undefined) process.env.GEMINI_MODEL = prevModel;
+    }
+  });
+
+  it("rotates across multi-account Gemini keys on the same model before falling back", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: Array<{ url: string; key: string }> = [];
+    const failures: Array<{ label: string; isDailyQuota: boolean; isInvalidKey: boolean }> = [];
+    const successes: Array<{ label: string; model: string }> = [];
+
+    globalThis.fetch = async (url, init) => {
+      const key = (init?.headers as Record<string, string>)["x-goog-api-key"];
+      calls.push({ url: String(url), key });
+      if (key === "key-acc-1") {
+        return new Response(
+          JSON.stringify({
+            error: { code: 429, message: "free_tier_requests, limit: 20" },
+          }),
+          { status: 429 }
+        );
+      }
+      if (key === "key-acc-2") {
+        return new Response(
+          JSON.stringify({ error: { code: 401, message: "API key not valid" } }),
+          { status: 401 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 25 },
+          candidates: [{ finishReason: "STOP", content: { parts: [{ text: "Chào từ Acc 3" }] } }],
+        }),
+        { status: 200 }
+      );
+    };
+
+    try {
+      const pool = new KeyPoolGeminiProvider(
+        { model: "gemini-3.5-flash-lite", taskType: "writer" },
+        {
+          getCandidates: async () => [
+            { id: 1, source: "db", label: "Gmail 1", apiKey: "key-acc-1", tier: "free", priority: 10, requestsToday: 0 },
+            { id: 2, source: "db", label: "Gmail 2", apiKey: "key-acc-2", tier: "free", priority: 20, requestsToday: 0 },
+            { id: 3, source: "db", label: "Gmail 3", apiKey: "key-acc-3", tier: "free", priority: 30, requestsToday: 0 },
+          ],
+          onFailure: async (opt) => {
+            failures.push({
+              label: opt.candidate.label,
+              isDailyQuota: opt.isDailyQuota,
+              isInvalidKey: opt.isInvalidKey,
+            });
+          },
+          onSuccess: async (opt) => {
+            successes.push({ label: opt.candidate.label, model: opt.model });
+          },
+        }
+      );
+
+      const text = await pool.generate("Viết đoạn mẫu", {
+        signal: new AbortController().signal,
+        timeoutMs: 2000,
+      });
+      assert.equal(text, "Chào từ Acc 3");
+      assert.equal(pool.getLastUsedModel(), "gemini-3.5-flash-lite");
+      assert.equal(pool.getLastUsedKeyLabel(), "Gmail 3");
+      assert.equal(calls.length, 3);
+      assert.ok(calls.every((c) => c.url.includes("gemini-3.5-flash-lite")));
+      assert.deepEqual(failures, [
+        { label: "Gmail 1", isDailyQuota: true, isInvalidKey: false },
+        { label: "Gmail 2", isDailyQuota: false, isInvalidKey: true },
+      ]);
+      assert.deepEqual(successes, [{ label: "Gmail 3", model: "gemini-3.5-flash-lite" }]);
+    } finally {
+      globalThis.fetch = originalFetch;
     }
   });
 });

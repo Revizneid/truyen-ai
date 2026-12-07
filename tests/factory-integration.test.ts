@@ -221,4 +221,50 @@ describe("factory repository integration", { skip: !testUrl }, () => {
       assert.equal(publicRows.some((row) => row.number === 110 || row.number === 111), false);
     } finally { await sql.end(); }
   });
+
+  it("encrypts, orders, and rotates multi-account Gemini keys in ai_api_keys", async () => {
+    process.env.DATABASE_URL = testUrl;
+    const sql = postgres(testUrl!, { ssl: "require", max: 1 });
+    try {
+      const { ensureSchema } = await import("../src/lib/db.ts");
+      await ensureSchema();
+      await sql`DELETE FROM ai_usage_logs WHERE key_label LIKE 'Sandbox Key%'`;
+      await sql`DELETE FROM ai_api_keys WHERE label LIKE 'Sandbox Key%'`;
+
+      const poolRepo = await import("../src/lib/key-pool-repo.ts");
+      const added = await poolRepo.addApiKeysDb([
+        { label: "Sandbox Key A", accountHint: "a@gmail.com", apiKey: "AIzaSandboxKeyA111111", priority: 10 },
+        { label: "Sandbox Key B", accountHint: "b@gmail.com", apiKey: "AIzaSandboxKeyB222222", priority: 20 },
+        { label: "Sandbox Key Dup", accountHint: "a2@gmail.com", apiKey: "AIzaSandboxKeyA111111", priority: 30 },
+      ]);
+      assert.equal(added.addedCount, 2);
+      assert.equal(added.skippedDuplicates, 1);
+
+      const candidates = await poolRepo.getCandidatePoolKeys("gemini", "gemini-3.5-flash-lite");
+      const sandboxCandidates = candidates.filter((c) => c.label.startsWith("Sandbox Key"));
+      assert.equal(sandboxCandidates.length, 2);
+      assert.equal(sandboxCandidates[0].label, "Sandbox Key A");
+      assert.equal(sandboxCandidates[0].apiKey, "AIzaSandboxKeyA111111");
+
+      await poolRepo.recordKeyFailure({
+        candidate: sandboxCandidates[0],
+        model: "gemini-3.5-flash-lite",
+        taskType: "integration_test",
+        statusCode: 429,
+        errorMessage: "free_tier_requests, limit: 20",
+        isDailyQuota: true,
+        isInvalidKey: false,
+        durationMs: 120,
+      });
+
+      const afterExhaust = await poolRepo.getCandidatePoolKeys("gemini", "gemini-3.5-flash-lite");
+      const remainingSandbox = afterExhaust.filter((c) => c.label.startsWith("Sandbox Key"));
+      assert.equal(remainingSandbox.length, 1);
+      assert.equal(remainingSandbox[0].label, "Sandbox Key B");
+
+      // Clean up test keys
+      await sql`DELETE FROM ai_usage_logs WHERE key_label LIKE 'Sandbox Key%'`;
+      await sql`DELETE FROM ai_api_keys WHERE label LIKE 'Sandbox Key%'`;
+    } finally { await sql.end(); }
+  });
 });
