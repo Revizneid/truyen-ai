@@ -16,6 +16,11 @@ import {
   type NovelExportBundle,
 } from "./factory-critic.ts";
 import {
+  buildWeeklyStudioAnalytics,
+  type RawAnalyticsJob,
+  type RawAnalyticsLog,
+} from "./studio-analytics.ts";
+import {
   mapChapterBlueprintRow,
   mapStoryArcRow,
   type ChapterBlueprintRow,
@@ -23,6 +28,7 @@ import {
 } from "./studio.ts";
 import { getNovelFromStore } from "./novel-repo.ts";
 import type {
+  AiKeyTier,
   ChapterBlueprint,
   ChapterSummary,
   ContinuityCriticReport,
@@ -35,6 +41,7 @@ import type {
   NovelStatus,
   StoryArc,
   StoryBible,
+  StudioWeeklyAnalytics,
 } from "../types/novel.ts";
 
 interface StoryBibleDbRow {
@@ -168,6 +175,7 @@ export async function getFactoryOverviewFromStore(): Promise<{
         planned_chapters: number | null;
         structure_template: string | null;
         enable_critic: boolean | null;
+        enable_context_cache: boolean | null;
         updated_at: Date | string;
       }>
     >`SELECT * FROM factory_pipelines ORDER BY updated_at DESC`,
@@ -228,6 +236,7 @@ export async function getFactoryOverviewFromStore(): Promise<{
       plannedChapters: Number(r.planned_chapters) || 0,
       structureTemplate: r.structure_template || "",
       enableCritic: Boolean(r.enable_critic),
+      enableContextCache: Boolean(r.enable_context_cache),
       updatedAt: toIso(r.updated_at),
     })),
     jobs: jobRows.map((r) => ({
@@ -406,9 +415,10 @@ export async function upsertFactoryPipelineDb(
   const plannedChapters = Math.max(0, Math.floor(Number(pipeline.plannedChapters) || 0));
   const structureTemplate = pipeline.structureTemplate?.trim() ?? "";
   const enableCritic = Boolean(pipeline.enableCritic);
+  const enableContextCache = Boolean(pipeline.enableContextCache);
   await sql`
-    INSERT INTO factory_pipelines (novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours, publish_time_local, min_words, max_words, production_mode, planned_chapters, structure_template, enable_critic, updated_at)
-    VALUES (${pipeline.novelSlug}, ${pipeline.enabled}, ${pipeline.provider}, ${pipeline.chatUrl}, ${pipeline.autoPublish}, ${pipeline.publishIntervalHours}, ${pipeline.publishTimeLocal}, ${pipeline.minWords}, ${pipeline.maxWords}, ${productionMode}, ${plannedChapters}, ${structureTemplate}, ${enableCritic}, NOW())
+    INSERT INTO factory_pipelines (novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours, publish_time_local, min_words, max_words, production_mode, planned_chapters, structure_template, enable_critic, enable_context_cache, updated_at)
+    VALUES (${pipeline.novelSlug}, ${pipeline.enabled}, ${pipeline.provider}, ${pipeline.chatUrl}, ${pipeline.autoPublish}, ${pipeline.publishIntervalHours}, ${pipeline.publishTimeLocal}, ${pipeline.minWords}, ${pipeline.maxWords}, ${productionMode}, ${plannedChapters}, ${structureTemplate}, ${enableCritic}, ${enableContextCache}, NOW())
     ON CONFLICT (novel_slug) DO UPDATE SET
       enabled = EXCLUDED.enabled,
       provider = EXCLUDED.provider,
@@ -422,6 +432,7 @@ export async function upsertFactoryPipelineDb(
       planned_chapters = EXCLUDED.planned_chapters,
       structure_template = EXCLUDED.structure_template,
       enable_critic = EXCLUDED.enable_critic,
+      enable_context_cache = EXCLUDED.enable_context_cache,
       updated_at = NOW()
   `;
 
@@ -691,6 +702,9 @@ export interface ClaimedFactoryJob {
   maxWords: number;
   productionMode: FactoryProductionMode;
   enableCritic: boolean;
+  enableContextCache: boolean;
+  staticCachePrefix?: string;
+  dynamicPromptSuffix?: string;
   structureGuide: string;
 }
 
@@ -802,8 +816,8 @@ export async function claimFactoryJobDb(
   const [bibleRows, pipelineRows, summaryRows, arcRows, blueprintRows] = await Promise.all([
     sql<StoryBibleDbRow[]>`SELECT * FROM story_bibles WHERE novel_slug = ${job.novel_slug}`,
     sql<
-      Array<{ min_words: number; max_words: number; production_mode: string | null; structure_template: string | null; enable_critic: boolean | null }>
-    >`SELECT min_words, max_words, production_mode, structure_template, enable_critic FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
+      Array<{ min_words: number; max_words: number; production_mode: string | null; structure_template: string | null; enable_critic: boolean | null; enable_context_cache: boolean | null }>
+    >`SELECT min_words, max_words, production_mode, structure_template, enable_critic, enable_context_cache FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
     sql<
       Array<{ novel_slug: string; chapter_number: number; summary: string; key_events: string; character_states: string; created_at: Date }>
     >`SELECT * FROM chapter_summaries WHERE novel_slug = ${job.novel_slug} AND chapter_number < ${job.target_chapter} ORDER BY chapter_number ASC`,
@@ -825,6 +839,7 @@ export async function claimFactoryJobDb(
       ? "studio-quality"
       : "economy";
   const enableCritic = Boolean(pipelineRows[0]?.enable_critic);
+  const enableContextCache = Boolean(pipelineRows[0]?.enable_context_cache);
   const targetWords = bible?.targetWords ?? 2500;
 
   const allSummaries = summaryRows.map((row) => ({
@@ -867,6 +882,17 @@ export async function claimFactoryJobDb(
     WHERE id = ${job.id}
   `;
 
+  let staticCachePrefix: string | undefined;
+  let dynamicPromptSuffix: string | undefined;
+  if (enableContextCache && promptUsed.length >= 8000) {
+    const marker = "\n\n## Tóm tắt & Trí nhớ các chương gần nhất";
+    const idx = promptUsed.indexOf(marker);
+    if (idx > 6000) {
+      staticCachePrefix = promptUsed.slice(0, idx).trim();
+      dynamicPromptSuffix = promptUsed.slice(idx).trim();
+    }
+  }
+
   return {
     id: job.id,
     novelSlug: job.novel_slug,
@@ -880,6 +906,9 @@ export async function claimFactoryJobDb(
     maxWords,
     productionMode,
     enableCritic,
+    enableContextCache,
+    staticCachePrefix,
+    dynamicPromptSuffix,
     structureGuide,
   };
 }
@@ -1991,6 +2020,117 @@ export async function getNovelExportBundleDb(
       createdAt:
         row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
     })),
+  });
+}
+
+export async function pruneOldStudioTelemetryDb(options?: {
+  usageLogRetentionDays?: number;
+  jobPromptArchiveDays?: number;
+}): Promise<{ deletedUsageLogs: number; compactedJobPrompts: number }> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
+  await ensureSchema();
+  const sql = getSql();
+  const usageDays = Math.max(7, Math.floor(options?.usageLogRetentionDays ?? 30));
+  const archiveDays = Math.max(7, Math.floor(options?.jobPromptArchiveDays ?? 30));
+
+  const [deletedLogs, compactedJobs] = await Promise.all([
+    sql<{ id: number }[]>`
+      DELETE FROM ai_usage_logs
+      WHERE created_at < NOW() - make_interval(days => ${usageDays})
+      RETURNING id
+    `,
+    sql<{ id: number }[]>`
+      UPDATE factory_jobs
+      SET prompt_used = '(archived)', updated_at = NOW()
+      WHERE status = 'completed'
+        AND finished_at IS NOT NULL
+        AND finished_at < NOW() - make_interval(days => ${archiveDays})
+        AND length(prompt_used) > 200
+      RETURNING id
+    `,
+  ]);
+
+  return {
+    deletedUsageLogs: deletedLogs.length,
+    compactedJobPrompts: compactedJobs.length,
+  };
+}
+
+export async function getStudioAnalyticsDb(options?: {
+  days?: number;
+  novelSlug?: string;
+}): Promise<StudioWeeklyAnalytics> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
+  await ensureSchema();
+  const sql = getSql();
+  const days = Math.max(1, Math.min(30, Math.floor(options?.days ?? 14)));
+  const slugFilter = options?.novelSlug?.trim() || null;
+
+  const [logRows, jobRows, keyRows] = await Promise.all([
+    sql<
+      Array<{
+        key_id: number | null;
+        model: string;
+        novel_slug: string | null;
+        status_code: number;
+        prompt_tokens: number;
+        output_tokens: number;
+        duration_ms: number;
+        created_at: Date | string;
+      }>
+    >`
+      SELECT key_id, model, novel_slug, status_code, prompt_tokens, output_tokens, duration_ms, created_at
+      FROM ai_usage_logs
+      WHERE created_at >= NOW() - make_interval(days => ${days + 1})
+        AND (${slugFilter}::text IS NULL OR novel_slug = ${slugFilter})
+      ORDER BY created_at DESC
+    `,
+    sql<
+      Array<{
+        novel_slug: string;
+        status: string;
+        qa_score: number | null;
+        finished_at: Date | string | null;
+      }>
+    >`
+      SELECT novel_slug, status, qa_score, finished_at
+      FROM factory_jobs
+      WHERE status = 'completed'
+        AND finished_at >= NOW() - make_interval(days => ${days + 1})
+        AND (${slugFilter}::text IS NULL OR novel_slug = ${slugFilter})
+    `,
+    sql<Array<{ id: number; tier: string }>>`
+      SELECT id, tier FROM ai_api_keys
+    `,
+  ]);
+
+  const logs: RawAnalyticsLog[] = logRows.map((r) => ({
+    keyId: r.key_id,
+    model: r.model,
+    novelSlug: r.novel_slug,
+    statusCode: Number(r.status_code) || 0,
+    promptTokens: Number(r.prompt_tokens) || 0,
+    outputTokens: Number(r.output_tokens) || 0,
+    durationMs: Number(r.duration_ms) || 0,
+    createdAt: r.created_at,
+  }));
+
+  const jobs: RawAnalyticsJob[] = jobRows.map((j) => ({
+    novelSlug: j.novel_slug,
+    status: j.status,
+    qaScore: j.qa_score,
+    finishedAt: j.finished_at,
+  }));
+
+  const keyTierById = new Map<number, AiKeyTier>(
+    keyRows.map((k) => [k.id, k.tier === "paid" ? "paid" : "free"])
+  );
+
+  return buildWeeklyStudioAnalytics({
+    days,
+    logs,
+    jobs,
+    keyTierById,
   });
 }
 

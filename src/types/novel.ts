@@ -90,6 +90,7 @@ export interface FactoryPipeline {
   plannedChapters?: number;
   structureTemplate?: string;
   enableCritic?: boolean;
+  enableContextCache?: boolean;
   updatedAt: string;
 }
 
@@ -264,4 +265,54 @@ export interface ContinuityCriticReport {
   verdict: "pass" | "needs_polish";
   summary: string;
   issues: CriticIssue[];
+}
+
+export interface DailyStudioStat {
+  date: string;
+  requests: number;
+  successCount: number;
+  errorCount: number;
+  promptTokens: number;
+  outputTokens: number;
+  chaptersCompleted: number;
+  avgLatencyMs: number;
+  estimatedUsd: number;
+  freeTierSavedUsd: number;
+}
+
+export interface ModelUsageStat {
+  model: string;
+  requests: number;
+  successCount: number;
+  promptTokens: number;
+  outputTokens: number;
+  avgLatencyMs: number;
+  estimatedUsd: number;
+}
+
+export interface NovelUsageStat {
+  novelSlug: string;
+  requests: number;
+  totalTokens: number;
+  chaptersCompleted: number;
+  avgQaScore: number | null;
+}
+
+export interface StudioWeeklyAnalytics {
+  days: number;
+  sinceDate: string;
+  totals: {
+    totalRequests: number;
+    successRate: number;
+    totalPromptTokens: number;
+    totalOutputTokens: number;
+    totalChapters: number;
+    avgQaScore: number | null;
+    avgLatencyMs: number;
+    totalEstimatedUsd: number;
+    totalFreeTierSavedUsd: number;
+  };
+  daily: DailyStudioStat[];
+  byModel: ModelUsageStat[];
+  byNovel: NovelUsageStat[];
 }

@@ -45,3 +45,4 @@ Ngày: 2026-12-07
 - **`npm.cmd test`**: **63/63** unit test qua **15 suites** pass (`fail 0`, bổ sung [tests/factory-critic.test.ts](file:///d:/Projects/TruyenAI/tests/factory-critic.test.ts)); riêng [tests/factory-integration.test.ts](file:///d:/Projects/TruyenAI/tests/factory-integration.test.ts) bị `# SKIP` do chưa có `TEST_DATABASE_URL` hợp lệ.
 - **`npm.cmd run lint`**: Đạt (0 lỗi).
 - **`npm.cmd run build`**: Next.js 16.4.6 compile & typecheck thành công **64/64** route/trang không có cảnh báo prerender.
+

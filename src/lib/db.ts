@@ -185,6 +185,7 @@ async function initSchemaAndSeed(): Promise<void> {
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS planned_chapters INTEGER NOT NULL DEFAULT 0`;
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS structure_template TEXT NOT NULL DEFAULT ''`;
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS enable_critic BOOLEAN NOT NULL DEFAULT false`;
+    await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS enable_context_cache BOOLEAN NOT NULL DEFAULT false`;
     await tx`ALTER TABLE story_bibles ADD COLUMN IF NOT EXISTS lore_glossary TEXT NOT NULL DEFAULT ''`;
     await tx`ALTER TABLE factory_pipelines ALTER COLUMN auto_publish SET DEFAULT false`;
     await tx`ALTER TABLE chapters ADD COLUMN IF NOT EXISTS source TEXT`;
@@ -293,6 +294,11 @@ async function initSchemaAndSeed(): Promise<void> {
     await tx`
       CREATE INDEX IF NOT EXISTS ai_usage_logs_created_idx
       ON ai_usage_logs(created_at DESC)
+    `;
+
+    await tx`
+      CREATE INDEX IF NOT EXISTS ai_usage_logs_novel_created_idx
+      ON ai_usage_logs(novel_slug, created_at DESC)
     `;
 
     await tx`

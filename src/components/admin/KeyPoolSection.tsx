@@ -2,16 +2,23 @@
 
 import { useEffect, useState } from "react";
 import {
+  BarChart3,
   Check,
   KeyRound,
   Plus,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Zap,
 } from "lucide-react";
-import type { AiApiKeySummary, AiKeyTier, AiUsageLogEntry } from "@/types/novel";
+import type {
+  AiApiKeySummary,
+  AiKeyTier,
+  AiUsageLogEntry,
+  StudioWeeklyAnalytics,
+} from "@/types/novel";
 
 interface KeyPoolSectionProps {
   dbConnected: boolean;
@@ -45,9 +52,11 @@ export function KeyPoolSection({
 }: KeyPoolSectionProps) {
   const [keys, setKeys] = useState<AiApiKeySummary[]>([]);
   const [recentLogs, setRecentLogs] = useState<AiUsageLogEntry[]>([]);
+  const [analytics, setAnalytics] = useState<StudioWeeklyAnalytics | null>(null);
   const [todayPt, setTodayPt] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [cleaningDb, setCleaningDb] = useState(false);
   const [testingId, setTestingId] = useState<number | null>(null);
 
   const [bulkMode, setBulkMode] = useState(false);
@@ -61,16 +70,26 @@ export function KeyPoolSection({
   const loadPool = async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/admin/factory/keys");
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        keys?: AiApiKeySummary[];
-        recentLogs?: AiUsageLogEntry[];
-        todayPt?: string;
-      };
-      setKeys(data.keys ?? []);
-      setRecentLogs(data.recentLogs ?? []);
-      setTodayPt(data.todayPt ?? "");
+      const [keysRes, analyticsRes] = await Promise.all([
+        fetch("/api/admin/factory/keys"),
+        fetch("/api/admin/factory/analytics?days=14"),
+      ]);
+      if (keysRes.ok) {
+        const data = (await keysRes.json()) as {
+          keys?: AiApiKeySummary[];
+          recentLogs?: AiUsageLogEntry[];
+          todayPt?: string;
+        };
+        setKeys(data.keys ?? []);
+        setRecentLogs(data.recentLogs ?? []);
+        setTodayPt(data.todayPt ?? "");
+      }
+      if (analyticsRes.ok) {
+        const aData = (await analyticsRes.json()) as {
+          analytics?: StudioWeeklyAnalytics;
+        };
+        if (aData.analytics) setAnalytics(aData.analytics);
+      }
     } finally {
       setLoading(false);
     }
@@ -78,20 +97,30 @@ export function KeyPoolSection({
 
   useEffect(() => {
     let active = true;
-    fetch("/api/admin/factory/keys")
-      .then((res) => (res.ok ? res.json() : null))
+    Promise.all([
+      fetch("/api/admin/factory/keys").then((res) => (res.ok ? res.json() : null)),
+      fetch("/api/admin/factory/analytics?days=14").then((res) =>
+        res.ok ? res.json() : null
+      ),
+    ])
       .then(
-        (
-          data: {
+        ([data, aData]: [
+          {
             keys?: AiApiKeySummary[];
             recentLogs?: AiUsageLogEntry[];
             todayPt?: string;
-          } | null
-        ) => {
-          if (!active || !data) return;
-          setKeys(data.keys ?? []);
-          setRecentLogs(data.recentLogs ?? []);
-          setTodayPt(data.todayPt ?? "");
+          } | null,
+          { analytics?: StudioWeeklyAnalytics } | null,
+        ]) => {
+          if (!active) return;
+          if (data) {
+            setKeys(data.keys ?? []);
+            setRecentLogs(data.recentLogs ?? []);
+            setTodayPt(data.todayPt ?? "");
+          }
+          if (aData?.analytics) {
+            setAnalytics(aData.analytics);
+          }
         }
       )
       .catch(() => {})
@@ -211,6 +240,33 @@ export function KeyPoolSection({
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRunMaintenance = async () => {
+    if (!dbConnected) return;
+    setCleaningDb(true);
+    try {
+      const res = await fetch("/api/admin/factory/maintenance", {
+        method: "POST",
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        recoveredLeases?: number;
+        deletedUsageLogs?: number;
+        compactedJobPrompts?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        onNotice(data.error || "Không thể dọn dẹp DB.");
+        return;
+      }
+      await loadPool();
+      onNotice(
+        `Đã tối ưu DB: mở khóa ${data.recoveredLeases ?? 0} job treo, xóa ${data.deletedUsageLogs ?? 0} log >30 ngày, nén ${data.compactedJobPrompts ?? 0} prompt job cũ.`
+      );
+    } finally {
+      setCleaningDb(false);
     }
   };
 
@@ -513,6 +569,152 @@ export function KeyPoolSection({
               );
             })}
           </ul>
+        )}
+      </section>
+
+      {/* Weekly Analytics & DB Maintenance */}
+      <section className="space-y-4 rounded-lg border border-hairline bg-elevated/50 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-3">
+          <div className="flex items-center gap-2">
+            <BarChart3 className="h-4 w-4 text-ink" />
+            <div>
+              <h3 className="font-serif text-base font-semibold text-ink">
+                Thống kê Sản lượng & Chi phí (14 ngày)
+              </h3>
+              <p className="text-[11px] text-muted">
+                Theo dõi số chương hoàn tất, lượng token, độ trễ và dọn dẹp log cho quy mô 100+ chương.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={!dbConnected || cleaningDb}
+            onClick={() => void handleRunMaintenance()}
+            className="inline-flex items-center gap-1.5 rounded border border-hairline bg-page px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface disabled:opacity-50 cursor-pointer"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>{cleaningDb ? "Đang dọn dẹp..." : "Dọn dẹp & Tối ưu DB"}</span>
+          </button>
+        </div>
+
+        {!analytics ? (
+          <p className="py-4 text-xs text-muted">
+            {loading ? "Đang tải dữ liệu thống kê..." : "Chưa có dữ liệu thống kê."}
+          </p>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded border border-hairline bg-page p-3">
+                <p className="text-[10px] uppercase tracking-wider text-muted">Chương hoàn tất</p>
+                <p className="mt-1 font-serif text-lg font-semibold text-ink">
+                  {analytics.totals.totalChapters} ch.
+                </p>
+                <p className="text-[10px] text-muted">
+                  QA TB: {analytics.totals.avgQaScore !== null ? `${analytics.totals.avgQaScore}/100` : "-"}
+                </p>
+              </div>
+              <div className="rounded border border-hairline bg-page p-3">
+                <p className="text-[10px] uppercase tracking-wider text-muted">Lượt gọi & Tỉ lệ đạt</p>
+                <p className="mt-1 font-serif text-lg font-semibold text-ink">
+                  {analytics.totals.totalRequests} req
+                </p>
+                <p className="text-[10px] text-muted">
+                  OK: {analytics.totals.successRate}% · {analytics.totals.avgLatencyMs}ms TB
+                </p>
+              </div>
+              <div className="rounded border border-hairline bg-page p-3">
+                <p className="text-[10px] uppercase tracking-wider text-muted">Tổng Tokens (In / Out)</p>
+                <p className="mt-1 font-mono text-sm font-semibold text-ink">
+                  {(
+                    analytics.totals.totalPromptTokens + analytics.totals.totalOutputTokens
+                  ).toLocaleString("vi-VN")}
+                </p>
+                <p className="text-[10px] text-muted">
+                  {analytics.totals.totalPromptTokens.toLocaleString("vi-VN")} /{" "}
+                  {analytics.totals.totalOutputTokens.toLocaleString("vi-VN")}
+                </p>
+              </div>
+              <div className="rounded border border-hairline bg-page p-3">
+                <p className="text-[10px] uppercase tracking-wider text-muted">Chi phí & Tiết kiệm Free</p>
+                <p className="mt-1 font-mono text-sm font-semibold text-ink">
+                  ${analytics.totals.totalEstimatedUsd.toFixed(4)}
+                </p>
+                <p className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                  Tiết kiệm: ~${analytics.totals.totalFreeTierSavedUsd.toFixed(4)}
+                </p>
+              </div>
+            </div>
+
+            {/* 14-day Daily Bar Strip */}
+            <div className="rounded border border-hairline bg-page p-3">
+              <p className="mb-2 text-[11px] font-medium text-ink">
+                Biểu đồ lượt gọi & chương hoàn tất 14 ngày gần nhất (giờ VN)
+              </p>
+              <div className="flex h-24 items-end gap-1.5">
+                {(() => {
+                  const maxReq = Math.max(
+                    1,
+                    ...analytics.daily.map((d) => Math.max(d.requests, d.chaptersCompleted * 3))
+                  );
+                  return analytics.daily.map((day) => {
+                    const reqHeight = Math.max(
+                      day.requests > 0 ? 8 : 2,
+                      Math.round((day.requests / maxReq) * 100)
+                    );
+                    return (
+                      <div
+                        key={day.date}
+                        className="flex flex-1 flex-col items-center justify-end gap-1"
+                        title={`${day.date}: ${day.requests} req, ${day.chaptersCompleted} chương, ${(day.promptTokens + day.outputTokens).toLocaleString("vi-VN")} tok`}
+                      >
+                        <div className="flex w-full items-end justify-center gap-0.5 h-16">
+                          <div
+                            className="w-full rounded-t bg-accent/80 transition-all"
+                            style={{ height: `${reqHeight}%` }}
+                          />
+                        </div>
+                        <span className="font-mono text-[9px] text-muted">
+                          {day.date.slice(5)}
+                        </span>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+
+            {(analytics.byModel.length > 0 || analytics.byNovel.length > 0) && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="rounded border border-hairline bg-page p-3">
+                  <p className="mb-2 text-[11px] font-semibold text-ink">Theo Model</p>
+                  <ul className="space-y-1.5 text-[11px]">
+                    {analytics.byModel.map((m) => (
+                      <li key={m.model} className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-ink">{m.model}</span>
+                        <span className="font-mono text-muted">
+                          {m.requests} req · {(m.promptTokens + m.outputTokens).toLocaleString("vi-VN")} tok · {m.avgLatencyMs}ms
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="rounded border border-hairline bg-page p-3">
+                  <p className="mb-2 text-[11px] font-semibold text-ink">Theo Truyện</p>
+                  <ul className="space-y-1.5 text-[11px]">
+                    {analytics.byNovel.map((n) => (
+                      <li key={n.novelSlug} className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-ink">{n.novelSlug}</span>
+                        <span className="font-mono text-muted">
+                          {n.chaptersCompleted} ch. · {n.totalTokens.toLocaleString("vi-VN")} tok
+                          {n.avgQaScore !== null ? ` · QA ${n.avgQaScore}` : ""}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </section>
     </div>

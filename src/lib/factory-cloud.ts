@@ -119,11 +119,13 @@ export async function runSingleCloudFactoryJob(options: {
         .catch(() => "");
     }
 
-    const writerPrompt = outline.trim()
-      ? `${job.promptUsed}\n\n## Dàn ý phân cảnh bắt buộc cho Chương ${job.targetChapter}\n${outline.trim()}`
-      : `${job.promptUsed}\n\n## Lưu ý chế độ viết\nTuân thủ ${job.structureGuide || "cấu trúc phân cảnh của truyện"}, đạt khoảng ${job.targetWords.toLocaleString("vi-VN")} chữ (${job.minWords.toLocaleString("vi-VN")}–${job.maxWords.toLocaleString("vi-VN")} chữ).`;
+    const writerTail = outline.trim()
+      ? `\n\n## Dàn ý phân cảnh bắt buộc cho Chương ${job.targetChapter}\n${outline.trim()}`
+      : `\n\n## Lưu ý chế độ viết\nTuân thủ ${job.structureGuide || "cấu trúc phân cảnh của truyện"}, đạt khoảng ${job.targetWords.toLocaleString("vi-VN")} chữ (${job.minWords.toLocaleString("vi-VN")}–${job.maxWords.toLocaleString("vi-VN")} chữ).`;
 
-    // Step 2: Writer — generates full chapter using multi-tier context + outline.
+    const writerPrompt = `${job.promptUsed}${writerTail}`;
+
+    // Step 2: Writer — generates full chapter using multi-tier context (+ optional Gemini Context Cache).
     const rawChapter = await writerProvider.generate(writerPrompt, {
       signal: options.signal,
       timeoutMs,
@@ -131,6 +133,17 @@ export async function runSingleCloudFactoryJob(options: {
       temperature: 0.7,
       maxOutputTokens: 16384,
       thinkingBudget: 1024,
+      cacheContext:
+        options.providerType === "gemini" &&
+        job.enableContextCache &&
+        job.staticCachePrefix &&
+        job.dynamicPromptSuffix
+          ? {
+              prefixText: job.staticCachePrefix,
+              dynamicSuffix: `${job.dynamicPromptSuffix}${writerTail}`,
+              displayName: `mocvan-${job.novelSlug}`,
+            }
+          : undefined,
     });
 
     let chapterText = normalizeFactoryChapterOutput(rawChapter, job.targetChapter);

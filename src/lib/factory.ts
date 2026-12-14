@@ -180,13 +180,28 @@ export function buildFactoryPrompt(options: {
 
   const cleanEarlier = earlierSummaries.filter((s) => !isCorruptedChapterSummary(s.summary));
   if (cleanEarlier.length > 0) {
-    const timelineLines = cleanEarlier
-      .map((s) => {
-        const extra = s.keyEvents?.trim() ? ` (${s.keyEvents.trim()})` : "";
-        return `- Ch. ${s.chapterNumber}: ${s.summary.trim()}${extra}`;
-      })
-      .join("\n");
-    sections.push(`## Dòng thời gian các chương trước đó\n${timelineLines}`);
+    const detailedWindow = 30;
+    const cutoff = Math.max(0, cleanEarlier.length - detailedWindow);
+    const archivedOlder = cleanEarlier.slice(0, cutoff);
+    const detailedEarlier = cleanEarlier.slice(cutoff);
+
+    const timelineLines: string[] = [];
+    if (archivedOlder.length > 0) {
+      timelineLines.push(
+        `### Tóm lược nén các chương đầu (Ch. ${archivedOlder[0].chapterNumber}–${archivedOlder[archivedOlder.length - 1].chapterNumber})`
+      );
+      for (const s of archivedOlder) {
+        const condensed = s.summary.trim().replace(/\s+/g, " ");
+        const short = condensed.length > 140 ? `${condensed.slice(0, 137)}...` : condensed;
+        timelineLines.push(`- Ch. ${s.chapterNumber}: ${short}`);
+      }
+    }
+    for (const s of detailedEarlier) {
+      const extra = s.keyEvents?.trim() ? ` (${s.keyEvents.trim()})` : "";
+      timelineLines.push(`- Ch. ${s.chapterNumber}: ${s.summary.trim()}${extra}`);
+    }
+
+    sections.push(`## Dòng thời gian các chương trước đó\n${timelineLines.join("\n")}`);
   }
 
   const cleanRecent = recentSummaries.filter((s) => !isCorruptedChapterSummary(s.summary));

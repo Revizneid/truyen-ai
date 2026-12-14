@@ -4,6 +4,7 @@
 // Gemini REST/keys/rate limits: https://ai.google.com/gemini-api/docs/text-generation, https://ai.google.com/gemini-api/docs/thinking
 // Vercel maxDuration: https://vercel.com/docs/functions/configuring-functions/duration
 
+import { createHash } from "node:crypto";
 import type { FactoryProvider } from "../types/novel.ts";
 import {
   getActivePoolCount,
@@ -13,6 +14,13 @@ import {
   type PoolCandidateKey,
 } from "./key-pool-repo.ts";
 
+export interface LlmCacheContextInput {
+  prefixText: string;
+  dynamicSuffix: string;
+  displayName?: string;
+  ttlSeconds?: number;
+}
+
 export interface LlmGenerateOptions {
   signal: AbortSignal;
   timeoutMs: number;
@@ -21,6 +29,85 @@ export interface LlmGenerateOptions {
   maxOutputTokens?: number;
   thinkingBudget?: number;
   responseMimeType?: string;
+  cachedContent?: string;
+  fallbackUncachedPrompt?: string;
+  cacheContext?: LlmCacheContextInput;
+}
+
+interface CachedHandleEntry {
+  name: string;
+  expiresAtMs: number;
+}
+
+const geminiCacheHandles = new Map<string, CachedHandleEntry>();
+
+export async function createOrReuseGeminiContextCache(options: {
+  apiKey: string;
+  model: string;
+  contextText: string;
+  systemInstruction?: string;
+  displayName?: string;
+  ttlSeconds?: number;
+  signal?: AbortSignal;
+}): Promise<string | null> {
+  if (options.contextText.trim().length < 6000) return null;
+
+  const ttlSeconds = Math.max(300, Math.min(86_400, Math.floor(options.ttlSeconds ?? 3600)));
+  const cacheDigest = createHash("sha256")
+    .update(options.apiKey)
+    .update("|")
+    .update(options.model)
+    .update("|")
+    .update(options.systemInstruction?.trim() ?? "")
+    .update("|")
+    .update(options.contextText)
+    .digest("hex");
+
+  const now = Date.now();
+  const existing = geminiCacheHandles.get(cacheDigest);
+  if (existing && existing.expiresAtMs > now + 60_000) {
+    return existing.name;
+  }
+
+  try {
+    const body: Record<string, unknown> = {
+      model: `models/${options.model}`,
+      displayName: (options.displayName || "mocvan-studio-context").slice(0, 120),
+      contents: [{ role: "user", parts: [{ text: options.contextText }] }],
+      ttl: `${ttlSeconds}s`,
+    };
+    if (options.systemInstruction?.trim()) {
+      body.systemInstruction = {
+        parts: [{ text: options.systemInstruction.trim() }],
+      };
+    }
+
+    const res = await fetchWithRetry(
+      `${geminiApiBaseUrl()}/cachedContents`,
+      {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": options.apiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      },
+      { signal: options.signal, timeoutMs: 15_000 }
+    );
+    if (!res.ok) return null;
+
+    const payload = (await res.json()) as { name?: string; expireTime?: string };
+    if (!payload?.name) return null;
+
+    const parsedExpire = payload.expireTime ? Date.parse(payload.expireTime) : NaN;
+    const expiresAtMs = Number.isFinite(parsedExpire)
+      ? parsedExpire
+      : now + ttlSeconds * 1000;
+    geminiCacheHandles.set(cacheDigest, { name: payload.name, expiresAtMs });
+    return payload.name;
+  } catch {
+    return null;
+  }
 }
 
 export interface LlmProvider {
@@ -351,7 +438,9 @@ export class GeminiLlmProvider implements LlmProvider {
       generationConfig,
     };
 
-    if (options.systemInstruction?.trim()) {
+    if (options.cachedContent?.trim()) {
+      body.cachedContent = options.cachedContent.trim();
+    } else if (options.systemInstruction?.trim()) {
       body.systemInstruction = {
         parts: [{ text: options.systemInstruction.trim() }],
       };
@@ -371,6 +460,18 @@ export class GeminiLlmProvider implements LlmProvider {
     );
 
     if (!response.ok) {
+      if (
+        (response.status === 400 || response.status === 404) &&
+        options.cachedContent &&
+        options.fallbackUncachedPrompt
+      ) {
+        return this.generateWithModel(
+          model,
+          options.fallbackUncachedPrompt,
+          { ...options, cachedContent: undefined, fallbackUncachedPrompt: undefined },
+          disableThinkingConfig
+        );
+      }
       const detail = await readErrorDetail(response);
       if (response.status === 400 && supportsThinkingBudget) {
         return this.generateWithModel(model, prompt, options, true);
@@ -531,7 +632,34 @@ export class KeyPoolGeminiProvider implements LlmProvider {
         const client = new GeminiLlmProvider(candidate.apiKey, targetModel);
 
         try {
-          const text = await client.generateSingleModel(targetModel, prompt, options);
+          let activePrompt = prompt;
+          let activeOptions = options;
+          if (
+            options.cacheContext?.prefixText &&
+            options.cacheContext.prefixText.length >= 6000 &&
+            options.cacheContext.dynamicSuffix &&
+            !options.cachedContent
+          ) {
+            const cachedHandle = await createOrReuseGeminiContextCache({
+              apiKey: candidate.apiKey,
+              model: targetModel,
+              contextText: options.cacheContext.prefixText,
+              systemInstruction: options.systemInstruction,
+              displayName: options.cacheContext.displayName,
+              ttlSeconds: options.cacheContext.ttlSeconds,
+              signal: options.signal,
+            });
+            if (cachedHandle) {
+              activePrompt = options.cacheContext.dynamicSuffix;
+              activeOptions = {
+                ...options,
+                cachedContent: cachedHandle,
+                fallbackUncachedPrompt: prompt,
+              };
+            }
+          }
+
+          const text = await client.generateSingleModel(targetModel, activePrompt, activeOptions);
           const usage = client.getLastTokenUsage();
           await onSuccess({
             candidate,

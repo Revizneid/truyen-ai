@@ -163,6 +163,7 @@ export function FactoryPanel({
   const [plannedChapters, setPlannedChapters] = useState(0);
   const [structureTemplate, setStructureTemplate] = useState("");
   const [enableCritic, setEnableCritic] = useState(false);
+  const [enableContextCache, setEnableContextCache] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
 
   // Batch runner states
@@ -249,6 +250,7 @@ export function FactoryPanel({
     setPlannedChapters(p?.plannedChapters ?? 0);
     setStructureTemplate(p?.structureTemplate ?? "");
     setEnableCritic(Boolean(p?.enableCritic));
+    setEnableContextCache(Boolean(p?.enableContextCache));
 
     const b = nextBibles.find((x) => x.novelSlug === slug);
     setWorldRules(b?.worldRules ?? "");
@@ -427,6 +429,7 @@ export function FactoryPanel({
         plannedChapters,
         structureTemplate,
         enableCritic,
+        enableContextCache,
         syncPendingRunner: true,
       }),
     });
@@ -2661,17 +2664,31 @@ export function FactoryPanel({
               </div>
             </div>
 
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={enableCritic}
-                onChange={(e) => setEnableCritic(e.target.checked)}
-                className="accent-ink"
-              />
-              <span className="text-ink">
-                Tự động chạy AI Continuity Critic sau khi tạo nháp QA
-              </span>
-            </label>
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableCritic}
+                  onChange={(e) => setEnableCritic(e.target.checked)}
+                  className="accent-ink"
+                />
+                <span className="text-ink">
+                  Tự động chạy AI Continuity Critic sau khi tạo nháp QA
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableContextCache}
+                  onChange={(e) => setEnableContextCache(e.target.checked)}
+                  className="accent-ink"
+                />
+                <span className="text-ink">
+                  Bật Gemini Context Caching cho bộ truyện dài (100+ chương)
+                </span>
+              </label>
+            </div>
 
             <button
               type="submit"
