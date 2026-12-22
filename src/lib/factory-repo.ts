@@ -3,14 +3,18 @@ import {
   assertFactoryJobTransition,
   buildFactoryPrompt,
   cleanGeneratedProse,
+  CURRENT_PROMPT_VERSION,
   detectChapterStructureHint,
   evaluateChapterQuality,
+  evaluateWordCountDiscipline,
   isCorruptedChapterSummary,
+  mergeDraftQaJson,
   parseFactoryChapter,
   computeNextPublishSlot,
   computeScheduledPublishAt,
   type FactoryJobStatusValue,
 } from "./factory.ts";
+import { lintVietnameseProse } from "./prose-linter.ts";
 import {
   buildNovelExportPayload,
   type NovelExportBundle,
@@ -34,11 +38,17 @@ import type {
   ContinuityCriticReport,
   DraftRevisionSnapshot,
   FactoryJob,
+  FactoryJobStage,
+  FactoryJobStagePayload,
   FactoryJobStatus,
   FactoryPipeline,
   FactoryProductionMode,
   FactoryProvider,
+  FactoryScheduleDay,
+  FactoryScheduleEntry,
+  LintIssue,
   NovelStatus,
+  ProseLintConfig,
   StoryArc,
   StoryBible,
   StudioWeeklyAnalytics,
@@ -120,6 +130,30 @@ function readRevisionHistory(qaJson: Record<string, unknown>): DraftRevisionSnap
     }));
 }
 
+function parseStagePayload(raw: unknown): FactoryJobStagePayload {
+  const obj = parseQaJson(raw);
+  return obj as FactoryJobStagePayload;
+}
+
+function parseLintConfig(raw: unknown): ProseLintConfig {
+  const obj = parseQaJson(raw);
+  const disabledRules = Array.isArray(obj.disabledRules)
+    ? obj.disabledRules.filter((r): r is NonNullable<ProseLintConfig["disabledRules"]>[number] => typeof r === "string")
+    : undefined;
+  const customCliches = Array.isArray(obj.customCliches)
+    ? obj.customCliches.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+    : undefined;
+  const wordCountToleranceRatio =
+    typeof obj.wordCountToleranceRatio === "number" && Number.isFinite(obj.wordCountToleranceRatio)
+      ? obj.wordCountToleranceRatio
+      : undefined;
+  return {
+    ...(disabledRules && disabledRules.length > 0 ? { disabledRules } : {}),
+    ...(customCliches && customCliches.length > 0 ? { customCliches } : {}),
+    ...(wordCountToleranceRatio !== undefined ? { wordCountToleranceRatio } : {}),
+  };
+}
+
 export class FactoryJobConflictError extends Error {
   constructor(message: string) {
     super(message);
@@ -127,7 +161,74 @@ export class FactoryJobConflictError extends Error {
   }
 }
 
-export async function getFactoryOverviewFromStore(): Promise<{
+export interface FactoryOverviewOptions {
+  novelSlug?: string;
+  includePrompts?: boolean;
+  jobLimit?: number;
+}
+
+type FactoryJobDbRow = {
+  id: number;
+  novel_slug: string;
+  target_chapter: number;
+  status: string;
+  prompt_used?: string;
+  prompt_chars?: number;
+  stage?: string | null;
+  prompt_version?: string | null;
+  qa_score: number | null;
+  qa_notes: string | null;
+  attempts: number;
+  scheduled_publish_at: string | null;
+  error_log: string | null;
+  chapter_number: number | null;
+  locked_at: Date | string | null;
+  lease_expires_at: Date | string | null;
+  worker_id: string | null;
+  runner: string;
+  updated_at: Date | string;
+  last_error: string | null;
+  next_retry_at: Date | string | null;
+  created_at: Date | string;
+  finished_at: Date | string | null;
+};
+
+function mapFactoryJobRow(r: FactoryJobDbRow): FactoryJob {
+  const toIso = (d: Date | string | null | undefined) =>
+    d ? (d instanceof Date ? d.toISOString() : String(d)) : "";
+  const promptUsed = typeof r.prompt_used === "string" ? r.prompt_used : "";
+  const promptChars =
+    typeof r.prompt_chars === "number" ? r.prompt_chars : promptUsed.length;
+  return {
+    id: r.id,
+    novelSlug: r.novel_slug,
+    targetChapter: r.target_chapter,
+    chapterNumber: r.chapter_number ?? r.target_chapter,
+    status: r.status as FactoryJobStatus,
+    stage: (r.stage as FactoryJobStage) || "queued",
+    promptVersion: r.prompt_version || "v1",
+    promptUsed,
+    promptChars,
+    qaScore: r.qa_score,
+    qaNotes: r.qa_notes,
+    attempts: r.attempts,
+    scheduledPublishAt: r.scheduled_publish_at,
+    errorLog: r.error_log,
+    lastError: r.last_error,
+    nextRetryAt: r.next_retry_at ? toIso(r.next_retry_at) : null,
+    runner: r.runner === "cloud" ? "cloud" : "local",
+    workerId: r.worker_id,
+    lockedAt: r.locked_at ? toIso(r.locked_at) : null,
+    leaseExpiresAt: r.lease_expires_at ? toIso(r.lease_expires_at) : null,
+    updatedAt: toIso(r.updated_at),
+    createdAt: toIso(r.created_at),
+    finishedAt: r.finished_at ? toIso(r.finished_at) : null,
+  };
+}
+
+export async function getFactoryOverviewFromStore(
+  options?: FactoryOverviewOptions
+): Promise<{
   bibles: StoryBible[];
   pipelines: FactoryPipeline[];
   jobs: FactoryJob[];
@@ -146,20 +247,16 @@ export async function getFactoryOverviewFromStore(): Promise<{
 
   await ensureSchema();
   const sql = getSql();
+  const novelSlug = options?.novelSlug?.trim() || null;
+  const includePrompts = options?.includePrompts === true;
+  const jobLimit = Math.min(100, Math.max(1, options?.jobLimit ?? 60));
 
   const [bibleRows, pipelineRows, jobRows, summaryRows] = await Promise.all([
-    sql<
-      Array<{
-        novel_slug: string;
-        world_rules: string;
-        characters: string;
-        plot_outline: string;
-        style_guide: string;
-        current_arc: string;
-        target_words: number;
-        updated_at: Date | string;
-      }>
-    >`SELECT * FROM story_bibles ORDER BY updated_at DESC`,
+    sql<StoryBibleDbRow[]>`
+      SELECT * FROM story_bibles
+      WHERE (${novelSlug}::text IS NULL OR novel_slug = ${novelSlug})
+      ORDER BY updated_at DESC
+    `,
     sql<
       Array<{
         novel_slug: string;
@@ -176,33 +273,33 @@ export async function getFactoryOverviewFromStore(): Promise<{
         structure_template: string | null;
         enable_critic: boolean | null;
         enable_context_cache: boolean | null;
+        lint_config?: unknown;
         updated_at: Date | string;
       }>
-    >`SELECT * FROM factory_pipelines ORDER BY updated_at DESC`,
-    sql<
-      Array<{
-        id: number;
-        novel_slug: string;
-        target_chapter: number;
-        status: string;
-        prompt_used: string;
-        qa_score: number | null;
-        qa_notes: string | null;
-        attempts: number;
-        scheduled_publish_at: string | null;
-        error_log: string | null;
-        chapter_number: number | null;
-        locked_at: Date | string | null;
-        lease_expires_at: Date | string | null;
-        worker_id: string | null;
-        runner: string;
-        updated_at: Date | string;
-        last_error: string | null;
-        next_retry_at: Date | string | null;
-        created_at: Date | string;
-        finished_at: Date | string | null;
-      }>
-    >`SELECT * FROM factory_jobs ORDER BY id DESC LIMIT 60`,
+    >`
+      SELECT * FROM factory_pipelines
+      WHERE (${novelSlug}::text IS NULL OR novel_slug = ${novelSlug})
+      ORDER BY updated_at DESC
+    `,
+    includePrompts
+      ? sql<FactoryJobDbRow[]>`
+          SELECT *, LENGTH(prompt_used)::int AS prompt_chars
+          FROM factory_jobs
+          WHERE (${novelSlug}::text IS NULL OR novel_slug = ${novelSlug})
+          ORDER BY id DESC
+          LIMIT ${jobLimit}
+        `
+      : sql<FactoryJobDbRow[]>`
+          SELECT id, novel_slug, target_chapter, status, stage, prompt_version,
+                 LENGTH(prompt_used)::int AS prompt_chars,
+                 qa_score, qa_notes, attempts, scheduled_publish_at, error_log,
+                 chapter_number, locked_at, lease_expires_at, worker_id, runner,
+                 updated_at, last_error, next_retry_at, created_at, finished_at
+          FROM factory_jobs
+          WHERE (${novelSlug}::text IS NULL OR novel_slug = ${novelSlug})
+          ORDER BY id DESC
+          LIMIT ${jobLimit}
+        `,
     sql<
       Array<{
         novel_slug: string;
@@ -212,7 +309,11 @@ export async function getFactoryOverviewFromStore(): Promise<{
         character_states: string;
         created_at: Date | string;
       }>
-    >`SELECT * FROM chapter_summaries ORDER BY novel_slug ASC, chapter_number ASC`,
+    >`
+      SELECT * FROM chapter_summaries
+      WHERE (${novelSlug}::text IS NULL OR novel_slug = ${novelSlug})
+      ORDER BY novel_slug ASC, chapter_number ASC
+    `,
   ]);
 
   const toIso = (d: Date | string | null | undefined) =>
@@ -237,30 +338,10 @@ export async function getFactoryOverviewFromStore(): Promise<{
       structureTemplate: r.structure_template || "",
       enableCritic: Boolean(r.enable_critic),
       enableContextCache: Boolean(r.enable_context_cache),
+      lintConfig: parseLintConfig(r.lint_config),
       updatedAt: toIso(r.updated_at),
     })),
-    jobs: jobRows.map((r) => ({
-      id: r.id,
-      novelSlug: r.novel_slug,
-      targetChapter: r.target_chapter,
-      chapterNumber: r.chapter_number ?? r.target_chapter,
-      status: r.status as FactoryJobStatus,
-      promptUsed: r.prompt_used,
-      qaScore: r.qa_score,
-      qaNotes: r.qa_notes,
-      attempts: r.attempts,
-      scheduledPublishAt: r.scheduled_publish_at,
-      errorLog: r.error_log,
-      lastError: r.last_error,
-      nextRetryAt: r.next_retry_at ? toIso(r.next_retry_at) : null,
-      runner: r.runner === "cloud" ? "cloud" : "local",
-      workerId: r.worker_id,
-      lockedAt: r.locked_at ? toIso(r.locked_at) : null,
-      leaseExpiresAt: r.lease_expires_at ? toIso(r.lease_expires_at) : null,
-      updatedAt: toIso(r.updated_at),
-      createdAt: toIso(r.created_at),
-      finishedAt: r.finished_at ? toIso(r.finished_at) : null,
-    })),
+    jobs: jobRows.map(mapFactoryJobRow),
     summaries: summaryRows.map((r) => ({
       novelSlug: r.novel_slug,
       chapterNumber: r.chapter_number,
@@ -270,6 +351,19 @@ export async function getFactoryOverviewFromStore(): Promise<{
       createdAt: toIso(r.created_at),
     })),
   };
+}
+
+export async function getFactoryJobByIdDb(id: number): Promise<FactoryJob | null> {
+  if (!isDatabaseConfigured()) return null;
+  await ensureSchema();
+  const sql = getSql();
+  const [row] = await sql<FactoryJobDbRow[]>`
+    SELECT *, LENGTH(prompt_used)::int AS prompt_chars
+    FROM factory_jobs
+    WHERE id = ${id}
+    LIMIT 1
+  `;
+  return row ? mapFactoryJobRow(row) : null;
 }
 
 export async function upsertStoryBibleDb(
@@ -399,6 +493,7 @@ function buildContinuityPromptForChapter(options: {
     targetWords: bible?.targetWords ?? 2500,
     minWords,
     maxWords,
+    promptVersion: CURRENT_PROMPT_VERSION,
   });
 
   return { promptUsed, structureGuide };
@@ -416,9 +511,10 @@ export async function upsertFactoryPipelineDb(
   const structureTemplate = pipeline.structureTemplate?.trim() ?? "";
   const enableCritic = Boolean(pipeline.enableCritic);
   const enableContextCache = Boolean(pipeline.enableContextCache);
+  const lintConfig = parseLintConfig(pipeline.lintConfig);
   await sql`
-    INSERT INTO factory_pipelines (novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours, publish_time_local, min_words, max_words, production_mode, planned_chapters, structure_template, enable_critic, enable_context_cache, updated_at)
-    VALUES (${pipeline.novelSlug}, ${pipeline.enabled}, ${pipeline.provider}, ${pipeline.chatUrl}, ${pipeline.autoPublish}, ${pipeline.publishIntervalHours}, ${pipeline.publishTimeLocal}, ${pipeline.minWords}, ${pipeline.maxWords}, ${productionMode}, ${plannedChapters}, ${structureTemplate}, ${enableCritic}, ${enableContextCache}, NOW())
+    INSERT INTO factory_pipelines (novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours, publish_time_local, min_words, max_words, production_mode, planned_chapters, structure_template, enable_critic, enable_context_cache, lint_config, updated_at)
+    VALUES (${pipeline.novelSlug}, ${pipeline.enabled}, ${pipeline.provider}, ${pipeline.chatUrl}, ${pipeline.autoPublish}, ${pipeline.publishIntervalHours}, ${pipeline.publishTimeLocal}, ${pipeline.minWords}, ${pipeline.maxWords}, ${productionMode}, ${plannedChapters}, ${structureTemplate}, ${enableCritic}, ${enableContextCache}, ${sql.json(lintConfig)}, NOW())
     ON CONFLICT (novel_slug) DO UPDATE SET
       enabled = EXCLUDED.enabled,
       provider = EXCLUDED.provider,
@@ -433,6 +529,7 @@ export async function upsertFactoryPipelineDb(
       structure_template = EXCLUDED.structure_template,
       enable_critic = EXCLUDED.enable_critic,
       enable_context_cache = EXCLUDED.enable_context_cache,
+      lint_config = COALESCE(${pipeline.lintConfig ? sql.json(lintConfig) : null}, factory_pipelines.lint_config),
       updated_at = NOW()
   `;
 
@@ -551,14 +648,15 @@ export async function enqueueFactoryJobsDb(
 
       const [inserted] = await tx<Array<{
         id: number; novel_slug: string; target_chapter: number; chapter_number: number | null;
-        runner: string; status: string; prompt_used: string; qa_score: number | null; qa_notes: string | null;
+        runner: string; status: string; stage: string | null; prompt_version: string | null;
+        prompt_used: string; qa_score: number | null; qa_notes: string | null;
         attempts: number; scheduled_publish_at: string | null; error_log: string | null;
         locked_at: Date | string | null; lease_expires_at: Date | string | null; worker_id: string | null;
         updated_at: Date | string; last_error: string | null; next_retry_at: Date | string | null;
         created_at: Date | string; finished_at: Date | string | null;
       }>>`
-        INSERT INTO factory_jobs (novel_slug, target_chapter, chapter_number, runner, status, prompt_used, scheduled_publish_at)
-        VALUES (${slug}, ${targetChapter}, ${targetChapter}, ${runner}, 'pending', ${promptUsed}, ${scheduledPublishAt})
+        INSERT INTO factory_jobs (novel_slug, target_chapter, chapter_number, runner, status, stage, prompt_version, prompt_used, scheduled_publish_at)
+        VALUES (${slug}, ${targetChapter}, ${targetChapter}, ${runner}, 'pending', 'queued', ${CURRENT_PROMPT_VERSION}, ${promptUsed}, ${scheduledPublishAt})
         RETURNING *
       `;
 
@@ -568,6 +666,8 @@ export async function enqueueFactoryJobsDb(
         targetChapter: inserted.target_chapter,
         chapterNumber: inserted.chapter_number ?? inserted.target_chapter,
         status: inserted.status as FactoryJobStatus,
+        stage: (inserted.stage as FactoryJobStage) || "queued",
+        promptVersion: inserted.prompt_version || CURRENT_PROMPT_VERSION,
         promptUsed: inserted.prompt_used,
         qaScore: inserted.qa_score,
         qaNotes: inserted.qa_notes,
@@ -706,6 +806,34 @@ export interface ClaimedFactoryJob {
   staticCachePrefix?: string;
   dynamicPromptSuffix?: string;
   structureGuide: string;
+  previousChapterTail?: string;
+  stage: FactoryJobStage;
+  stagePayload: FactoryJobStagePayload;
+  promptVersion: string;
+  lintConfig?: ProseLintConfig;
+}
+
+export async function saveFactoryJobStageDb(
+  id: number,
+  workerId: string,
+  stage: FactoryJobStage,
+  stagePayload: FactoryJobStagePayload
+): Promise<void> {
+  if (!isDatabaseConfigured()) return;
+  await ensureSchema();
+  const sql = getSql();
+  await sql`
+    UPDATE factory_jobs
+    SET stage = ${stage},
+        stage_payload = ${sql.json({
+          ...stagePayload,
+          updatedAt: new Date().toISOString(),
+        })},
+        updated_at = NOW()
+    WHERE id = ${id}
+      AND status = 'running'
+      AND worker_id = ${workerId}
+  `;
 }
 
 export async function recoverExpiredFactoryLeasesDb(options?: {
@@ -767,6 +895,9 @@ export async function claimFactoryJobDb(
       target_chapter: number;
       scheduled_publish_at: string | null;
       runner: string;
+      stage: string | null;
+      stage_payload: unknown;
+      prompt_version: string | null;
     }>
   >`
     UPDATE factory_jobs j
@@ -803,7 +934,7 @@ export async function claimFactoryJobDb(
       FOR UPDATE SKIP LOCKED
       LIMIT 1
     )
-    RETURNING j.id, j.novel_slug, j.target_chapter, j.scheduled_publish_at, j.runner
+    RETURNING j.id, j.novel_slug, j.target_chapter, j.scheduled_publish_at, j.runner, j.stage, j.stage_payload, j.prompt_version
   `;
 
   if (!job) return null;
@@ -816,8 +947,8 @@ export async function claimFactoryJobDb(
   const [bibleRows, pipelineRows, summaryRows, arcRows, blueprintRows] = await Promise.all([
     sql<StoryBibleDbRow[]>`SELECT * FROM story_bibles WHERE novel_slug = ${job.novel_slug}`,
     sql<
-      Array<{ min_words: number; max_words: number; production_mode: string | null; structure_template: string | null; enable_critic: boolean | null; enable_context_cache: boolean | null }>
-    >`SELECT min_words, max_words, production_mode, structure_template, enable_critic, enable_context_cache FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
+      Array<{ min_words: number; max_words: number; production_mode: string | null; structure_template: string | null; enable_critic: boolean | null; enable_context_cache: boolean | null; lint_config: unknown }>
+    >`SELECT min_words, max_words, production_mode, structure_template, enable_critic, enable_context_cache, lint_config FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
     sql<
       Array<{ novel_slug: string; chapter_number: number; summary: string; key_events: string; character_states: string; created_at: Date }>
     >`SELECT * FROM chapter_summaries WHERE novel_slug = ${job.novel_slug} AND chapter_number < ${job.target_chapter} ORDER BY chapter_number ASC`,
@@ -878,9 +1009,17 @@ export async function claimFactoryJobDb(
 
   await sql`
     UPDATE factory_jobs
-    SET prompt_used = ${promptUsed}, updated_at = NOW()
+    SET prompt_used = ${promptUsed},
+        prompt_version = ${CURRENT_PROMPT_VERSION},
+        updated_at = NOW()
     WHERE id = ${job.id}
   `;
+
+  const prevChapter = [...novel.chapters]
+    .filter((ch) => ch.number < job.target_chapter)
+    .sort((a, b) => a.number - b.number)
+    .pop();
+  const previousChapterTail = prevChapter ? extractPreviousTail(prevChapter.content) : "";
 
   let staticCachePrefix: string | undefined;
   let dynamicPromptSuffix: string | undefined;
@@ -910,6 +1049,11 @@ export async function claimFactoryJobDb(
     staticCachePrefix,
     dynamicPromptSuffix,
     structureGuide,
+    previousChapterTail,
+    stage: (job.stage as FactoryJobStage) || "queued",
+    stagePayload: parseStagePayload(job.stage_payload),
+    promptVersion: job.prompt_version || CURRENT_PROMPT_VERSION,
+    lintConfig: parseLintConfig(pipelineRows[0]?.lint_config),
   };
 }
 
@@ -1029,6 +1173,8 @@ export interface WorkerJobSubmitInput {
   summary?: string;
   keyEvents?: string;
   characterStates?: string;
+  lintIssues?: LintIssue[];
+  stage?: FactoryJobStage;
 }
 
 export async function heartbeatFactoryJobDb(
@@ -1139,8 +1285,12 @@ export async function submitJobResultDb(
     const content = parsed?.content ?? [];
 
     const [pipeline] = await tx<
-      Array<{ auto_publish: boolean; min_words: number; max_words: number }>
-    >`SELECT auto_publish, min_words, max_words FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`;
+      Array<{ auto_publish: boolean; min_words: number; max_words: number; lint_config: unknown }>
+    >`SELECT auto_publish, min_words, max_words, lint_config FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`;
+
+    const [bibleRow] = await tx<Array<{ lore_glossary: string | null; characters: string | null }>>`
+      SELECT lore_glossary, characters FROM story_bibles WHERE novel_slug = ${job.novel_slug}
+    `;
 
     const [previous] = await tx<{ content: string[] | string }[]>`
       SELECT content FROM chapters
@@ -1181,6 +1331,25 @@ export async function submitJobResultDb(
 
     const keyEvents = input.keyEvents?.trim() ?? "";
     const characterStates = input.characterStates?.trim() ?? "";
+    const lintConfig = parseLintConfig(pipeline?.lint_config);
+    const lintIssues =
+      input.lintIssues ??
+      lintVietnameseProse({
+        paragraphs: content,
+        loreGlossary: bibleRow?.lore_glossary,
+        characters: bibleRow?.characters,
+        config: lintConfig,
+      });
+
+    const wordDiscipline = evaluateWordCountDiscipline({
+      wordCount: qa.wordCount,
+      minWords: pipeline?.min_words ?? 1500,
+      maxWords: pipeline?.max_words ?? 4000,
+      toleranceRatio: lintConfig.wordCountToleranceRatio,
+    });
+    if (wordDiscipline.softWarning && !qa.softWarnings.includes(wordDiscipline.softWarning)) {
+      qa.softWarnings.push(wordDiscipline.softWarning);
+    }
 
     await tx`
       INSERT INTO factory_job_drafts (job_id, title, content, summary, qa_json, updated_at)
@@ -1196,6 +1365,7 @@ export async function submitJobResultDb(
           wordCount: qa.wordCount,
           keyEvents,
           characterStates,
+          lintIssues,
         })},
         NOW()
       )
@@ -1239,6 +1409,7 @@ export async function submitJobResultDb(
       await tx`
         UPDATE factory_jobs
         SET status = 'qa_review',
+            stage = ${input.stage ?? "summary_done"},
             attempts = attempts,
             qa_score = ${qa.score},
             qa_notes = ${qa.softWarnings.join("; ") || "Đang chờ duyệt QA theo cấu hình pipeline."},
@@ -1322,6 +1493,7 @@ export async function submitJobResultDb(
     await tx`
       UPDATE factory_jobs
       SET status = 'completed',
+          stage = ${input.stage ?? "summary_done"},
           qa_score = ${qa.score},
           qa_notes = ${qa.softWarnings.join("; ") || "Đạt QA và tự động xuất bản theo pipeline."},
           worker_id = NULL,
@@ -1418,18 +1590,18 @@ export async function approveFactoryDraftDb(
       throw new FactoryJobConflictError(`Lỗi QA cứng: ${qa.hardErrors.join("; ")}`);
     }
 
+    const mergedQaJson = mergeDraftQaJson({
+      previousQaJson: draftQa,
+      qa,
+      keyEvents,
+      characterStates,
+      revisionHistory: readRevisionHistory(draftQa),
+    });
+
     await tx`
       UPDATE factory_job_drafts
       SET title = ${title}, content = ${tx.json(content)}, summary = ${summary},
-          qa_json = ${tx.json({
-            hardErrors: qa.hardErrors,
-            softWarnings: qa.softWarnings,
-            score: qa.score,
-            wordCount: qa.wordCount,
-            keyEvents,
-            characterStates,
-            revisionHistory: readRevisionHistory(draftQa),
-          })}, updated_at = NOW()
+          qa_json = ${tx.json(mergedQaJson)}, updated_at = NOW()
       WHERE job_id = ${id}
     `;
 
@@ -1485,6 +1657,9 @@ export async function rewriteFactoryDraftDb(id: number, note?: string): Promise<
     assertFactoryJobTransition(job.status as FactoryJobStatusValue, "pending");
     await tx`
       UPDATE factory_jobs SET status = 'pending', attempts = attempts + 1,
+        stage = 'queued',
+        stage_payload = '{}'::jsonb,
+        prompt_version = ${CURRENT_PROMPT_VERSION},
         qa_notes = ${note?.trim() || "Admin yêu cầu viết lại."}, last_error = ${note?.trim() || null},
         worker_id = NULL, locked_at = NULL, lease_expires_at = NULL,
         next_retry_at = NOW() + interval '30 seconds', finished_at = NULL, updated_at = NOW()
@@ -1664,9 +1839,9 @@ export async function applyPolishedDraftDb(
     };
     const revisionHistory = [snapshot, ...oldHistory].slice(0, 5);
 
-    const [pipeline, previousRows, recentRows] = await Promise.all([
-      tx<Array<{ min_words: number; max_words: number }>>`
-        SELECT min_words, max_words FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}
+    const [pipeline, previousRows, recentRows, bibleRows] = await Promise.all([
+      tx<Array<{ min_words: number; max_words: number; lint_config: unknown }>>`
+        SELECT min_words, max_words, lint_config FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}
       `,
       tx<Array<{ content: unknown }>>`
         SELECT content FROM chapters
@@ -1678,10 +1853,14 @@ export async function applyPolishedDraftDb(
         ORDER BY chapter_number DESC
         LIMIT 5
       `,
+      tx<Array<{ lore_glossary: string | null; characters: string | null }>>`
+        SELECT lore_glossary, characters FROM story_bibles WHERE novel_slug = ${job.novel_slug}
+      `,
     ]);
 
     const minWords = pipeline[0]?.min_words ?? 1500;
     const maxWords = pipeline[0]?.max_words ?? 4000;
+    const lintConfig = parseLintConfig(pipeline[0]?.lint_config);
     const previousEnding = parseParagraphArray(previousRows[0]?.content)
       .slice(-3)
       .join("\n\n");
@@ -1711,15 +1890,21 @@ export async function applyPolishedDraftDb(
       recentSummaries: recentRows.map((r) => r.summary),
     });
 
-    const nextQaJson = {
-      hardErrors: qa.hardErrors,
-      softWarnings: qa.softWarnings,
-      score: qa.score,
-      wordCount: qa.wordCount,
+    const lintIssues = lintVietnameseProse({
+      paragraphs: nextContent,
+      loreGlossary: bibleRows[0]?.lore_glossary,
+      characters: bibleRows[0]?.characters,
+      config: lintConfig,
+    });
+
+    const nextQaJson = mergeDraftQaJson({
+      previousQaJson: oldQa,
+      qa,
       keyEvents: nextKeyEvents,
       characterStates: nextCharacterStates,
       revisionHistory,
-    };
+      lintIssues,
+    });
 
     const qaNotes =
       [...qa.hardErrors, ...qa.softWarnings].join("; ") ||
@@ -1754,19 +1939,7 @@ export async function applyPolishedDraftDb(
   });
 }
 
-export interface FactoryScheduleEntry {
-  kind: "chapter" | "job";
-  novelSlug: string;
-  chapterNumber: number;
-  title: string;
-  publishAt: string;
-}
-
-export interface FactoryScheduleDay {
-  date: string;
-  entries: FactoryScheduleEntry[];
-  empty: boolean;
-}
+export type { FactoryScheduleDay, FactoryScheduleEntry };
 
 export async function getFactoryScheduleDb(
   novelSlug: string,
@@ -1944,7 +2117,9 @@ export async function saveDraftCriticReportDb(
     const criticNote = `AI Critic: ${report.overallScore}/100 (${report.verdict === "pass" ? "Đạt" : "Cần sửa"}) — ${report.summary}`;
     await tx`
       UPDATE factory_jobs
-      SET qa_notes = ${criticNote.slice(0, 500)}, updated_at = NOW()
+      SET stage = 'critic_done',
+          qa_notes = ${criticNote.slice(0, 500)},
+          updated_at = NOW()
       WHERE id = ${jobId}
     `;
 
@@ -2026,14 +2201,26 @@ export async function getNovelExportBundleDb(
 export async function pruneOldStudioTelemetryDb(options?: {
   usageLogRetentionDays?: number;
   jobPromptArchiveDays?: number;
-}): Promise<{ deletedUsageLogs: number; compactedJobPrompts: number }> {
+  stagePayloadRetentionDays?: number;
+}): Promise<{
+  deletedUsageLogs: number;
+  compactedJobPrompts: number;
+  clearedStagePayloads: number;
+}> {
   if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
   await ensureSchema();
   const sql = getSql();
   const usageDays = Math.max(7, Math.floor(options?.usageLogRetentionDays ?? 30));
   const archiveDays = Math.max(7, Math.floor(options?.jobPromptArchiveDays ?? 30));
+  const stageDays = Math.max(
+    7,
+    Math.floor(
+      options?.stagePayloadRetentionDays ??
+        (Number(process.env.STAGE_PAYLOAD_RETENTION_DAYS) || archiveDays)
+    )
+  );
 
-  const [deletedLogs, compactedJobs] = await Promise.all([
+  const [deletedLogs, compactedJobs, clearedStages] = await Promise.all([
     sql<{ id: number }[]>`
       DELETE FROM ai_usage_logs
       WHERE created_at < NOW() - make_interval(days => ${usageDays})
@@ -2048,11 +2235,20 @@ export async function pruneOldStudioTelemetryDb(options?: {
         AND length(prompt_used) > 200
       RETURNING id
     `,
+    sql<{ id: number }[]>`
+      UPDATE factory_jobs
+      SET stage_payload = '{}'::jsonb, updated_at = NOW()
+      WHERE status IN ('completed', 'failed')
+        AND updated_at < NOW() - make_interval(days => ${stageDays})
+        AND stage_payload <> '{}'::jsonb
+      RETURNING id
+    `,
   ]);
 
   return {
     deletedUsageLogs: deletedLogs.length,
     compactedJobPrompts: compactedJobs.length,
+    clearedStagePayloads: clearedStages.length,
   };
 }
 

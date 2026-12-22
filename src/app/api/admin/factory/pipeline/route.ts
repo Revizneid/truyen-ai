@@ -50,6 +50,7 @@ export async function POST(req: Request) {
           typeof body.structureTemplate === "string" ? body.structureTemplate.trim() : "",
         enableCritic: Boolean(body.enableCritic),
         enableContextCache: Boolean(body.enableContextCache),
+        ...(body.lintConfig ? { lintConfig: body.lintConfig } : {}),
       },
       { syncPendingRunner: Boolean(body.syncPendingRunner) }
     );

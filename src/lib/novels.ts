@@ -280,6 +280,11 @@ export function parseGeneratedChapter(
   };
 }
 
+export function getChapterWordCount(chapter: Pick<Chapter, "content" | "wordCount">): number {
+  if (chapter.content.length > 0) return countWords(chapter.content);
+  return chapter.wordCount ?? 0;
+}
+
 export function analyzeLibraryQuality(novels: Novel[]): QualityIssue[] {
   const issues: QualityIssue[] = [];
 
@@ -309,7 +314,7 @@ export function analyzeLibraryQuality(novels: Novel[]): QualityIssue[] {
       }
     }
 
-    const shortChapters = sorted.filter((c) => countWords(c.content) < 80);
+    const shortChapters = sorted.filter((c) => getChapterWordCount(c) < 80);
     if (shortChapters.length > 0) {
       issues.push({
         slug: novel.slug,

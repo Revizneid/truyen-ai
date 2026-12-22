@@ -1,13 +1,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  hashPassword,
   isWorkerAuthenticated,
   signSessionToken,
   verifyPasswordMatch,
   verifySessionToken,
-  hashPassword,
   verifyStoredPassword,
 } from "../src/lib/auth-token.ts";
+import { assertAdminPageAccess } from "../src/lib/studio-auth.ts";
 
 describe("admin auth helpers", () => {
   it("verifies matching passwords safely", () => {
@@ -81,5 +82,30 @@ describe("worker auth helpers", () => {
       if (oldToken === undefined) delete process.env.FACTORY_WORKER_TOKEN;
       else process.env.FACTORY_WORKER_TOKEN = oldToken;
     }
+  });
+});
+
+describe("Studio server-side page access guard", () => {
+  it("redirects unauthenticated requests before any data load executes", async () => {
+    await assert.rejects(
+      () =>
+        assertAdminPageAccess({
+          isAuthEnabled: () => true,
+          isAuthenticated: async () => false,
+          onRedirect: (path) => {
+            throw new Error(`REDIRECT:${path}`);
+          },
+        }),
+      /REDIRECT:\/admin\/login/
+    );
+
+    const allowed = await assertAdminPageAccess({
+      isAuthEnabled: () => true,
+      isAuthenticated: async () => true,
+      onRedirect: () => {
+        throw new Error("Should not redirect");
+      },
+    });
+    assert.deepEqual(allowed, { authEnabled: true });
   });
 });

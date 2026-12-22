@@ -6,14 +6,18 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { SiteFooter } from "@/components/SiteFooter";
 import { AdminClient } from "@/components/AdminClient";
 import { isAdminAuthenticated, isAdminAuthEnabled } from "@/lib/auth";
-import { listAllNovelsFromStore } from "@/lib/novel-repo";
+import { listAllNovelsMetaFromStore } from "@/lib/novel-repo";
 
 export const metadata: Metadata = {
   title: "Quản trị truyện",
   description: "Trang quản lý truyện và chương cho Mộc Văn.",
 };
 
-async function AdminContent() {
+async function AdminContent({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string }>;
+}) {
   await connection();
   const authEnabled = isAdminAuthEnabled();
   const authenticated = await isAdminAuthenticated();
@@ -22,7 +26,12 @@ async function AdminContent() {
     redirect("/admin/login");
   }
 
-  const { novels, genres, dbConnected } = await listAllNovelsFromStore();
+  const { tab } = await searchParams;
+  if (tab === "factory") {
+    redirect("/admin/studio");
+  }
+
+  const { novels, genres, dbConnected } = await listAllNovelsMetaFromStore();
 
   return (
     <AdminClient
@@ -34,7 +43,11 @@ async function AdminContent() {
   );
 }
 
-export default function AdminPage() {
+export default function AdminPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string }>;
+}) {
   return (
     <div className="flex min-h-screen flex-col">
       <SiteHeader />
@@ -46,7 +59,7 @@ export default function AdminPage() {
             </div>
           }
         >
-          <AdminContent />
+          <AdminContent searchParams={searchParams} />
         </Suspense>
       </main>
       <SiteFooter />

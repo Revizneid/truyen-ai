@@ -1,5 +1,5 @@
 import { NOVELS } from "../data/novels.ts";
-import { GENRE_OPTIONS, reindexChapters } from "./novels.ts";
+import { countWords, GENRE_OPTIONS, reindexChapters } from "./novels.ts";
 import { ensureSchema, getSql, isDatabaseConfigured } from "./db.ts";
 import type {
   Chapter,
@@ -112,6 +112,110 @@ export async function listAllNovelsFromStore(): Promise<{
       isPublished: row.is_published ?? true,
       publishAt: row.publish_at ?? null,
       views: row.views ?? 0,
+    });
+    chaptersBySlug.set(row.novel_slug, list);
+  }
+
+  const novels: Novel[] = novelRows.map((row) => ({
+    slug: row.slug,
+    title: row.title,
+    author: row.author,
+    genre: row.genre as Genre,
+    status: row.status as NovelStatus,
+    year: row.year,
+    synopsis: row.synopsis,
+    monogram: row.monogram,
+    accentTone: row.accent_tone,
+    tags: parseJsonArray(row.tags),
+    views: row.views ?? 0,
+    chapters: chaptersBySlug.get(row.slug) ?? [],
+  }));
+
+  const genres =
+    genreRows.length > 0 ? genreRows.map((g) => g.name) : GENRE_OPTIONS;
+
+  return { novels, genres, dbConnected: true };
+}
+
+/**
+ * Loads novels, genres, and chapter metadata without full chapter prose content (keeps /admin RSC lightweight).
+ */
+export async function listAllNovelsMetaFromStore(): Promise<{
+  novels: Novel[];
+  genres: string[];
+  dbConnected: boolean;
+}> {
+  if (!isDatabaseConfigured()) {
+    const novels: Novel[] = NOVELS.map((novel) => ({
+      ...novel,
+      chapters: novel.chapters.map((ch) => ({
+        ...ch,
+        wordCount: ch.wordCount ?? countWords(ch.content),
+        content: [],
+      })),
+    }));
+    return { novels, genres: GENRE_OPTIONS, dbConnected: false };
+  }
+
+  await ensureSchema();
+  const sql = getSql();
+
+  const [novelRows, chapterRows, genreRows] = await Promise.all([
+    sql<NovelRow[]>`
+      SELECT slug, title, author, genre, status, year, synopsis, monogram, accent_tone, tags, views
+      FROM novels
+      ORDER BY sort_order ASC, updated_at DESC
+    `,
+    sql<
+      Array<{
+        novel_slug: string;
+        number: number;
+        title: string;
+        updated_at: string;
+        is_published: boolean | null;
+        publish_at: string | null;
+        views: number | null;
+        word_count: number | null;
+      }>
+    >`
+      SELECT
+        novel_slug,
+        number,
+        title,
+        updated_at,
+        is_published,
+        publish_at,
+        views,
+        (
+          SELECT COALESCE(
+            SUM(cardinality(regexp_split_to_array(trim(elem), '\\s+'))),
+            0
+          )::int
+          FROM jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(content) = 'array' THEN content ELSE '[]'::jsonb END
+          ) AS elem
+          WHERE trim(elem) <> ''
+        ) AS word_count
+      FROM chapters
+      ORDER BY number ASC
+    `,
+    sql<{ name: string }[]>`
+      SELECT name FROM genres ORDER BY sort_order ASC, name ASC
+    `,
+  ]);
+
+  const chaptersBySlug = new Map<string, Chapter[]>();
+  for (const row of chapterRows) {
+    const list = chaptersBySlug.get(row.novel_slug) ?? [];
+    list.push({
+      number: row.number,
+      title: row.title,
+      content: [],
+      updatedAt: row.updated_at,
+      isPublished: row.is_published ?? true,
+      publishAt: row.publish_at ?? null,
+      views: row.views ?? 0,
+      wordCount: Number(row.word_count) || 0,
     });
     chaptersBySlug.set(row.novel_slug, list);
   }

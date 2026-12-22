@@ -186,9 +186,13 @@ async function initSchemaAndSeed(): Promise<void> {
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS structure_template TEXT NOT NULL DEFAULT ''`;
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS enable_critic BOOLEAN NOT NULL DEFAULT false`;
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS enable_context_cache BOOLEAN NOT NULL DEFAULT false`;
+    await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS lint_config JSONB NOT NULL DEFAULT '{}'::jsonb`;
     await tx`ALTER TABLE story_bibles ADD COLUMN IF NOT EXISTS lore_glossary TEXT NOT NULL DEFAULT ''`;
     await tx`ALTER TABLE factory_pipelines ALTER COLUMN auto_publish SET DEFAULT false`;
     await tx`ALTER TABLE chapters ADD COLUMN IF NOT EXISTS source TEXT`;
+    await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS stage TEXT NOT NULL DEFAULT 'queued'`;
+    await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS stage_payload JSONB NOT NULL DEFAULT '{}'::jsonb`;
+    await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS prompt_version TEXT NOT NULL DEFAULT 'v1'`;
 
     await tx`
       UPDATE factory_jobs
@@ -287,9 +291,12 @@ async function initSchemaAndSeed(): Promise<void> {
         output_tokens INTEGER NOT NULL DEFAULT 0,
         duration_ms INTEGER NOT NULL DEFAULT 0,
         error_message TEXT,
+        prompt_version TEXT NOT NULL DEFAULT 'v1',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `;
+
+    await tx`ALTER TABLE ai_usage_logs ADD COLUMN IF NOT EXISTS prompt_version TEXT NOT NULL DEFAULT 'v1'`;
 
     await tx`
       CREATE INDEX IF NOT EXISTS ai_usage_logs_created_idx

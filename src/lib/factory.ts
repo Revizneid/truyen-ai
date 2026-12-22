@@ -1,5 +1,166 @@
-import type { ChapterBlueprint, ChapterSummary, StoryArc, StoryBible } from "../types/novel.ts";
+import type {
+  ChapterBlueprint,
+  ChapterSummary,
+  FactoryJobStage,
+  FactoryJobStagePayload,
+  LintIssue,
+  StoryArc,
+  StoryBible,
+} from "../types/novel.ts";
 import { formatBlueprintForWriterPrompt } from "./studio.ts";
+
+export const CURRENT_PROMPT_VERSION = "v1.1";
+export const LEGACY_PROMPT_VERSION = "v1";
+export const DEFAULT_WORD_COUNT_TOLERANCE_RATIO = 0.1;
+
+export const FACTORY_JOB_STAGE_ORDER: readonly FactoryJobStage[] = [
+  "queued",
+  "outline_done",
+  "draft_done",
+  "length_checked",
+  "summary_done",
+  "critic_done",
+] as const;
+
+export function hasReachedFactoryStage(
+  current: FactoryJobStage | undefined,
+  target: FactoryJobStage
+): boolean {
+  const curIdx = FACTORY_JOB_STAGE_ORDER.indexOf(current ?? "queued");
+  const targetIdx = FACTORY_JOB_STAGE_ORDER.indexOf(target);
+  if (curIdx < 0 || targetIdx < 0) return false;
+  return curIdx >= targetIdx;
+}
+
+export function resolveEffectiveStageState(input: {
+  stage?: FactoryJobStage | string | null;
+  stagePayload?: FactoryJobStagePayload | null;
+  promptVersion?: string | null;
+  expectedPromptVersion?: string;
+}): {
+  stage: FactoryJobStage;
+  payload: FactoryJobStagePayload;
+  invalidated: boolean;
+} {
+  const expectedVersion = input.expectedPromptVersion ?? CURRENT_PROMPT_VERSION;
+  const rawStage = (input.stage ?? "queued") as FactoryJobStage;
+  const stageValid = FACTORY_JOB_STAGE_ORDER.includes(rawStage);
+  const rawPayload =
+    input.stagePayload && typeof input.stagePayload === "object"
+      ? input.stagePayload
+      : {};
+  const payloadVersion =
+    typeof rawPayload.promptVersion === "string" ? rawPayload.promptVersion : undefined;
+
+  if (
+    !stageValid ||
+    rawStage === "queued" ||
+    (payloadVersion && payloadVersion !== expectedVersion) ||
+    Boolean(input.promptVersion && input.promptVersion !== expectedVersion)
+  ) {
+    return {
+      stage: "queued",
+      payload: { promptVersion: expectedVersion },
+      invalidated: Boolean(stageValid && rawStage !== "queued"),
+    };
+  }
+
+  return {
+    stage: rawStage,
+    payload: {
+      ...rawPayload,
+      promptVersion: payloadVersion ?? expectedVersion,
+    },
+    invalidated: false,
+  };
+}
+
+export function calibrateWordTargetForPrompt(input: {
+  targetWords: number;
+  minWords?: number;
+  maxWords?: number;
+  promptVersion?: string;
+}): { promptTargetWords: number; calibrated: boolean } {
+  const baseTarget = Math.max(300, Math.round(input.targetWords || 2500));
+  if (input.promptVersion === LEGACY_PROMPT_VERSION) {
+    return { promptTargetWords: baseTarget, calibrated: false };
+  }
+  const boosted = Math.max(
+    Math.round(baseTarget * 1.15),
+    input.minWords ? Math.round(input.minWords * 1.15) : 0
+  );
+  const capped =
+    input.maxWords && input.maxWords > 0
+      ? Math.min(input.maxWords, boosted)
+      : boosted;
+  return {
+    promptTargetWords: Math.max(baseTarget, capped),
+    calibrated: capped !== baseTarget,
+  };
+}
+
+export function resolveWordCountToleranceRatio(customRatio?: number): number {
+  const raw =
+    customRatio ??
+    (process.env.FACTORY_WORD_TOLERANCE_RATIO !== undefined
+      ? Number(process.env.FACTORY_WORD_TOLERANCE_RATIO)
+      : DEFAULT_WORD_COUNT_TOLERANCE_RATIO);
+  if (!Number.isFinite(raw)) return DEFAULT_WORD_COUNT_TOLERANCE_RATIO;
+  return Math.max(0, Math.min(0.25, raw));
+}
+
+export function evaluateWordCountDiscipline(input: {
+  wordCount: number;
+  minWords: number;
+  maxWords: number;
+  toleranceRatio?: number;
+}): {
+  shouldRevise: boolean;
+  softMinWords: number;
+  softMaxWords: number;
+  softWarning: string | null;
+} {
+  const tolerance = resolveWordCountToleranceRatio(input.toleranceRatio);
+  const softMinWords = Math.max(1, Math.floor(input.minWords * (1 - tolerance)));
+  const softMaxWords = Math.ceil(input.maxWords * (1 + tolerance));
+  if (input.wordCount <= 0) {
+    return { shouldRevise: false, softMinWords, softMaxWords, softWarning: null };
+  }
+  if (input.wordCount < softMinWords || input.wordCount > softMaxWords) {
+    return {
+      shouldRevise: true,
+      softMinWords,
+      softMaxWords,
+      softWarning: null,
+    };
+  }
+  if (input.wordCount < input.minWords || input.wordCount > input.maxWords) {
+    return {
+      shouldRevise: false,
+      softMinWords,
+      softMaxWords,
+      softWarning: `Số chữ ${input.wordCount} lệch nhẹ khỏi ${input.minWords}-${input.maxWords} nhưng nằm trong dải dung sai ±${Math.round(tolerance * 100)}% (${softMinWords}-${softMaxWords}), giữ nguyên không gọi thêm lượt AI.`,
+    };
+  }
+  return { shouldRevise: false, softMinWords, softMaxWords, softWarning: null };
+}
+
+export function stripRecentFullChaptersSection(contextPrompt: string): string {
+  const marker = "## Nguyên văn các chương gần nhất";
+  const start = contextPrompt.indexOf(marker);
+  if (start < 0) return contextPrompt;
+  const afterStart = contextPrompt.slice(start + marker.length);
+  const nextSectionMatch = afterStart.match(
+    /\n\n## (?:Hồ sơ Arc|Dàn ý phân cảnh|Yêu cầu định dạng|Đoạn kết )/
+  );
+  const end =
+    nextSectionMatch && nextSectionMatch.index !== undefined
+      ? start + marker.length + nextSectionMatch.index
+      : contextPrompt.length;
+  const before = contextPrompt.slice(0, start).replace(/\n+$/, "");
+  const after = contextPrompt.slice(end).replace(/^\n+/, "");
+  return [before, after].filter(Boolean).join("\n\n");
+}
 
 export const FACTORY_JOB_STATUSES = [
   "pending",
@@ -121,6 +282,7 @@ export function buildFactoryPrompt(options: {
   targetWords?: number;
   minWords?: number;
   maxWords?: number;
+  promptVersion?: string;
 }): string {
   const {
     novelTitle,
@@ -141,7 +303,15 @@ export function buildFactoryPrompt(options: {
     targetWords = bible?.targetWords || 2500,
     minWords,
     maxWords,
+    promptVersion = CURRENT_PROMPT_VERSION,
   } = options;
+
+  const { promptTargetWords } = calibrateWordTargetForPrompt({
+    targetWords,
+    minWords,
+    maxWords,
+    promptVersion,
+  });
 
   const lengthRange =
     minWords && maxWords
@@ -150,7 +320,7 @@ export function buildFactoryPrompt(options: {
 
   const sections: string[] = [
     `Hãy sáng tác Chương ${targetChapter} cho truyện "${novelTitle}".`,
-    `Độ dài mục tiêu: khoảng ${targetWords.toLocaleString("vi-VN")} chữ${lengthRange}.`,
+    `Độ dài mục tiêu: khoảng ${promptTargetWords.toLocaleString("vi-VN")} chữ${lengthRange}.`,
   ];
 
   if (novelSynopsis.trim() && !bible?.plotOutline?.trim()) {
@@ -285,6 +455,8 @@ export function buildChapterOutlinePrompt(options: {
   maxWords: number;
   structureGuide?: string;
   contextPrompt: string;
+  previousChapterTail?: string;
+  includeRecentFullChapters?: boolean;
 }): string {
   const {
     novelTitle,
@@ -294,16 +466,33 @@ export function buildChapterOutlinePrompt(options: {
     maxWords,
     structureGuide = "",
     contextPrompt,
+    previousChapterTail = "",
+    includeRecentFullChapters = false,
   } = options;
+
+  const trimmedContext = includeRecentFullChapters
+    ? contextPrompt
+    : stripRecentFullChaptersSection(contextPrompt);
+  const { promptTargetWords } = calibrateWordTargetForPrompt({
+    targetWords,
+    minWords,
+    maxWords,
+  });
+  const tailNote =
+    !includeRecentFullChapters &&
+    previousChapterTail.trim() &&
+    !trimmedContext.includes("## Đoạn kết ")
+      ? `\n\n## Đoạn kết Chương ${targetChapter - 1} (để nối mạch trực tiếp)\n${previousChapterTail.trim()}`
+      : "";
 
   return [
     `Trước khi viết toàn văn, hãy lập DÀN Ý PHÂN CẢNH chi tiết cho Chương ${targetChapter} của truyện "${novelTitle}" dựa trên toàn bộ ngữ cảnh dưới đây.`,
     `Yêu cầu dàn ý:`,
     `- Chia 3 đến 4 phân cảnh theo đúng cấu trúc truyện${structureGuide ? ` (${structureGuide})` : " (ví dụ ## 1, ## 2, ## 3)"}.`,
-    `- Phân bổ ngân sách chữ cho từng phân cảnh sao cho tổng cộng đạt khoảng ${targetWords.toLocaleString("vi-VN")} chữ (bắt buộc nằm trong khoảng ${minWords.toLocaleString("vi-VN")}–${maxWords.toLocaleString("vi-VN")} chữ).`,
+    `- Phân bổ ngân sách chữ cho từng phân cảnh sao cho tổng cộng đạt khoảng ${promptTargetWords.toLocaleString("vi-VN")} chữ (bắt buộc nằm trong khoảng ${minWords.toLocaleString("vi-VN")}–${maxWords.toLocaleString("vi-VN")} chữ).`,
     `- Ghi rõ: (1) Móc nối trực tiếp với câu/hình ảnh cuối Chương ${targetChapter - 1}, (2) Diễn biến & đối thoại trọng tâm mỗi cảnh, (3) Điểm mở/dư âm cuối chương.`,
     `- Chỉ trả về bản dàn ý ngắn gọn (tối đa 450 chữ), không viết toàn văn chương ở bước này.`,
-    `--- NGỮ CẢNH TRUYỆN ---\n${contextPrompt}`,
+    `--- NGỮ CẢNH TRUYỆN ---\n${trimmedContext}${tailNote}`,
   ].join("\n\n");
 }
 
@@ -859,4 +1048,38 @@ export function computeNextPublishSlot(input: PublishSlotInput): string {
 
   return formatUtcIso(new Date(slotUtc));
 }
+
+/**
+ * Merges updated QA metrics with preserved draft metadata (criticReport, revisionHistory).
+ */
+export function mergeDraftQaJson(input: {
+  previousQaJson?: Record<string, unknown>;
+  qa: ChapterQualityResult;
+  keyEvents: string;
+  characterStates: string;
+  revisionHistory?: unknown[];
+  lintIssues?: LintIssue[];
+}): Record<string, unknown> {
+  const prev = input.previousQaJson ?? {};
+  const next: Record<string, unknown> = {
+    ...prev,
+    hardErrors: input.qa.hardErrors,
+    softWarnings: input.qa.softWarnings,
+    score: input.qa.score,
+    wordCount: input.qa.wordCount,
+    keyEvents: input.keyEvents,
+    characterStates: input.characterStates,
+    revisionHistory: input.revisionHistory ?? (Array.isArray(prev.revisionHistory) ? prev.revisionHistory : []),
+  };
+  if (input.lintIssues !== undefined) {
+    next.lintIssues = input.lintIssues;
+  } else if (Array.isArray(prev.lintIssues)) {
+    next.lintIssues = prev.lintIssues;
+  }
+  if (prev.criticReport && typeof prev.criticReport === "object") {
+    next.criticReport = prev.criticReport;
+  }
+  return next;
+}
+
 

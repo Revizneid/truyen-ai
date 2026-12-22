@@ -13,6 +13,8 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
+import { apiFetch, formatApiErrorMessage } from "@/lib/api-fetch";
+import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
 import type {
   AiApiKeySummary,
   AiKeyTier,
@@ -22,7 +24,7 @@ import type {
 
 interface KeyPoolSectionProps {
   dbConnected: boolean;
-  onNotice: (msg: string) => void;
+  onNotice: (msg: string, kind?: "success" | "error") => void;
   onPoolChanged?: () => void;
 }
 
@@ -66,30 +68,30 @@ export function KeyPoolSection({
   const [tier, setTier] = useState<AiKeyTier>("free");
   const [priority, setPriority] = useState(100);
   const [bulkText, setBulkText] = useState("");
+  const [pendingDeleteKey, setPendingDeleteKey] = useState<{
+    id: number;
+    label: string;
+  } | null>(null);
 
   const loadPool = async () => {
     setLoading(true);
     try {
-      const [keysRes, analyticsRes] = await Promise.all([
-        fetch("/api/admin/factory/keys"),
-        fetch("/api/admin/factory/analytics?days=14"),
-      ]);
-      if (keysRes.ok) {
-        const data = (await keysRes.json()) as {
+      const [data, aData] = await Promise.all([
+        apiFetch<{
           keys?: AiApiKeySummary[];
           recentLogs?: AiUsageLogEntry[];
           todayPt?: string;
-        };
-        setKeys(data.keys ?? []);
-        setRecentLogs(data.recentLogs ?? []);
-        setTodayPt(data.todayPt ?? "");
-      }
-      if (analyticsRes.ok) {
-        const aData = (await analyticsRes.json()) as {
-          analytics?: StudioWeeklyAnalytics;
-        };
-        if (aData.analytics) setAnalytics(aData.analytics);
-      }
+        }>("/api/admin/factory/keys"),
+        apiFetch<{ analytics?: StudioWeeklyAnalytics }>(
+          "/api/admin/factory/analytics?days=14"
+        ),
+      ]);
+      setKeys(data.keys ?? []);
+      setRecentLogs(data.recentLogs ?? []);
+      setTodayPt(data.todayPt ?? "");
+      if (aData.analytics) setAnalytics(aData.analytics);
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error, "Bấm Làm mới để tải lại Pool."), "error");
     } finally {
       setLoading(false);
     }
@@ -98,44 +100,42 @@ export function KeyPoolSection({
   useEffect(() => {
     let active = true;
     Promise.all([
-      fetch("/api/admin/factory/keys").then((res) => (res.ok ? res.json() : null)),
-      fetch("/api/admin/factory/analytics?days=14").then((res) =>
-        res.ok ? res.json() : null
+      apiFetch<{
+        keys?: AiApiKeySummary[];
+        recentLogs?: AiUsageLogEntry[];
+        todayPt?: string;
+      }>("/api/admin/factory/keys"),
+      apiFetch<{ analytics?: StudioWeeklyAnalytics }>(
+        "/api/admin/factory/analytics?days=14"
       ),
     ])
-      .then(
-        ([data, aData]: [
-          {
-            keys?: AiApiKeySummary[];
-            recentLogs?: AiUsageLogEntry[];
-            todayPt?: string;
-          } | null,
-          { analytics?: StudioWeeklyAnalytics } | null,
-        ]) => {
-          if (!active) return;
-          if (data) {
-            setKeys(data.keys ?? []);
-            setRecentLogs(data.recentLogs ?? []);
-            setTodayPt(data.todayPt ?? "");
-          }
-          if (aData?.analytics) {
-            setAnalytics(aData.analytics);
-          }
+      .then(([data, aData]) => {
+        if (!active) return;
+        setKeys(data.keys ?? []);
+        setRecentLogs(data.recentLogs ?? []);
+        setTodayPt(data.todayPt ?? "");
+        if (aData.analytics) {
+          setAnalytics(aData.analytics);
         }
-      )
-      .catch(() => {})
+      })
+      .catch((error) => {
+        if (active) {
+          onNotice(formatApiErrorMessage(error, "Bấm Làm mới để tải lại Pool."), "error");
+        }
+      })
       .finally(() => {
         if (active) setLoading(false);
       });
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleAddKeys = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dbConnected) {
-      onNotice("Cần kết nối PostgreSQL để lưu API Key vào Pool.");
+      onNotice("Cần kết nối PostgreSQL để lưu API Key vào Pool.", "error");
       return;
     }
     setSaving(true);
@@ -144,21 +144,14 @@ export function KeyPoolSection({
         ? { provider: "gemini", bulkText, tier }
         : { provider: "gemini", label, accountHint, apiKey, tier, priority };
 
-      const res = await fetch("/api/admin/factory/keys", {
+      const data = await apiFetch<{
+        addedCount?: number;
+        skippedDuplicates?: number;
+      }>("/api/admin/factory/keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        addedCount?: number;
-        skippedDuplicates?: number;
-      };
-      if (!res.ok || !data.ok) {
-        onNotice(data.error || "Không thể thêm API key.");
-        return;
-      }
       setLabel("");
       setAccountHint("");
       setApiKey("");
@@ -166,8 +159,11 @@ export function KeyPoolSection({
       await loadPool();
       onPoolChanged?.();
       onNotice(
-        `Đã thêm ${data.addedCount ?? 0} key mới${data.skippedDuplicates ? ` (bỏ qua ${data.skippedDuplicates} key trùng)` : ""}.`
+        `Đã thêm ${data.addedCount ?? 0} key mới${data.skippedDuplicates ? ` (bỏ qua ${data.skippedDuplicates} key trùng)` : ""}.`,
+        "success"
       );
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setSaving(false);
     }
@@ -176,25 +172,23 @@ export function KeyPoolSection({
   const handleTestKey = async (id: number) => {
     setTestingId(id);
     try {
-      const res = await fetch(`/api/admin/factory/keys/${id}/test`, {
-        method: "POST",
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
+      const data = await apiFetch<{
         label?: string;
         model?: string;
         latencyMs?: number;
-        error?: string;
-      };
+      }>(`/api/admin/factory/keys/${id}/test`, {
+        method: "POST",
+      });
       await loadPool();
       onPoolChanged?.();
-      if (res.ok && data.ok) {
-        onNotice(
-          `Key "${data.label}" hoạt động tốt (${data.model}, ${data.latencyMs}ms).`
-        );
-      } else {
-        onNotice(data.error || `Test key "${data.label ?? id}" thất bại.`);
-      }
+      onNotice(
+        `Key "${data.label}" hoạt động tốt (${data.model}, ${data.latencyMs}ms).`,
+        "success"
+      );
+    } catch (error) {
+      await loadPool().catch(() => {});
+      onPoolChanged?.();
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setTestingId(null);
     }
@@ -206,20 +200,21 @@ export function KeyPoolSection({
   ) => {
     setSaving(true);
     try {
-      const res = await fetch("/api/admin/factory/keys", {
+      await apiFetch("/api/admin/factory/keys", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, ...patch }),
       });
-      if (res.ok) {
-        await loadPool();
-        onPoolChanged?.();
-        onNotice(
-          patch.clearCooldown
-            ? "Đã xóa cooldown / reset trạng thái key."
-            : "Đã cập nhật trạng thái key."
-        );
-      }
+      await loadPool();
+      onPoolChanged?.();
+      onNotice(
+        patch.clearCooldown
+          ? "Đã xóa cooldown / reset trạng thái key."
+          : "Đã cập nhật trạng thái key.",
+        "success"
+      );
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setSaving(false);
     }
@@ -228,16 +223,17 @@ export function KeyPoolSection({
   const handleDeleteKey = async (id: number, keyLabel: string) => {
     setSaving(true);
     try {
-      const res = await fetch("/api/admin/factory/keys", {
+      await apiFetch("/api/admin/factory/keys", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id }),
       });
-      if (res.ok) {
-        await loadPool();
-        onPoolChanged?.();
-        onNotice(`Đã xóa key "${keyLabel}".`);
-      }
+      setPendingDeleteKey(null);
+      await loadPool();
+      onPoolChanged?.();
+      onNotice(`Đã xóa key "${keyLabel}".`, "success");
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setSaving(false);
     }
@@ -247,24 +243,20 @@ export function KeyPoolSection({
     if (!dbConnected) return;
     setCleaningDb(true);
     try {
-      const res = await fetch("/api/admin/factory/maintenance", {
-        method: "POST",
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
+      const data = await apiFetch<{
         recoveredLeases?: number;
         deletedUsageLogs?: number;
         compactedJobPrompts?: number;
-        error?: string;
-      };
-      if (!res.ok || !data.ok) {
-        onNotice(data.error || "Không thể dọn dẹp DB.");
-        return;
-      }
+      }>("/api/admin/factory/maintenance", {
+        method: "POST",
+      });
       await loadPool();
       onNotice(
-        `Đã tối ưu DB: mở khóa ${data.recoveredLeases ?? 0} job treo, xóa ${data.deletedUsageLogs ?? 0} log >30 ngày, nén ${data.compactedJobPrompts ?? 0} prompt job cũ.`
+        `Đã tối ưu DB: mở khóa ${data.recoveredLeases ?? 0} job treo, xóa ${data.deletedUsageLogs ?? 0} log >30 ngày, nén ${data.compactedJobPrompts ?? 0} prompt job cũ.`,
+        "success"
       );
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setCleaningDb(false);
     }
@@ -557,9 +549,12 @@ export function KeyPoolSection({
                       <button
                         type="button"
                         disabled={saving}
-                        onClick={() => void handleDeleteKey(k.id!, k.label)}
+                        onClick={() =>
+                          setPendingDeleteKey({ id: k.id!, label: k.label })
+                        }
                         className="rounded border border-hairline p-1.5 text-muted hover:text-ink cursor-pointer"
                         title="Xóa key"
+                        aria-label={`Xóa key ${k.label}`}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -717,6 +712,24 @@ export function KeyPoolSection({
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteKey)}
+        title="Xóa Gemini API Key khỏi Pool?"
+        description={
+          pendingDeleteKey
+            ? `Key "${pendingDeleteKey.label}" sẽ bị xóa vĩnh viễn khỏi Pool và không thể hoàn tác.`
+            : ""
+        }
+        confirmLabel="Xóa key"
+        busy={saving}
+        onCancel={() => setPendingDeleteKey(null)}
+        onConfirm={() => {
+          if (pendingDeleteKey) {
+            void handleDeleteKey(pendingDeleteKey.id, pendingDeleteKey.label);
+          }
+        }}
+      />
     </div>
   );
 }

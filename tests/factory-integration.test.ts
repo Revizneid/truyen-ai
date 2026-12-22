@@ -3,9 +3,13 @@ import assert from "node:assert/strict";
 import postgres from "postgres";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { assertSafeDatabase } from "../src/lib/safe-db.ts";
 
 const execFileAsync = promisify(execFile);
 const testUrl = process.env.TEST_DATABASE_URL?.trim();
+if (testUrl) {
+  assertSafeDatabase(testUrl);
+}
 
 async function setupSandbox(sql: postgres.Sql) {
   await sql`DELETE FROM chapter_summaries WHERE novel_slug LIKE 'factory-sandbox%'`;

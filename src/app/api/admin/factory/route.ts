@@ -10,14 +10,18 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const status = url.searchParams.get("status")?.trim() || undefined;
   const novelSlug = url.searchParams.get("novelSlug")?.trim() || undefined;
+  const includePrompts = url.searchParams.get("includePrompts") === "1";
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 60) || 60));
   const [overview, cloudProviders] = await Promise.all([
-    getFactoryOverviewFromStore(),
+    getFactoryOverviewFromStore({
+      novelSlug,
+      includePrompts,
+      jobLimit: limit,
+    }),
     getCloudProviderStatusAsync(),
   ]);
   const jobs = overview.jobs
     .filter((job) => !status || job.status === status)
-    .filter((job) => !novelSlug || job.novelSlug === novelSlug)
     .slice(0, limit);
   return NextResponse.json({
     ...overview,

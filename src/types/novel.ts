@@ -10,6 +10,7 @@ export interface Chapter {
   isPublished?: boolean; // undefined or true = published
   publishAt?: string | null; // ISO datetime for scheduled publishing
   views?: number;
+  wordCount?: number;
   source?: "factory-job" | "factory-local-script" | "manual";
 }
 
@@ -76,6 +77,60 @@ export interface ChapterSummary {
 
 export type FactoryProductionMode = "economy" | "studio-quality";
 
+export type FactoryJobStage =
+  | "queued"
+  | "outline_done"
+  | "draft_done"
+  | "length_checked"
+  | "summary_done"
+  | "critic_done";
+
+export type FactoryTaskType =
+  | "outline"
+  | "writer"
+  | "word_count"
+  | "summary"
+  | "critic"
+  | "polish"
+  | "utility"
+  | "sync_memory";
+
+export type LintRuleId =
+  | "repeated-phrase"
+  | "repeated-opening"
+  | "glossary-mismatch"
+  | "ai-cliche";
+
+export type LintSeverity = "info" | "warning";
+
+export interface LintIssue {
+  ruleId: LintRuleId;
+  severity: LintSeverity;
+  paragraphIndex: number;
+  snippet: string;
+  message: string;
+}
+
+export interface ProseLintConfig {
+  disabledRules?: LintRuleId[];
+  customCliches?: string[];
+  wordCountToleranceRatio?: number;
+}
+
+export interface FactoryJobStagePayload {
+  promptVersion?: string;
+  outline?: string;
+  draftText?: string;
+  title?: string;
+  paragraphs?: string[];
+  wordCount?: number;
+  summary?: string;
+  keyEvents?: string;
+  characterStates?: string;
+  lintIssues?: LintIssue[];
+  updatedAt?: string;
+}
+
 export interface FactoryPipeline {
   novelSlug: string;
   enabled: boolean;
@@ -91,6 +146,7 @@ export interface FactoryPipeline {
   structureTemplate?: string;
   enableCritic?: boolean;
   enableContextCache?: boolean;
+  lintConfig?: ProseLintConfig;
   updatedAt: string;
 }
 
@@ -100,7 +156,10 @@ export interface FactoryJob {
   targetChapter: number;
   chapterNumber: number;
   status: FactoryJobStatus;
+  stage?: FactoryJobStage;
+  promptVersion?: string;
   promptUsed: string;
+  promptChars?: number;
   qaScore: number | null;
   qaNotes: string | null;
   attempts: number;
@@ -188,6 +247,7 @@ export interface AiUsageLogEntry {
   promptTokens: number;
   outputTokens: number;
   durationMs: number;
+  promptVersion?: string;
   errorMessage: string | null;
   createdAt: string;
 }
@@ -315,4 +375,18 @@ export interface StudioWeeklyAnalytics {
   daily: DailyStudioStat[];
   byModel: ModelUsageStat[];
   byNovel: NovelUsageStat[];
+}
+
+export interface FactoryScheduleEntry {
+  kind: "chapter" | "job";
+  novelSlug: string;
+  chapterNumber: number;
+  title: string;
+  publishAt: string;
+}
+
+export interface FactoryScheduleDay {
+  date: string;
+  entries: FactoryScheduleEntry[];
+  empty: boolean;
 }

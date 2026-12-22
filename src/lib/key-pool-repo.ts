@@ -218,6 +218,7 @@ export async function listApiKeysForAdminDb(now = new Date()): Promise<{
         output_tokens: number;
         duration_ms: number;
         error_message: string | null;
+        prompt_version?: string | null;
         created_at: Date | string;
       }>
     >`
@@ -272,6 +273,7 @@ export async function listApiKeysForAdminDb(now = new Date()): Promise<{
     promptTokens: l.prompt_tokens,
     outputTokens: l.output_tokens,
     durationMs: l.duration_ms,
+    promptVersion: l.prompt_version ?? "v1",
     errorMessage: l.error_message,
     createdAt: toIso(l.created_at) ?? "",
   }));
@@ -499,6 +501,49 @@ export async function getCandidatePoolKeys(
   return candidates;
 }
 
+export async function recordAiUsageLogDb(options: {
+  keyId?: number | null;
+  keyLabel?: string;
+  provider: "gemini" | "zai-api";
+  model: string;
+  taskType: string;
+  novelSlug?: string;
+  jobId?: number;
+  statusCode: number;
+  promptTokens?: number;
+  outputTokens?: number;
+  durationMs: number;
+  errorMessage?: string | null;
+  promptVersion?: string;
+}): Promise<void> {
+  if (!isDatabaseConfigured()) return;
+  await ensureSchema();
+  const sql = getSql();
+  const safeError = options.errorMessage ? options.errorMessage.slice(0, 400) : null;
+  await sql`
+    INSERT INTO ai_usage_logs (
+      key_id, key_label, provider, model, task_type,
+      novel_slug, job_id, status_code, prompt_tokens, output_tokens,
+      duration_ms, error_message, prompt_version
+    )
+    VALUES (
+      ${options.keyId ?? null},
+      ${options.keyLabel || "env"},
+      ${options.provider},
+      ${options.model},
+      ${options.taskType || "writer"},
+      ${options.novelSlug ?? null},
+      ${options.jobId ?? null},
+      ${options.statusCode},
+      ${Math.max(0, Math.floor(options.promptTokens ?? 0))},
+      ${Math.max(0, Math.floor(options.outputTokens ?? 0))},
+      ${Math.max(0, Math.floor(options.durationMs))},
+      ${safeError},
+      ${options.promptVersion || "v1"}
+    )
+  `.catch(() => {});
+}
+
 export async function recordKeySuccess(options: {
   candidate: PoolCandidateKey;
   model: string;
@@ -508,6 +553,7 @@ export async function recordKeySuccess(options: {
   promptTokens: number;
   outputTokens: number;
   durationMs: number;
+  promptVersion?: string;
   now?: Date;
 }): Promise<void> {
   const now = options.now ?? new Date();
@@ -521,6 +567,20 @@ export async function recordKeySuccess(options: {
     rt.tokensToday += totalTokens;
     rt.lastError = null;
     rt.lastUsedAt = now.toISOString();
+    await recordAiUsageLogDb({
+      keyId: null,
+      keyLabel: options.candidate.label || "env",
+      provider: "gemini",
+      model: options.model,
+      taskType: options.taskType,
+      novelSlug: options.novelSlug,
+      jobId: options.jobId,
+      statusCode: 200,
+      promptTokens: options.promptTokens,
+      outputTokens: options.outputTokens,
+      durationMs: options.durationMs,
+      promptVersion: options.promptVersion,
+    });
     return;
   }
 
@@ -540,17 +600,20 @@ export async function recordKeySuccess(options: {
     WHERE id = ${options.candidate.id}
   `;
 
-  await sql`
-    INSERT INTO ai_usage_logs (
-      key_id, key_label, provider, model, task_type,
-      novel_slug, job_id, status_code, prompt_tokens, output_tokens, duration_ms
-    )
-    VALUES (
-      ${options.candidate.id}, ${options.candidate.label}, 'gemini', ${options.model}, ${options.taskType},
-      ${options.novelSlug ?? null}, ${options.jobId ?? null}, 200,
-      ${options.promptTokens}, ${options.outputTokens}, ${options.durationMs}
-    )
-  `.catch(() => {});
+  await recordAiUsageLogDb({
+    keyId: options.candidate.id,
+    keyLabel: options.candidate.label,
+    provider: "gemini",
+    model: options.model,
+    taskType: options.taskType,
+    novelSlug: options.novelSlug,
+    jobId: options.jobId,
+    statusCode: 200,
+    promptTokens: options.promptTokens,
+    outputTokens: options.outputTokens,
+    durationMs: options.durationMs,
+    promptVersion: options.promptVersion,
+  });
 }
 
 export async function recordKeyFailure(options: {
@@ -564,6 +627,7 @@ export async function recordKeyFailure(options: {
   isDailyQuota: boolean;
   isInvalidKey: boolean;
   durationMs: number;
+  promptVersion?: string;
   now?: Date;
 }): Promise<void> {
   const now = options.now ?? new Date();
@@ -582,6 +646,19 @@ export async function recordKeyFailure(options: {
     } else if (options.statusCode === 429) {
       rt.cooldownUntilMs = now.getTime() + 65_000;
     }
+    await recordAiUsageLogDb({
+      keyId: null,
+      keyLabel: options.candidate.label || "env",
+      provider: "gemini",
+      model: options.model,
+      taskType: options.taskType,
+      novelSlug: options.novelSlug,
+      jobId: options.jobId,
+      statusCode: options.statusCode,
+      durationMs: options.durationMs,
+      errorMessage: safeError,
+      promptVersion: options.promptVersion,
+    });
     return;
   }
 
@@ -623,17 +700,19 @@ export async function recordKeyFailure(options: {
     WHERE id = ${options.candidate.id}
   `;
 
-  await sql`
-    INSERT INTO ai_usage_logs (
-      key_id, key_label, provider, model, task_type,
-      novel_slug, job_id, status_code, duration_ms, error_message
-    )
-    VALUES (
-      ${options.candidate.id}, ${options.candidate.label}, 'gemini', ${options.model}, ${options.taskType},
-      ${options.novelSlug ?? null}, ${options.jobId ?? null}, ${options.statusCode},
-      ${options.durationMs}, ${safeError}
-    )
-  `.catch(() => {});
+  await recordAiUsageLogDb({
+    keyId: options.candidate.id,
+    keyLabel: options.candidate.label,
+    provider: "gemini",
+    model: options.model,
+    taskType: options.taskType,
+    novelSlug: options.novelSlug,
+    jobId: options.jobId,
+    statusCode: options.statusCode,
+    durationMs: options.durationMs,
+    errorMessage: safeError,
+    promptVersion: options.promptVersion,
+  });
 }
 
 export async function getActivePoolCount(provider: "gemini" | "zai-api"): Promise<{

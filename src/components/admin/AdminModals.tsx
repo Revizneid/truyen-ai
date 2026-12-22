@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Eye, History, RotateCcw, Upload, X } from "lucide-react";
+import { useModalAccessibility } from "@/components/admin/ConfirmDialog";
 import type {
   Chapter,
   ChapterRevision,
@@ -51,6 +52,8 @@ export function NovelEditorModal({
   const [tagsRaw, setTagsRaw] = useState((initialNovel?.tags ?? []).join(", "));
   const [synopsis, setSynopsis] = useState(initialNovel?.synopsis ?? "");
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalAccessibility(true, onClose, dialogRef);
 
   const handleTitleChange = (val: string) => {
     setTitle(val);
@@ -107,8 +110,19 @@ export function NovelEditorModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]">
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-hairline bg-elevated p-6 shadow-xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        tabIndex={-1}
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-hairline bg-elevated p-6 shadow-xl focus:outline-none"
+      >
         <div className="mb-5 flex items-center justify-between border-b border-hairline pb-3">
           <h2 className="font-serif text-lg font-semibold text-ink">
             {isEditing ? "Chỉnh sửa truyện" : "Thêm truyện mới"}
@@ -335,6 +349,8 @@ export function ChapterEditorModal({
     }
   });
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalAccessibility(true, onClose, dialogRef);
 
   // Auto-save draft while typing
   useEffect(() => {
@@ -409,8 +425,19 @@ export function ChapterEditorModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]">
-      <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-lg border border-hairline bg-elevated p-6 shadow-xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        tabIndex={-1}
+        className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-lg border border-hairline bg-elevated p-6 shadow-xl focus:outline-none"
+      >
         <div className="mb-4 flex items-center justify-between border-b border-hairline pb-3">
           <div>
             <p className="text-[11px] text-muted">{novel.title}</p>
@@ -607,6 +634,8 @@ export function BulkImportModal({
   const [rawText, setRawText] = useState("");
   const [isPublished, setIsPublished] = useState(true);
   const fileRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalAccessibility(true, onClose, dialogRef);
 
   const detected = useMemo(
     () => splitBulkChapters(rawText, nextNumber, { isPublished }),
@@ -622,8 +651,19 @@ export function BulkImportModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]">
-      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-hairline bg-elevated p-6 shadow-xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        tabIndex={-1}
+        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-hairline bg-elevated p-6 shadow-xl focus:outline-none"
+      >
         <div className="mb-4 flex items-center justify-between border-b border-hairline pb-3">
           <div>
             <p className="text-[11px] text-muted">{novel.title}</p>
@@ -743,6 +783,8 @@ export function RevisionsModal({
 }) {
   const [revisions, setRevisions] = useState<ChapterRevision[]>([]);
   const [loading, setLoading] = useState(true);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalAccessibility(true, onClose, dialogRef);
 
   useEffect(() => {
     fetch(
@@ -759,8 +801,19 @@ export function RevisionsModal({
   }, [novelSlug, chapterNumber]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]">
-      <div className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-lg border border-hairline bg-elevated p-6 shadow-xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        tabIndex={-1}
+        className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-lg border border-hairline bg-elevated p-6 shadow-xl focus:outline-none"
+      >
         <div className="mb-4 flex items-center justify-between border-b border-hairline pb-3">
           <div className="flex items-center gap-2">
             <History className="h-4 w-4 text-muted" />

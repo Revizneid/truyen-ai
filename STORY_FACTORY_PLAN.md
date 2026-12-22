@@ -88,6 +88,18 @@ Các hạng mục dưới đây là kế hoạch đã được triển khai, gi�
 - ✅ Trường hẹn giờ hiện hành là `publishAt` trong model và `publish_at` trong database. Không dùng tên `scheduledPublishAt` cho Chapter.
 - ✅ Huyền Sử Gia Tộc (`vox-famiglia`) được khởi tạo Story Bible tối thiểu và pipeline `zai-web` an toàn.
 - ✅ Pipeline mặc định: giờ xuất bản 20:00, `autoPublish=false`, QA duyệt thủ công.
+- ✅ **Studio V2 Chặng 1B (Stage, Telemetry, Prose Linter 0-token & Prompt v1.1)**:
+  - **Quan hệ `status` (thô) vs `stage` (mịn)** trên `factory_jobs`:
+    - `status`: `pending` | `running` | `qa_review` | `completed` | `failed` (vòng đời hàng đợi & duyệt QA hiển thị cho người vận hành/cron).
+    - `stage`: `queued` → `outline_done` → `draft_done` → `length_checked` → `summary_done` → `critic_done` (điểm khôi phục chi tiết lưu kèm kết quả trung gian trong `stage_payload` JSONB và `prompt_version`). Khi lỗi ở bước sau (ví dụ `summary`), `status` quay về `pending` để retry nhưng `stage` giữ `length_checked` giúp lần chạy lại đi thẳng vào bước dở. Khi Admin bấm **Viết lại** (`rewriteFactoryDraftDb`) hoặc `prompt_version` đổi, `stage` reset về `queued` và `stage_payload` bị vô hiệu; hàm bảo trì `pruneOldStudioTelemetryDb` dọn `stage_payload` sau `STAGE_PAYLOAD_RETENTION_DAYS` (mặc định 30 ngày).
+  - **Telemetry đa nguồn**: Tách `task_type` rõ ràng (`outline`, `writer`, `word_count`, `summary`, `critic`, `polish`, `sync_memory`) kèm `prompt_version`; cả `KeyPoolGeminiProvider`, Gemini env (`key_id = NULL`), và `ZaiLlmProvider` đều ghi `ai_usage_logs`.
+  - **Prose Linter (`src/lib/prose-linter.ts`)**: Chạy 0 token trên tiếng Việt NFC (lặp cụm ≥ 5 từ xuất hiện ≥ 3 lần, lặp đầu đoạn, sai/lệch tên theo Lore Glossary/Nhân vật, sáo ngữ AI mặc định + danh sách theo truyện, tắt từng rule theo `factory_pipelines.lint_config`), lưu `lintIssues` vào `factory_job_drafts.qa_json`.
+  - **Prompt v1.1 quick wins**: Outline không chèn nguyên văn 2 chương trước, hiệu chỉnh mục tiêu chữ trong prompt (+15% bù viết thiếu), và dải dung sai độ dài ±10% cấu hình được (`FACTORY_WORD_TOLERANCE_RATIO`).
+- ✅ **Studio V2 Chặng 1C–1D & Dọn dẹp `FactoryPanel.tsx`**:
+  - Tách route `/admin/studio` (Studio Map + thẻ "Việc nên làm tiếp" thuần trong `src/lib/studio-map.ts`), `/admin/studio/[slug]/{plan,queue,bible,settings}`, `/admin/studio/keys` và `/admin/studio/[slug]/workbench/[jobId]`.
+  - Mọi page/layout `/admin/studio/**` và `src/lib/studio-server.ts` kiểm tra `requireAdminSession()` ở phía server; `/admin` chỉ tải metadata nhẹ (`listAllNovelsMetaFromStore`) và trỏ sang `/admin/studio` (chuyển hướng `?tab=factory`).
+  - **Chapter Workbench cơ bản**: layout `max-w-7xl` 3 khung (Ngữ cảnh | Bản thảo theo đoạn hoặc văn bản thô + đếm chữ live | QA, Prose Linter 0-token, AI Critic, Targeted Polish & xác nhận hành động); autosave `localStorage` khóa theo `jobId` + `serverUpdatedAt` và phát hiện xung đột server mới hơn; giao diện mobile 390px dùng 3 tab và thanh hành động cố định dưới đáy.
+  - Bổ sung parity từ giao diện cũ sang Studio mới (`StudioScheduleCard` đổi giờ xuất bản 7 ngày qua `PATCH /api/admin/factory/schedule`, copy lệnh `auto:zai`, nút `Trả về hàng đợi` cho job `running`, `StudioJobPromptBox` xem prompt và cảnh báo lệch runner), và đã **xóa `src/components/admin/FactoryPanel.tsx`**.
 
-Các mục QA retry/cloud cron/local watch đã có source và test; migration database Production chưa được thực hiện trong môi trường chưa xác nhận nhánh thử.
+Các mục QA retry/cloud cron/local watch đã có source và test; migration database Production đã chuẩn hóa additive `IF NOT EXISTS` (không phá tương thích ngược).
 

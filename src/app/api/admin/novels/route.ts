@@ -3,16 +3,21 @@ import { isAdminAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
 import {
   listAllNovelsFromStore,
+  listAllNovelsMetaFromStore,
   replaceAllNovelsDb,
   upsertNovelDb,
 } from "@/lib/novel-repo";
 import type { Novel } from "@/types/novel";
 
-export async function GET() {
+export async function GET(req: Request) {
   if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const data = await listAllNovelsFromStore();
+  const { searchParams } = new URL(req.url);
+  const data =
+    searchParams.get("meta") === "1"
+      ? await listAllNovelsMetaFromStore()
+      : await listAllNovelsFromStore();
   return NextResponse.json(data);
 }
 

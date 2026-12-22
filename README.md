@@ -28,7 +28,7 @@
 - Nhập/xóa chương hàng loạt, đánh lại số chương.
 - Soạn thảo chương với live preview và lịch sử revision.
 - Xuất/nhập catalog JSON và thống kê chất lượng thư viện.
-- Tab **Nhà máy AI** cho Story Bible, pipeline, hàng đợi job và tóm tắt chương.
+- Liên kết **Nhà máy AI / Studio** (`/admin/studio`) tách biệt cho Studio Map, Story Bible, pipeline, hàng đợi job, Chapter Workbench và quản lý API Key (`?tab=factory` tự chuyển hướng sang `/admin/studio`).
 
 ### Nhà máy AI
 
@@ -37,7 +37,8 @@ Trạng thái triển khai hiện tại:
 - ✅ Schema PostgreSQL cho Bible, pipeline, summary, job và bản nháp QA.
 - ✅ Ghép prompt từ Bible, năm tóm tắt gần nhất và đoạn cuối chương trước.
 - ✅ REST API quản lý pipeline, Bible, job, summary và worker claim/heartbeat/submit.
-- ✅ UI admin lập hàng đợi, xem prompt, duyệt/viết lại/từ chối bản nháp và xem lịch xuất bản.
+- ✅ UI Studio tách route (`/admin/studio`, `/admin/studio/[slug]/{plan,queue,bible,settings,workbench/[jobId]}`, `/admin/studio/keys`), Studio Map với thẻ "Việc nên làm tiếp", Chapter Workbench 3 khung + autosave, xem prompt, đổi giờ lịch 7 ngày và duyệt/viết lại/từ chối bản nháp.
+- ✅ Prose Linter 0-token (`src/lib/prose-linter.ts`), resumable `stage` (`queued` → `outline_done` → `draft_done` → `length_checked` → `summary_done` → `critic_done`), telemetry tách `task_type` & `prompt_version` (`v1.1`).
 - ✅ Worker Z.ai local hỗ trợ chế độ `--watch` với lease, heartbeat và nộp kết quả qua API.
 - ✅ Provider cloud Z.ai API/Gemini và cron Vercel `/api/cron/factory`.
 - ✅ Lịch xuất bản 7 ngày theo giờ Việt Nam; `autoPublish=false` mặc định.
@@ -93,6 +94,9 @@ MAX_ATTEMPTS=3
 CRON_MAX_JOBS_PER_RUN=1
 CRON_MAX_CHAPTERS_PER_DAY=3
 FACTORY_CLOUD_PROVIDER=zai-api
+PROTECTED_DB_HOSTS=
+FACTORY_WORD_TOLERANCE_RATIO=0.10
+STAGE_PAYLOAD_RETENTION_DAYS=30
 ```
 
 - Không cấu hình `DATABASE_URL`: dùng catalog built-in và `localStorage`.
@@ -145,13 +149,13 @@ Nếu database trống, dữ liệu catalog mẫu trong `src/data/novels.ts` đ�
 
 ## Kiểm thử
 
-Hiện có 41 unit test cho auth, helper truyện/catalog, Nhà máy AI và cloud LLM:
+Hiện có 90 unit test (trên 24 suite) cho auth, helper truyện/catalog, Nhà máy AI, Studio Map, Prose Linter, resumable pipeline, telemetry, Workbench autosave và cloud LLM (`tests/factory-integration.test.ts` bỏ qua suite DB khi không chạy tích hợp):
 
 ```bash
 npm test
 ```
 
-Kết quả kiểm tra lần cuối: 41/41 test pass, ESLint không báo lỗi và Next.js production build thành công.
+Kết quả kiểm tra mới nhất: 90/90 test pass, ESLint không báo lỗi và Next.js production build thành công.
 
 ## Quy ước phát triển
 
@@ -172,7 +176,7 @@ Kết quả kiểm tra lần cuối: 41/41 test pass, ESLint không báo lỗi v
 - ✅ **Continuity Critic, Lore Glossary, Finale & Export (Sprint 4)**: Trường `loreGlossary` tách thuật ngữ/địa danh cố định trong Story Bible, `Continuity Critic` (`POST /api/admin/factory/jobs/[id]/critic` + tùy chọn tự động `enableCritic`) kiểm tra mâu thuẫn tên/quy tắc theo từng đoạn và nạp gợi ý sửa 1-click sang Targeted Polish, luồng `Finale` chốt `Hoàn thành` (`POST /api/admin/factory/finale`) và xuất lưu trữ Markdown / JSON (`GET /api/admin/factory/export`).
 - ✅ **Project Wizard & Arc/Beat Sheet Planner (Sprint 3)**: Bảng `story_arcs` và `chapter_blueprints`, tạo bộ truyện mới trọn gói từ ý tưởng qua `/api/admin/factory/wizard` (Novel + Story Bible + Pipeline + Lộ trình Arc), lập Beat Sheet phân cảnh 1–5 chương/lượt tại tab **Arc & Beat Sheet** (`/api/admin/factory/arcs`, `/api/admin/factory/blueprints`) và tự động bơm Beat Sheet + Arc đang chạy vào ngữ cảnh của Writer & Split-View QA.
 - ✅ **Editorial QA Room & Batch Production (Sprint 2)**: Chế độ `economy` (tiết kiệm Free Tier) / `studio-quality` trên `factory_pipelines`, API sửa bản nháp theo chỉ dẫn AI (`PATCH /api/admin/factory/jobs/[id]/polish`) có lưu tối đa 5 bản `revisionHistory`, giao diện Split-View QA (kết Chương N-1 + QA checklist + sửa/khôi phục + Duyệt & Đăng ngay) và Batch Runner 1–10 chương trên `/admin`.
-- ✅ QA toàn phần, bản nháp `factory_job_drafts`, duyệt/viết lại/từ chối 1-click.
+- ✅ **Studio V2 Đợt 1 (1A–1D)**: Tách hoàn toàn khỏi `/admin` sang các route `/admin/studio/**` (`StudioMapClient`, `StudioPlanWorkspace`, `StudioQueueWorkspace`, `StudioBibleWorkspace`, `StudioSettingsWorkspace`, `ChapterWorkbenchClient` 3 khung + autosave theo version, `StudioScheduleCard`), xóa bỏ `FactoryPanel.tsx` cũ; bổ sung hàng rào `assertSafeDatabase()` (`PROTECTED_DB_HOSTS`), tối ưu `GET /api/admin/factory` (bỏ `prompt_used`, trả `promptChars`), resumable `stage` (`stage_payload`), `ProseLinter` 0-token, telemetry đa provider (`task_type`, `prompt_version = v1.1`) và dung sai độ dài ±10%.
 - ✅ Lịch xuất bản 7 ngày theo giờ Việt Nam và đổi `publishAt` của chương hẹn giờ.
 - ✅ `autoPublish=false` mặc định; chương đạt QA vẫn có thể vào `qa_review` thay vì tự đăng.
 - ⚠️ Migration/database thật chỉ được chạy sau khi xác nhận Neon branch thử. Không chạy worker/cron migration bằng DATABASE_URL Production.

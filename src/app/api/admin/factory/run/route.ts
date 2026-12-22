@@ -41,7 +41,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const overview = await getFactoryOverviewFromStore();
+    const overview = await getFactoryOverviewFromStore({ novelSlug });
     const pipeline = overview.pipelines.find((p) => p.novelSlug === novelSlug);
 
     let providerType: "gemini" | "zai-api";

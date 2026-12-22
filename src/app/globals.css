@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
 :root,
 html[data-theme="light"] {
@@ -6,7 +7,7 @@ html[data-theme="light"] {
   --bg-surface: #f4f2ec;
   --bg-elevated: #ffffff;
   --text-ink: #1c1917;
-  --text-muted: #78716c;
+  --text-muted: #665f59;
   --border-hairline: #e7e5e0;
   --accent: #292524;
   --accent-contrast: #faf9f6;
@@ -17,7 +18,7 @@ html[data-theme="sepia"] {
   --bg-surface: #ebe1c8;
   --bg-elevated: #f8f2e4;
   --text-ink: #3e3223;
-  --text-muted: #7a6a53;
+  --text-muted: #665742;
   --border-hairline: #dfd3b8;
   --accent: #4a3b28;
   --accent-contrast: #f4ecd8;

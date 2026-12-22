@@ -4,13 +4,18 @@ import {
   buildDraftPolishPrompt,
   buildStoryBibleSyncPrompt,
   buildWordCountRevisionPrompt,
+  calibrateWordTargetForPrompt,
   countVietnameseWords,
+  CURRENT_PROMPT_VERSION,
+  evaluateWordCountDiscipline,
   FACTORY_WRITER_SYSTEM_INSTRUCTION,
+  hasReachedFactoryStage,
   isCorruptedChapterSummary,
   normalizeFactoryChapterOutput,
   parseChapterSummaryOutput,
   parseFactoryChapter,
   parseStoryBibleSyncOutput,
+  resolveEffectiveStageState,
 } from "./factory.ts";
 import { ensureSchema, getSql } from "./db.ts";
 import {
@@ -25,14 +30,19 @@ import {
   getFactoryDraftContextDb,
   getFactoryOverviewFromStore,
   saveDraftCriticReportDb,
+  saveFactoryJobStageDb,
   submitJobResultDb,
   upsertChapterSummaryDb,
   upsertStoryBibleDb,
+  type ClaimedFactoryJob,
+  type WorkerJobSubmitInput,
 } from "./factory-repo.ts";
 import { resolveCloudProviderWithPool, type LlmProvider } from "./llm-provider.ts";
 import { getNovelFromStore } from "./novel-repo.ts";
 import type {
   ContinuityCriticReport,
+  FactoryJobStage,
+  FactoryJobStagePayload,
   FactoryJobStatus,
   FactoryProvider,
 } from "../types/novel.ts";
@@ -44,6 +54,268 @@ export function classifyCloudErrorCode(error: unknown): string {
   if (/blocked|safety|recitation|prohibited/i.test(message)) return "PROVIDER_BLOCKED";
   if (/401|403|api key|unauthorized/i.test(message)) return "AUTH_ERROR";
   return "CLOUD_API_ERROR";
+}
+
+export interface CloudPipelineDeps {
+  writerProvider: LlmProvider;
+  utilityProvider: LlmProvider;
+  saveStage: (
+    jobId: number,
+    workerId: string,
+    stage: FactoryJobStage,
+    payload: FactoryJobStagePayload
+  ) => Promise<void>;
+  submitResult: (
+    jobId: number,
+    input: WorkerJobSubmitInput
+  ) => Promise<{
+    status: FactoryJobStatus;
+    qaScore: number;
+    qaNotes: string;
+    chapterInserted: boolean;
+    idempotent: boolean;
+  }>;
+  runCritic?: (jobId: number) => Promise<unknown>;
+}
+
+/**
+ * Executes a single claimed chapter generation pipeline with stage-level checkpoints and task telemetry.
+ */
+export async function executeCloudJobPipeline(
+  job: ClaimedFactoryJob,
+  deps: CloudPipelineDeps,
+  options: {
+    providerType: FactoryProvider;
+    signal: AbortSignal;
+    timeoutMs: number;
+  }
+): Promise<{
+  status: FactoryJobStatus;
+  qaScore: number;
+  qaNotes: string;
+  stage: FactoryJobStage;
+}> {
+  const effective = resolveEffectiveStageState({
+    stage: job.stage,
+    stagePayload: job.stagePayload,
+    promptVersion: job.promptVersion,
+    expectedPromptVersion: CURRENT_PROMPT_VERSION,
+  });
+
+  let stage: FactoryJobStage = effective.stage;
+  let payload: FactoryJobStagePayload = {
+    ...effective.payload,
+    promptVersion: CURRENT_PROMPT_VERSION,
+  };
+
+  // Step 1 (Studio Quality): Outline Planner (excludes recentFullChapters to cut ~5K tokens).
+  if (!hasReachedFactoryStage(stage, "outline_done") || payload.outline === undefined) {
+    let outline = "";
+    if (job.productionMode === "studio-quality") {
+      const outlinePrompt = buildChapterOutlinePrompt({
+        novelTitle: job.novelSlug,
+        targetChapter: job.targetChapter,
+        targetWords: job.targetWords,
+        minWords: job.minWords,
+        maxWords: job.maxWords,
+        structureGuide: job.structureGuide,
+        contextPrompt: job.promptUsed,
+        previousChapterTail: job.previousChapterTail,
+        includeRecentFullChapters: false,
+      });
+
+      outline = await deps.utilityProvider
+        .generate(outlinePrompt, {
+          signal: options.signal,
+          timeoutMs: Math.min(options.timeoutMs, 45_000),
+          systemInstruction:
+            "Bạn là biên tập viên lập dàn ý tiểu thuyết tiếng Việt. Hãy lập dàn ý phân cảnh chặt chẽ, giữ đúng mạch truyện và phân bổ số chữ chuẩn.",
+          temperature: 0.4,
+          maxOutputTokens: 2048,
+          thinkingBudget: 512,
+          taskType: "outline",
+          promptVersion: CURRENT_PROMPT_VERSION,
+        })
+        .catch(() => "");
+    }
+
+    stage = "outline_done";
+    payload = { ...payload, outline };
+    await deps.saveStage(job.id, job.workerId, stage, payload);
+  }
+
+  // Step 2: Writer — generates full chapter using multi-tier context (+ optional Gemini Context Cache).
+  if (!hasReachedFactoryStage(stage, "draft_done") || !payload.draftText) {
+    const outline = payload.outline ?? "";
+    const { promptTargetWords } = calibrateWordTargetForPrompt({
+      targetWords: job.targetWords,
+      minWords: job.minWords,
+      maxWords: job.maxWords,
+      promptVersion: CURRENT_PROMPT_VERSION,
+    });
+    const writerTail = outline.trim()
+      ? `\n\n## Dàn ý phân cảnh bắt buộc cho Chương ${job.targetChapter}\n${outline.trim()}`
+      : `\n\n## Lưu ý chế độ viết\nTuân thủ ${job.structureGuide || "cấu trúc phân cảnh của truyện"}, đạt khoảng ${promptTargetWords.toLocaleString("vi-VN")} chữ (${job.minWords.toLocaleString("vi-VN")}–${job.maxWords.toLocaleString("vi-VN")} chữ).`;
+
+    const writerPrompt = `${job.promptUsed}${writerTail}`;
+
+    const rawChapter = await deps.writerProvider.generate(writerPrompt, {
+      signal: options.signal,
+      timeoutMs: options.timeoutMs,
+      systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
+      temperature: 0.7,
+      maxOutputTokens: 16384,
+      thinkingBudget: 1024,
+      taskType: "writer",
+      promptVersion: CURRENT_PROMPT_VERSION,
+      cacheContext:
+        options.providerType === "gemini" &&
+        job.enableContextCache &&
+        job.staticCachePrefix &&
+        job.dynamicPromptSuffix
+          ? {
+              prefixText: job.staticCachePrefix,
+              dynamicSuffix: `${job.dynamicPromptSuffix}${writerTail}`,
+              displayName: `mocvan-${job.novelSlug}`,
+            }
+          : undefined,
+    });
+
+    const chapterText = normalizeFactoryChapterOutput(rawChapter, job.targetChapter) || rawChapter;
+    const parsed = parseFactoryChapter(chapterText, job.targetChapter);
+    const wordCount = countVietnameseWords(parsed?.content.join("\n\n") ?? chapterText);
+
+    stage = "draft_done";
+    payload = {
+      ...payload,
+      draftText: chapterText,
+      title: parsed?.title,
+      paragraphs: parsed?.content,
+      wordCount,
+    };
+    await deps.saveStage(job.id, job.workerId, stage, payload);
+  }
+
+  // Step 3: Word-count discipline pass only when outside configurable ±10% tolerance band.
+  if (!hasReachedFactoryStage(stage, "length_checked")) {
+    let chapterText = payload.draftText ?? "";
+    let parsed = parseFactoryChapter(chapterText, job.targetChapter);
+    let currentWords =
+      payload.wordCount ??
+      countVietnameseWords(parsed?.content.join("\n\n") ?? chapterText);
+
+    const discipline = evaluateWordCountDiscipline({
+      wordCount: currentWords,
+      minWords: job.minWords,
+      maxWords: job.maxWords,
+      toleranceRatio: job.lintConfig?.wordCountToleranceRatio,
+    });
+
+    if (!options.signal.aborted && discipline.shouldRevise) {
+      const revisionPrompt = buildWordCountRevisionPrompt({
+        targetChapter: job.targetChapter,
+        currentWordCount: currentWords,
+        targetWords: job.targetWords,
+        minWords: job.minWords,
+        maxWords: job.maxWords,
+        draftText: chapterText,
+      });
+      const revisedRaw = await deps.utilityProvider
+        .generate(revisionPrompt, {
+          signal: options.signal,
+          timeoutMs: Math.min(options.timeoutMs, 90_000),
+          systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
+          temperature: 0.5,
+          maxOutputTokens: 16384,
+          thinkingBudget: 512,
+          taskType: "word_count",
+          promptVersion: CURRENT_PROMPT_VERSION,
+        })
+        .catch(() => "");
+      const revisedNormalized = normalizeFactoryChapterOutput(revisedRaw, job.targetChapter);
+      const revisedParsed = parseFactoryChapter(revisedNormalized, job.targetChapter);
+      const revisedWords = countVietnameseWords(
+        revisedParsed?.content.join("\n\n") ?? revisedNormalized
+      );
+      if (
+        revisedParsed &&
+        Math.abs(revisedWords - job.targetWords) < Math.abs(currentWords - job.targetWords)
+      ) {
+        chapterText = revisedNormalized;
+        parsed = revisedParsed;
+        currentWords = revisedWords;
+      }
+    }
+
+    stage = "length_checked";
+    payload = {
+      ...payload,
+      draftText: chapterText,
+      title: parsed?.title ?? payload.title,
+      paragraphs: parsed?.content ?? payload.paragraphs,
+      wordCount: currentWords,
+    };
+    await deps.saveStage(job.id, job.workerId, stage, payload);
+  }
+
+  // Step 4: Structured memory extraction with checkpoint before final submit.
+  if (!hasReachedFactoryStage(stage, "summary_done") || !payload.summary) {
+    const chapterText = payload.draftText ?? "";
+    const summaryPrompt = buildChapterSummaryPrompt({
+      chapterNumber: job.targetChapter,
+      title: payload.title,
+      chapterText,
+    });
+
+    const rawSummary = await deps.utilityProvider.generate(summaryPrompt, {
+      signal: options.signal,
+      timeoutMs: Math.min(options.timeoutMs, 60_000),
+      temperature: 0.3,
+      maxOutputTokens: 4096,
+      thinkingBudget: 0,
+      responseMimeType: "application/json",
+      taskType: "summary",
+      promptVersion: CURRENT_PROMPT_VERSION,
+    });
+
+    const structured = parseChapterSummaryOutput(rawSummary);
+    stage = "summary_done";
+    payload = {
+      ...payload,
+      summary: structured.summary,
+      keyEvents: structured.keyEvents,
+      characterStates: structured.characterStates,
+    };
+    await deps.saveStage(job.id, job.workerId, stage, payload);
+  }
+
+  const result = await deps.submitResult(job.id, {
+    workerId: job.workerId,
+    title: payload.title,
+    content: payload.draftText ?? "",
+    summary: payload.summary,
+    keyEvents: payload.keyEvents,
+    characterStates: payload.characterStates,
+    stage,
+  });
+
+  if (
+    result.status === "qa_review" &&
+    job.enableCritic &&
+    !options.signal.aborted &&
+    !hasReachedFactoryStage(stage, "critic_done") &&
+    deps.runCritic
+  ) {
+    await deps.runCritic(job.id).catch(() => null);
+    stage = "critic_done";
+  }
+
+  return {
+    status: result.status,
+    qaScore: result.qaScore,
+    qaNotes: result.qaNotes,
+    stage,
+  };
 }
 
 export async function runSingleCloudFactoryJob(options: {
@@ -74,6 +346,7 @@ export async function runSingleCloudFactoryJob(options: {
     taskType: "writer",
     novelSlug: options.novelSlug,
     jobId: job.id,
+    promptVersion: CURRENT_PROMPT_VERSION,
   });
   const utilityProvider =
     (await resolveCloudProviderWithPool(options.providerType, {
@@ -81,6 +354,7 @@ export async function runSingleCloudFactoryJob(options: {
       taskType: "utility",
       novelSlug: options.novelSlug,
       jobId: job.id,
+      promptVersion: CURRENT_PROMPT_VERSION,
     })) ?? writerProvider;
   if (!writerProvider || !utilityProvider) {
     await failFactoryJobInfraDb(job.id, {
@@ -93,139 +367,27 @@ export async function runSingleCloudFactoryJob(options: {
 
   const timeoutMs = options.timeoutMs ?? 120_000;
   try {
-    let outline = "";
-    if (job.productionMode === "studio-quality") {
-      // Step 1 (Studio Quality): Outline Planner — locks scene structure and word budget before full prose generation.
-      const outlinePrompt = buildChapterOutlinePrompt({
-        novelTitle: job.novelSlug,
-        targetChapter: job.targetChapter,
-        targetWords: job.targetWords,
-        minWords: job.minWords,
-        maxWords: job.maxWords,
-        structureGuide: job.structureGuide,
-        contextPrompt: job.promptUsed,
-      });
-
-      outline = await utilityProvider
-        .generate(outlinePrompt, {
-          signal: options.signal,
-          timeoutMs: Math.min(timeoutMs, 45_000),
-          systemInstruction:
-            "Bạn là biên tập viên lập dàn ý tiểu thuyết tiếng Việt. Hãy lập dàn ý phân cảnh chặt chẽ, giữ đúng mạch truyện và phân bổ số chữ chuẩn.",
-          temperature: 0.4,
-          maxOutputTokens: 2048,
-          thinkingBudget: 512,
-        })
-        .catch(() => "");
-    }
-
-    const writerTail = outline.trim()
-      ? `\n\n## Dàn ý phân cảnh bắt buộc cho Chương ${job.targetChapter}\n${outline.trim()}`
-      : `\n\n## Lưu ý chế độ viết\nTuân thủ ${job.structureGuide || "cấu trúc phân cảnh của truyện"}, đạt khoảng ${job.targetWords.toLocaleString("vi-VN")} chữ (${job.minWords.toLocaleString("vi-VN")}–${job.maxWords.toLocaleString("vi-VN")} chữ).`;
-
-    const writerPrompt = `${job.promptUsed}${writerTail}`;
-
-    // Step 2: Writer — generates full chapter using multi-tier context (+ optional Gemini Context Cache).
-    const rawChapter = await writerProvider.generate(writerPrompt, {
-      signal: options.signal,
-      timeoutMs,
-      systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
-      temperature: 0.7,
-      maxOutputTokens: 16384,
-      thinkingBudget: 1024,
-      cacheContext:
-        options.providerType === "gemini" &&
-        job.enableContextCache &&
-        job.staticCachePrefix &&
-        job.dynamicPromptSuffix
-          ? {
-              prefixText: job.staticCachePrefix,
-              dynamicSuffix: `${job.dynamicPromptSuffix}${writerTail}`,
-              displayName: `mocvan-${job.novelSlug}`,
-            }
-          : undefined,
-    });
-
-    let chapterText = normalizeFactoryChapterOutput(rawChapter, job.targetChapter);
-    let parsed = parseFactoryChapter(chapterText, job.targetChapter);
-
-    // Step 3: Word-count discipline pass if draft falls outside [minWords, maxWords].
-    const initialWords = countVietnameseWords(parsed?.content.join("\n\n") ?? chapterText);
-    if (
-      !options.signal.aborted &&
-      initialWords > 0 &&
-      (initialWords < job.minWords || initialWords > job.maxWords)
-    ) {
-      const revisionPrompt = buildWordCountRevisionPrompt({
-        targetChapter: job.targetChapter,
-        currentWordCount: initialWords,
-        targetWords: job.targetWords,
-        minWords: job.minWords,
-        maxWords: job.maxWords,
-        draftText: chapterText || rawChapter,
-      });
-      const revisedRaw = await utilityProvider
-        .generate(revisionPrompt, {
-          signal: options.signal,
-          timeoutMs: Math.min(timeoutMs, 90_000),
-          systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
-          temperature: 0.5,
-          maxOutputTokens: 16384,
-          thinkingBudget: 512,
-        })
-        .catch(() => "");
-      const revisedNormalized = normalizeFactoryChapterOutput(revisedRaw, job.targetChapter);
-      const revisedParsed = parseFactoryChapter(revisedNormalized, job.targetChapter);
-      const revisedWords = countVietnameseWords(
-        revisedParsed?.content.join("\n\n") ?? revisedNormalized
-      );
-      if (
-        revisedParsed &&
-        Math.abs(revisedWords - job.targetWords) < Math.abs(initialWords - job.targetWords)
-      ) {
-        chapterText = revisedNormalized;
-        parsed = revisedParsed;
-      }
-    }
-
-    // Step 4: Structured memory extraction with generous output token budget to avoid truncation.
-    const summaryPrompt = buildChapterSummaryPrompt({
-      chapterNumber: job.targetChapter,
-      title: parsed?.title,
-      chapterText: chapterText || rawChapter,
-    });
-
-    const rawSummary = await utilityProvider.generate(summaryPrompt, {
-      signal: options.signal,
-      timeoutMs: Math.min(timeoutMs, 60_000),
-      temperature: 0.3,
-      maxOutputTokens: 4096,
-      thinkingBudget: 0,
-      responseMimeType: "application/json",
-    });
-
-    const structured = parseChapterSummaryOutput(rawSummary);
-    const result = await submitJobResultDb(job.id, {
-      workerId: options.workerId,
-      title: parsed?.title,
-      content: chapterText || rawChapter,
-      summary: structured.summary,
-      keyEvents: structured.keyEvents,
-      characterStates: structured.characterStates,
-    });
-
-    if (
-      result.status === "qa_review" &&
-      job.enableCritic &&
-      !options.signal.aborted
-    ) {
-      await runContinuityCriticWithCloud({
-        jobId: job.id,
-        preferredProvider: options.providerType,
+    const result = await executeCloudJobPipeline(
+      job,
+      {
+        writerProvider,
+        utilityProvider,
+        saveStage: saveFactoryJobStageDb,
+        submitResult: submitJobResultDb,
+        runCritic: (jobId) =>
+          runContinuityCriticWithCloud({
+            jobId,
+            preferredProvider: options.providerType,
+            signal: options.signal,
+            timeoutMs: Math.min(timeoutMs, 60_000),
+          }),
+      },
+      {
+        providerType: options.providerType,
         signal: options.signal,
-        timeoutMs: Math.min(timeoutMs, 60_000),
-      }).catch(() => null);
-    }
+        timeoutMs,
+      }
+    );
 
     return {
       claimed: true,
@@ -296,7 +458,7 @@ export async function syncNovelMemoryWithCloud(options: {
 }> {
   const [{ novel }, overview] = await Promise.all([
     getNovelFromStore(options.novelSlug),
-    getFactoryOverviewFromStore(),
+    getFactoryOverviewFromStore({ novelSlug: options.novelSlug }),
   ]);
   if (!novel) {
     throw new Error(`Truyện "${options.novelSlug}" không tồn tại.`);
@@ -346,6 +508,8 @@ export async function syncNovelMemoryWithCloud(options: {
       maxOutputTokens: 4096,
       thinkingBudget: 0,
       responseMimeType: "application/json",
+      taskType: "sync_memory",
+      promptVersion: CURRENT_PROMPT_VERSION,
     });
     const parsed = parseChapterSummaryOutput(raw);
     if (!parsed.summary) continue;
@@ -533,6 +697,8 @@ export async function polishJobDraftWithCloud(options: {
     temperature: 0.65,
     maxOutputTokens: 16384,
     thinkingBudget: 1024,
+    taskType: "polish",
+    promptVersion: CURRENT_PROMPT_VERSION,
   });
 
   const normalized = normalizeFactoryChapterOutput(
@@ -562,6 +728,8 @@ export async function polishJobDraftWithCloud(options: {
       maxOutputTokens: 4096,
       thinkingBudget: 0,
       responseMimeType: "application/json",
+      taskType: "summary",
+      promptVersion: CURRENT_PROMPT_VERSION,
     })
     .catch(() => "");
 
@@ -660,6 +828,8 @@ export async function runContinuityCriticWithCloud(options: {
     maxOutputTokens: 4096,
     thinkingBudget: 256,
     responseMimeType: "application/json",
+    taskType: "critic",
+    promptVersion: CURRENT_PROMPT_VERSION,
   });
 
   const report = parseContinuityCriticOutput(raw);

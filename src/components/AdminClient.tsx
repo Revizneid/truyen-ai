@@ -33,11 +33,12 @@ import type { Chapter, ChapterRevision, Novel } from "@/types/novel";
 import { NOVELS as BASE_NOVELS } from "@/data/novels";
 import {
   analyzeLibraryQuality,
-  countWords,
   filterNovels,
+  getChapterWordCount,
   isChapterVisible,
   reindexChapters,
 } from "@/lib/novels";
+import { apiFetch, formatApiErrorMessage } from "@/lib/api-fetch";
 import { useReader } from "@/components/ThemeProvider";
 import {
   BulkImportModal,
@@ -45,7 +46,6 @@ import {
   NovelEditorModal,
   RevisionsModal,
 } from "@/components/admin/AdminModals";
-import { FactoryPanel } from "@/components/admin/FactoryPanel";
 
 interface AdminClientProps {
   initialNovels: Novel[];
@@ -77,9 +77,10 @@ export function AdminClient({
   const [genres, setGenres] = useState<string[]>(initialGenres);
   const [newGenreName, setNewGenreName] = useState("");
   const [activeTab, setActiveTab] = useState<
-    "novels" | "genres" | "analytics" | "factory"
+    "novels" | "genres" | "analytics"
   >("novels");
   const [busy, setBusy] = useState(false);
+  const [loadingNovelSlug, setLoadingNovelSlug] = useState<string | null>(null);
 
   const [query, setQuery] = useState("");
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
@@ -99,7 +100,10 @@ export function AdminClient({
     number | null
   >(null);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notices, setNotices] = useState<
+    Array<{ id: number; kind: "success" | "error"; text: string }>
+  >([]);
+  const noticeSeqRef = useRef(0);
 
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [passwordResetConfirm, setPasswordResetConfirm] = useState(false);
@@ -133,7 +137,7 @@ export function AdminClient({
     );
     const totalWords = novels.reduce(
       (sum, n) =>
-        sum + n.chapters.reduce((cSum, ch) => cSum + countWords(ch.content), 0),
+        sum + n.chapters.reduce((cSum, ch) => cSum + getChapterWordCount(ch), 0),
       0
     );
     const totalViews = novels.reduce((sum, n) => sum + (n.views ?? 0), 0);
@@ -159,15 +163,69 @@ export function AdminClient({
     [novels]
   );
 
-  const showNotice = (msg: string) => {
-    setNotice(msg);
-    setTimeout(() => {
-      setNotice((prev) => (prev === msg ? null : prev));
-    }, 3500);
+  const showNotice = (msg: string, kind?: "success" | "error") => {
+    const resolvedKind =
+      kind ??
+      (/^(không thể|lỗi|chưa |vui lòng|thiếu|sai )/i.test(msg.trim())
+        ? "error"
+        : "success");
+    const id = ++noticeSeqRef.current;
+    setNotices((prev) => [...prev.slice(-3), { id, kind: resolvedKind, text: msg }]);
+    if (resolvedKind === "success") {
+      setTimeout(() => {
+        setNotices((prev) => prev.filter((item) => item.id !== id));
+      }, 4000);
+    }
   };
 
-  const handleExportJson = () => {
-    const blob = new Blob([JSON.stringify(novels, null, 2)], {
+  const openNovelChapters = async (novel: Novel) => {
+    setSelectedSlug(novel.slug);
+    const needsHydration =
+      dbConnected &&
+      novel.chapters.some(
+        (ch) => ch.content.length === 0 && (ch.wordCount ?? 0) > 0
+      );
+    if (!needsHydration) return;
+    setLoadingNovelSlug(novel.slug);
+    try {
+      const data = await apiFetch<{ novel?: Novel }>(
+        `/api/admin/novels/${encodeURIComponent(novel.slug)}`,
+        { nextAction: "Tải lại trang nếu không mở được nội dung chương." }
+      );
+      if (data.novel) {
+        setDbNovels((prev) =>
+          prev.map((item) => (item.slug === data.novel!.slug ? data.novel! : item))
+        );
+      }
+    } catch (error) {
+      showNotice(formatApiErrorMessage(error), "error");
+    } finally {
+      setLoadingNovelSlug(null);
+    }
+  };
+
+  const handleExportJson = async () => {
+    let exportNovels = novels;
+    const needsFullFetch =
+      dbConnected &&
+      novels.some((n) =>
+        n.chapters.some((c) => c.content.length === 0 && (c.wordCount ?? 0) > 0)
+      );
+    if (needsFullFetch) {
+      try {
+        setBusy(true);
+        const data = await apiFetch<{ novels?: Novel[] }>("/api/admin/novels");
+        if (Array.isArray(data.novels)) {
+          exportNovels = data.novels;
+        }
+      } catch (error) {
+        showNotice(formatApiErrorMessage(error), "error");
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    const blob = new Blob([JSON.stringify(exportNovels, null, 2)], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
@@ -507,17 +565,18 @@ export function AdminClient({
     }
     setBusy(true);
     try {
-      const res = await fetch("/api/admin/genres", {
+      const data = await apiFetch<{ genres?: string[] }>("/api/admin/genres", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: clean }),
       });
-      const data = (await res.json()) as { genres?: string[] };
-      if (res.ok && data.genres) {
+      if (data.genres) {
         setGenres(data.genres);
         setNewGenreName("");
-        showNotice(`Đã thêm thể loại "${clean}".`);
+        showNotice(`Đã thêm thể loại "${clean}".`, "success");
       }
+    } catch (error) {
+      showNotice(formatApiErrorMessage(error), "error");
     } finally {
       setBusy(false);
     }
@@ -530,16 +589,17 @@ export function AdminClient({
     }
     setBusy(true);
     try {
-      const res = await fetch("/api/admin/genres", {
+      const data = await apiFetch<{ genres?: string[] }>("/api/admin/genres", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name }),
       });
-      const data = (await res.json()) as { genres?: string[] };
-      if (res.ok && data.genres) {
+      if (data.genres) {
         setGenres(data.genres);
-        showNotice(`Đã xóa thể loại "${name}".`);
+        showNotice(`Đã xóa thể loại "${name}".`, "success");
       }
+    } catch (error) {
+      showNotice(formatApiErrorMessage(error), "error");
     } finally {
       setBusy(false);
     }
@@ -748,20 +808,43 @@ export function AdminClient({
         </div>
       </header>
 
-      {/* Notice toast */}
-      {notice && (
-        <div className="mb-6 flex items-center justify-between rounded-md border border-ink/30 bg-surface px-4 py-2.5 text-xs text-ink">
-          <span className="flex items-center gap-2">
-            <Check className="h-3.5 w-3.5" />
-            {notice}
-          </span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="text-muted hover:text-ink cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+      {/* Fixed Accessible Toast Region */}
+      {notices.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-[60] flex w-full max-w-md flex-col gap-2 px-4 sm:px-0"
+        >
+          {notices.map((item) => (
+            <div
+              key={item.id}
+              role={item.kind === "error" ? "alert" : "status"}
+              aria-live={item.kind === "error" ? "assertive" : "polite"}
+              className={`flex items-start justify-between gap-3 rounded-lg border px-4 py-3 text-xs shadow-lg backdrop-blur-sm ${
+                item.kind === "error"
+                  ? "border-red-500/50 bg-elevated text-red-700 dark:border-red-700 dark:text-red-300"
+                  : "border-ink/30 bg-elevated text-ink"
+              }`}
+            >
+              <span className="flex items-start gap-2 leading-relaxed">
+                {item.kind === "error" ? (
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{item.text}</span>
+              </span>
+              <button
+                type="button"
+                aria-label="Đóng thông báo"
+                onClick={() =>
+                  setNotices((prev) => prev.filter((n) => n.id !== item.id))
+                }
+                className="rounded p-0.5 text-muted hover:text-ink cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
@@ -827,18 +910,13 @@ export function AdminClient({
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("factory")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium cursor-pointer ${
-              activeTab === "factory"
-                ? "bg-accent text-accent-contrast"
-                : "text-muted hover:bg-surface hover:text-ink"
-            }`}
+          <Link
+            href="/admin/studio"
+            className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium text-muted hover:bg-surface hover:text-ink"
           >
             <Bot className="h-3.5 w-3.5" />
-            <span>Nhà máy AI</span>
-          </button>
+            <span>Nhà máy AI / Studio</span>
+          </Link>
         </div>
       )}
 
@@ -922,7 +1000,7 @@ export function AdminClient({
               {[...selectedNovel.chapters]
                 .sort((a, b) => a.number - b.number)
                 .map((ch) => {
-                  const words = countWords(ch.content);
+                  const words = getChapterWordCount(ch);
                   const isConfirming = confirmDeleteChapter === ch.number;
                   const visible = isChapterVisible(ch);
                   const statusText =
@@ -976,6 +1054,7 @@ export function AdminClient({
                         )}
                         <button
                           type="button"
+                          disabled={loadingNovelSlug === selectedNovel.slug}
                           onClick={() => {
                             setEditingChapter(ch);
                             setChapterModalOpen(true);
@@ -1024,28 +1103,6 @@ export function AdminClient({
             </ul>
           )}
         </section>
-      ) : activeTab === "factory" ? (
-        <FactoryPanel
-          novels={novels}
-          genres={genres}
-          dbConnected={dbConnected}
-          onNotice={showNotice}
-          onNovelCreated={(created) => {
-            if (dbConnected) {
-              setDbNovels((prev) => [
-                created,
-                ...prev.filter((n) => n.slug !== created.slug),
-              ]);
-            }
-          }}
-          onNovelStatusChange={(slug, status) => {
-            if (dbConnected) {
-              setDbNovels((prev) =>
-                prev.map((n) => (n.slug === slug ? { ...n, status } : n))
-              );
-            }
-          }}
-        />
       ) : activeTab === "genres" ? (
         <section className="space-y-5">
           <form onSubmit={handleAddGenre} className="flex max-w-md gap-2">
@@ -1234,7 +1291,7 @@ export function AdminClient({
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => setSelectedSlug(novel.slug)}
+                        onClick={() => void openNovelChapters(novel)}
                         className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-page px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-surface cursor-pointer"
                       >
                         <FileText className="h-3.5 w-3.5" />

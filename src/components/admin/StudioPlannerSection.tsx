@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Download,
@@ -14,6 +14,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { apiFetch, formatApiErrorMessage } from "@/lib/api-fetch";
+import { ConfirmDialog, useModalAccessibility } from "@/components/admin/ConfirmDialog";
 import type { GeneratedStoryArcPlan } from "@/lib/studio";
 import type {
   BlueprintStatus,
@@ -33,7 +35,7 @@ interface ProjectWizardModalProps {
   defaultProvider: FactoryProvider;
   defaultProductionMode: FactoryProductionMode;
   onClose: () => void;
-  onNotice: (msg: string) => void;
+  onNotice: (msg: string, kind?: "success" | "error") => void;
   onCreated: (novel: Novel) => void;
 }
 
@@ -60,9 +62,14 @@ export function ProjectWizardModal({
   const [minWords, setMinWords] = useState(1500);
   const [maxWords, setMaxWords] = useState(4000);
   const [structureTemplate, setStructureTemplate] = useState("## 1, ## 2, ## 3");
-  const [wizardProvider, setWizardProvider] = useState<"gemini" | "zai-api">(
-    defaultProvider === "zai-api" ? "zai-api" : "gemini"
-  );
+  const [wizardProviderOverride, setWizardProviderOverride] = useState<
+    "gemini" | "zai-api" | null
+  >(null);
+  const [pipelineProviderOverride, setPipelineProviderOverride] =
+    useState<FactoryProvider | null>(null);
+  const wizardProvider =
+    wizardProviderOverride ?? (defaultProvider === "zai-api" ? "zai-api" : "gemini");
+  const pipelineProvider = pipelineProviderOverride ?? defaultProvider;
 
   // Proposal state after AI generation (or manual creation)
   const [title, setTitle] = useState("");
@@ -78,17 +85,54 @@ export function ProjectWizardModal({
   const [generating, setGenerating] = useState(false);
   const [creating, setCreating] = useState(false);
   const [metaBadge, setMetaBadge] = useState("");
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
+
+  const hasUnsavedInput = Boolean(
+    premise.trim() ||
+      title.trim() ||
+      synopsis.trim() ||
+      worldRules.trim() ||
+      characters.trim() ||
+      plotOutline.trim() ||
+      arcs.length > 0
+  );
+
+  const handleRequestClose = useCallback(() => {
+    if (generating || creating) return;
+    if (hasUnsavedInput) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    onClose();
+  }, [generating, creating, hasUnsavedInput, onClose]);
+
+  useModalAccessibility(open && !confirmDiscardOpen, handleRequestClose, modalRef);
 
   if (!open) return null;
 
   const handleGenerateProposal = async () => {
     if (premise.trim().length < 10) {
-      onNotice("Hãy nhập ý tưởng cốt lõi ít nhất 10 ký tự.");
+      onNotice("Hãy nhập ý tưởng cốt lõi ít nhất 10 ký tự.", "error");
       return;
     }
     setGenerating(true);
     try {
-      const res = await fetch("/api/admin/factory/wizard", {
+      const data = await apiFetch<{
+        modelUsed?: string;
+        keyUsed?: string;
+        proposal?: {
+          title: string;
+          synopsis: string;
+          tags: string[];
+          worldRules: string;
+          characters: string;
+          plotOutline: string;
+          styleGuide: string;
+          currentArc: string;
+          arcs: GeneratedStoryArcPlan[];
+        };
+      }>("/api/admin/factory/wizard", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -103,26 +147,10 @@ export function ProjectWizardModal({
           structureTemplate,
           provider: wizardProvider,
         }),
+        nextAction: "Kiểm tra API key của nguồn AI đã chọn và thử lại.",
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        modelUsed?: string;
-        keyUsed?: string;
-        proposal?: {
-          title: string;
-          synopsis: string;
-          tags: string[];
-          worldRules: string;
-          characters: string;
-          plotOutline: string;
-          styleGuide: string;
-          currentArc: string;
-          arcs: GeneratedStoryArcPlan[];
-        };
-      };
-      if (!res.ok || !data.proposal) {
-        onNotice(data.error || "Không thể tạo đề án bằng AI.");
+      if (!data.proposal) {
+        onNotice("AI không trả về đề án hợp lệ. Vui lòng thử lại.", "error");
         return;
       }
       setTitle(data.proposal.title);
@@ -136,7 +164,12 @@ export function ProjectWizardModal({
       setArcs(data.proposal.arcs);
       const meta = [data.modelUsed, data.keyUsed].filter(Boolean).join(" · ");
       setMetaBadge(meta || "OK");
-      onNotice("AI đã lập xong đề án truyện + Story Bible + Lộ trình Arc. Bạn có thể chỉnh sửa trước khi tạo.");
+      onNotice(
+        "AI đã lập xong đề án truyện + Story Bible + Lộ trình Arc. Bạn có thể chỉnh sửa trước khi tạo.",
+        "success"
+      );
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setGenerating(false);
     }
@@ -146,12 +179,15 @@ export function ProjectWizardModal({
     e.preventDefault();
     const finalTitle = title.trim() || titleHint.trim();
     if (!finalTitle) {
-      onNotice("Hãy nhập tên truyện hoặc bấm AI Lập Đề Án trước.");
+      onNotice("Hãy nhập tên truyện hoặc bấm AI Lập Đề Án trước.", "error");
       return;
     }
     setCreating(true);
     try {
-      const res = await fetch("/api/admin/factory/wizard", {
+      const data = await apiFetch<{
+        novel?: Novel;
+        arcsCount?: number;
+      }>("/api/admin/factory/wizard", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -173,34 +209,45 @@ export function ProjectWizardModal({
           minWords,
           maxWords,
           structureTemplate,
-          provider: defaultProvider === "zai-web" ? "gemini" : defaultProvider,
+          provider: pipelineProvider,
           productionMode: defaultProductionMode,
           arcs,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        novel?: Novel;
-        arcsCount?: number;
-      };
-      if (!res.ok || !data.novel) {
-        onNotice(data.error || "Không thể khởi tạo dự án truyện.");
+      if (!data.novel) {
+        onNotice("Không thể khởi tạo dự án truyện. Vui lòng thử lại.", "error");
         return;
       }
       onNotice(
-        `Đã khởi tạo truyện "${data.novel.title}" kèm Story Bible và ${data.arcsCount ?? 0} Arc!`
+        `Đã khởi tạo truyện "${data.novel.title}" kèm Story Bible và ${data.arcsCount ?? 0} Arc!`,
+        "success"
       );
       onCreated(data.novel);
+      setWizardProviderOverride(null);
+      setPipelineProviderOverride(null);
       onClose();
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setCreating(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
-      <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-lg border border-hairline bg-page p-5 text-xs shadow-xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) handleRequestClose();
+      }}
+    >
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Khởi tạo Dự án Truyện Studio"
+        tabIndex={-1}
+        className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-lg border border-hairline bg-page p-5 text-xs shadow-xl focus:outline-none"
+      >
         <div className="mb-4 flex items-center justify-between border-b border-hairline pb-3">
           <div>
             <h3 className="font-serif text-lg font-semibold text-ink">
@@ -212,7 +259,7 @@ export function ProjectWizardModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleRequestClose}
             className="rounded border border-hairline p-1.5 text-muted hover:text-ink cursor-pointer"
             aria-label="Đóng Project Wizard"
           >
@@ -331,7 +378,9 @@ export function ProjectWizardModal({
                 <select
                   value={wizardProvider}
                   onChange={(e) =>
-                    setWizardProvider(e.target.value === "zai-api" ? "zai-api" : "gemini")
+                    setWizardProviderOverride(
+                      e.target.value === "zai-api" ? "zai-api" : "gemini"
+                    )
                   }
                   className="rounded border border-hairline bg-page px-2 py-1 text-ink"
                 >
@@ -459,25 +508,58 @@ export function ProjectWizardModal({
             )}
           </div>
 
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded border border-hairline px-3.5 py-2 text-muted hover:text-ink cursor-pointer"
-            >
-              Huỷ
-            </button>
-            <button
-              type="submit"
-              disabled={creating || generating}
-              className="inline-flex items-center gap-1.5 rounded bg-accent px-4 py-2 font-medium text-accent-contrast hover:opacity-85 disabled:opacity-50 cursor-pointer"
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              <span>{creating ? "Đang tạo..." : "2. Tạo Dự Án Studio"}</span>
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="wizard-pipeline-provider" className="text-[11px] text-muted">
+                Nguồn AI mặc định sau khi tạo:
+              </label>
+              <select
+                id="wizard-pipeline-provider"
+                value={pipelineProvider}
+                onChange={(e) =>
+                  setPipelineProviderOverride(e.target.value as FactoryProvider)
+                }
+                className="rounded border border-hairline bg-page px-2 py-1 text-ink"
+              >
+                <option value="gemini">Gemini Key Pool (Cloud)</option>
+                <option value="zai-api">Z.ai API (Cloud)</option>
+                <option value="zai-web">Z.ai Web (Chrome Local)</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRequestClose}
+                className="rounded border border-hairline px-3.5 py-2 text-muted hover:text-ink cursor-pointer"
+              >
+                Huỷ
+              </button>
+              <button
+                type="submit"
+                disabled={creating || generating}
+                className="inline-flex items-center gap-1.5 rounded bg-accent px-4 py-2 font-medium text-accent-contrast hover:opacity-85 disabled:opacity-50 cursor-pointer"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>{creating ? "Đang tạo..." : "2. Tạo Dự Án Studio"}</span>
+              </button>
+            </div>
           </div>
         </form>
       </div>
+
+      <ConfirmDialog
+        open={confirmDiscardOpen}
+        title="Đóng Project Wizard?"
+        description="Nội dung đề án đang soạn chưa được lưu thành dự án mới. Đóng ngay sẽ làm mất dữ liệu vừa nhập."
+        confirmLabel="Đóng và bỏ nháp"
+        cancelLabel="Tiếp tục soạn"
+        tone="warning"
+        onCancel={() => setConfirmDiscardOpen(false)}
+        onConfirm={() => {
+          setConfirmDiscardOpen(false);
+          onClose();
+        }}
+      />
     </div>
   );
 }
@@ -490,7 +572,7 @@ interface StudioPlannerSectionProps {
   plannedChapters: number;
   preferredProvider: FactoryProvider;
   dbConnected: boolean;
-  onNotice: (msg: string) => void;
+  onNotice: (msg: string, kind?: "success" | "error") => void;
   onOpenWizard: () => void;
   onNovelStatusChange?: (slug: string, status: NovelStatus) => void;
 }
@@ -548,42 +630,54 @@ export function StudioPlannerSection({
   const [bpStatus, setBpStatus] = useState<BlueprintStatus>("planned");
   const [bpBeats, setBpBeats] = useState<SceneBeat[]>([]);
 
+  // Confirmation dialog state
+  const [confirmState, setConfirmState] = useState<
+    | { kind: "delete-arc"; id: number; title: string }
+    | { kind: "delete-blueprint"; id: number; chapterNumber: number }
+    | { kind: "delete-scene"; idx: number; title: string }
+    | { kind: "toggle-finale"; nextStatus: NovelStatus }
+    | null
+  >(null);
+
   const reloadPlans = useCallback(async () => {
     if (!dbConnected || !novelSlug) return;
     setLoading(true);
     try {
-      const res = await fetch(
-        `/api/admin/factory/blueprints?novelSlug=${encodeURIComponent(novelSlug)}`
-      );
-      if (!res.ok) return;
-      const data = (await res.json()) as {
+      const data = await apiFetch<{
         arcs?: StoryArc[];
         blueprints?: ChapterBlueprint[];
-      };
+      }>(`/api/admin/factory/blueprints?novelSlug=${encodeURIComponent(novelSlug)}`);
       setArcs(data.arcs ?? []);
       setBlueprints(data.blueprints ?? []);
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error, "Bấm Làm mới để tải lại kế hoạch."), "error");
     } finally {
       setLoading(false);
     }
-  }, [dbConnected, novelSlug]);
+  }, [dbConnected, novelSlug, onNotice]);
 
   useEffect(() => {
     if (!dbConnected || !novelSlug) return;
     let active = true;
-    fetch(`/api/admin/factory/blueprints?novelSlug=${encodeURIComponent(novelSlug)}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { arcs?: StoryArc[]; blueprints?: ChapterBlueprint[] } | null) => {
-        if (!active || !data) return;
+    apiFetch<{ arcs?: StoryArc[]; blueprints?: ChapterBlueprint[] }>(
+      `/api/admin/factory/blueprints?novelSlug=${encodeURIComponent(novelSlug)}`
+    )
+      .then((data) => {
+        if (!active) return;
         setArcs(data.arcs ?? []);
         setBlueprints(data.blueprints ?? []);
         setBeatStartChapter(latestChapterNumber + 1);
         setArcIndex((data.arcs?.length ?? 0) + 1);
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (active) {
+          onNotice(formatApiErrorMessage(error), "error");
+        }
+      });
     return () => {
       active = false;
     };
-  }, [dbConnected, novelSlug, latestChapterNumber]);
+  }, [dbConnected, novelSlug, latestChapterNumber, onNotice]);
 
   const progressPercent = useMemo(() => {
     if (!plannedChapters || plannedChapters <= 0) return null;
@@ -593,26 +687,22 @@ export function StudioPlannerSection({
   const isNearFinale =
     plannedChapters > 0 && latestChapterNumber >= Math.max(1, plannedChapters - 2);
 
-  const handleToggleNovelStatus = async () => {
-    const nextStatus: NovelStatus =
-      novelStatus === "Hoàn thành" ? "Đang ra" : "Hoàn thành";
+  const handleToggleNovelStatus = async (nextStatus: NovelStatus) => {
     setBusy(true);
     try {
-      const res = await fetch("/api/admin/factory/finale", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ novelSlug, status: nextStatus }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        status?: NovelStatus;
-      };
-      if (!res.ok) {
-        onNotice(data.error || "Không thể cập nhật trạng thái truyện.");
-        return;
-      }
+      const data = await apiFetch<{ status?: NovelStatus }>(
+        "/api/admin/factory/finale",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ novelSlug, status: nextStatus }),
+        }
+      );
+      setConfirmState(null);
       onNovelStatusChange?.(novelSlug, data.status || nextStatus);
-      onNotice(`Đã chuyển trạng thái "${novelTitle}" sang "${nextStatus}".`);
+      onNotice(`Đã chuyển trạng thái "${novelTitle}" sang "${nextStatus}".`, "success");
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setBusy(false);
     }
@@ -633,12 +723,12 @@ export function StudioPlannerSection({
   const handleSaveArc = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!arcTitle.trim()) {
-      onNotice("Hãy nhập tiêu đề Arc.");
+      onNotice("Hãy nhập tiêu đề Arc.", "error");
       return;
     }
     setBusy(true);
     try {
-      const res = await fetch("/api/admin/factory/arcs", {
+      await apiFetch("/api/admin/factory/arcs", {
         method: editingArcId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -654,14 +744,11 @@ export function StudioPlannerSection({
           status: arcStatus,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        onNotice(data.error || "Không thể lưu Arc.");
-        return;
-      }
-      onNotice(`Đã lưu Arc ${arcIndex}: ${arcTitle.trim()}.`);
+      onNotice(`Đã lưu Arc ${arcIndex}: ${arcTitle.trim()}.`, "success");
       await reloadPlans();
       resetArcForm(arcs.length + 2);
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setBusy(false);
     }
@@ -670,13 +757,14 @@ export function StudioPlannerSection({
   const handleDeleteArc = async (id: number) => {
     setBusy(true);
     try {
-      const res = await fetch(`/api/admin/factory/arcs?id=${id}`, {
+      await apiFetch(`/api/admin/factory/arcs?id=${id}`, {
         method: "DELETE",
       });
-      if (res.ok) {
-        onNotice("Đã xoá Arc.");
-        await reloadPlans();
-      }
+      setConfirmState(null);
+      onNotice("Đã xoá Arc.", "success");
+      await reloadPlans();
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setBusy(false);
     }
@@ -686,7 +774,13 @@ export function StudioPlannerSection({
     if (!dbConnected || !novelSlug) return;
     setGeneratingBeats(true);
     try {
-      const res = await fetch("/api/admin/factory/blueprints", {
+      const data = await apiFetch<{
+        arcs?: StoryArc[];
+        blueprints?: ChapterBlueprint[];
+        generatedChapters?: number[];
+        modelUsed?: string;
+        keyUsed?: string;
+      }>("/api/admin/factory/blueprints", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -696,27 +790,18 @@ export function StudioPlannerSection({
           count: beatCount,
           provider: preferredProvider === "zai-api" ? "zai-api" : "gemini",
         }),
+        nextAction: "Kiểm tra API key của nguồn AI đã chọn và thử lại.",
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        arcs?: StoryArc[];
-        blueprints?: ChapterBlueprint[];
-        generatedChapters?: number[];
-        modelUsed?: string;
-        keyUsed?: string;
-      };
-      if (!res.ok || !data.ok) {
-        onNotice(data.error || "Không thể lập Beat Sheet bằng AI.");
-        return;
-      }
       if (data.arcs) setArcs(data.arcs);
       if (data.blueprints) setBlueprints(data.blueprints);
       const list = data.generatedChapters?.join(", ") || "";
       const meta = [data.modelUsed, data.keyUsed].filter(Boolean).join(" · ");
       onNotice(
-        `Đã lập Beat Sheet cho Chương ${list}${meta ? ` (${meta})` : ""}. Tự động bơm vào Writer khi viết!`
+        `Đã lập Beat Sheet cho Chương ${list}${meta ? ` (${meta})` : ""}. Tự động bơm vào Writer khi viết!`,
+        "success"
       );
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setGeneratingBeats(false);
     }
@@ -746,7 +831,7 @@ export function StudioPlannerSection({
   const handleSaveBlueprint = async (chapterNumber: number) => {
     setBusy(true);
     try {
-      const res = await fetch("/api/admin/factory/blueprints", {
+      await apiFetch("/api/admin/factory/blueprints", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -759,14 +844,11 @@ export function StudioPlannerSection({
           status: bpStatus,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        onNotice(data.error || "Không thể lưu Beat Sheet.");
-        return;
-      }
-      onNotice(`Đã cập nhật Beat Sheet Chương ${chapterNumber}.`);
+      onNotice(`Đã cập nhật Beat Sheet Chương ${chapterNumber}.`, "success");
       setExpandedChapter(null);
       await reloadPlans();
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setBusy(false);
     }
@@ -775,13 +857,14 @@ export function StudioPlannerSection({
   const handleDeleteBlueprint = async (id: number) => {
     setBusy(true);
     try {
-      const res = await fetch(`/api/admin/factory/blueprints?id=${id}`, {
+      await apiFetch(`/api/admin/factory/blueprints?id=${id}`, {
         method: "DELETE",
       });
-      if (res.ok) {
-        onNotice("Đã xoá Beat Sheet.");
-        await reloadPlans();
-      }
+      setConfirmState(null);
+      onNotice("Đã xoá Beat Sheet.", "success");
+      await reloadPlans();
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setBusy(false);
     }
@@ -795,7 +878,7 @@ export function StudioPlannerSection({
     const nextCh = existingMax + 1;
     setBusy(true);
     try {
-      const res = await fetch("/api/admin/factory/blueprints", {
+      await apiFetch("/api/admin/factory/blueprints", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -811,10 +894,10 @@ export function StudioPlannerSection({
           status: "planned",
         }),
       });
-      if (res.ok) {
-        await reloadPlans();
-        onNotice(`Đã thêm khung Beat Sheet cho Chương ${nextCh}.`);
-      }
+      await reloadPlans();
+      onNotice(`Đã thêm khung Beat Sheet cho Chương ${nextCh}.`, "success");
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
     } finally {
       setBusy(false);
     }
@@ -849,7 +932,12 @@ export function StudioPlannerSection({
             <button
               type="button"
               disabled={busy || !dbConnected}
-              onClick={() => void handleToggleNovelStatus()}
+              onClick={() =>
+                setConfirmState({
+                  kind: "toggle-finale",
+                  nextStatus: novelStatus === "Hoàn thành" ? "Đang ra" : "Hoàn thành",
+                })
+              }
               className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-surface disabled:opacity-50 cursor-pointer"
             >
               <Flag className="h-3.5 w-3.5" />
@@ -967,8 +1055,14 @@ export function StudioPlannerSection({
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => void handleDeleteArc(arc.id)}
-                        className="rounded border border-red-300 px-2 py-0.5 text-[11px] text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 cursor-pointer"
+                        onClick={() =>
+                          setConfirmState({
+                            kind: "delete-arc",
+                            id: arc.id,
+                            title: `Arc ${arc.arcIndex}: ${arc.title}`,
+                          })
+                        }
+                        className="rounded border border-red-300 px-2 py-0.5 text-[11px] text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/40 cursor-pointer"
                       >
                         Xoá
                       </button>
@@ -1206,9 +1300,16 @@ export function StudioPlannerSection({
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => void handleDeleteBlueprint(bp.id)}
-                        className="rounded border border-red-300 p-1 text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 cursor-pointer"
+                        onClick={() =>
+                          setConfirmState({
+                            kind: "delete-blueprint",
+                            id: bp.id,
+                            chapterNumber: bp.chapterNumber,
+                          })
+                        }
+                        className="rounded border border-red-300 p-1 text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/40 cursor-pointer"
                         title="Xoá Beat Sheet"
+                        aria-label={`Xoá Beat Sheet Chương ${bp.chapterNumber}`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1337,14 +1438,15 @@ export function StudioPlannerSection({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setBpBeats((prev) =>
-                                    prev
-                                      .filter((_, i) => i !== idx)
-                                      .map((item, i) => ({ ...item, sceneNumber: i + 1 }))
-                                  )
+                                  setConfirmState({
+                                    kind: "delete-scene",
+                                    idx,
+                                    title: beat.title || `Cảnh ${idx + 1}`,
+                                  })
                                 }
-                                className="rounded border border-red-300 px-2 py-1 text-red-700 cursor-pointer"
+                                className="rounded border border-red-300 px-2 py-1 text-red-700 dark:border-red-800 dark:text-red-300 cursor-pointer"
                                 title="Xoá cảnh"
+                                aria-label={`Xoá cảnh ${idx + 1}`}
                               >
                                 <Trash2 className="h-3 w-3" />
                               </button>
@@ -1393,6 +1495,61 @@ export function StudioPlannerSection({
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={
+          confirmState?.kind === "delete-arc"
+            ? `Xoá ${confirmState.title}?`
+            : confirmState?.kind === "delete-blueprint"
+              ? `Xoá Beat Sheet Chương ${confirmState.chapterNumber}?`
+              : confirmState?.kind === "delete-scene"
+                ? `Xoá phân cảnh "${confirmState.title}"?`
+                : confirmState?.nextStatus === "Hoàn thành"
+                  ? `Chốt "${novelTitle}" sang Hoàn thành?`
+                  : `Mở lại "${novelTitle}" sang Đang ra?`
+        }
+        description={
+          confirmState?.kind === "delete-arc"
+            ? "Arc này sẽ bị xóa khỏi lộ trình. Beat Sheet gắn với Arc vẫn được giữ nhưng sẽ mất liên kết Arc."
+            : confirmState?.kind === "delete-blueprint"
+              ? "Toàn bộ kịch bản phân cảnh của chương này sẽ bị xóa và không thể hoàn tác."
+              : confirmState?.kind === "delete-scene"
+                ? "Phân cảnh này sẽ bị gỡ khỏi danh sách. Hãy bấm Lưu Beat Sheet sau đó để ghi xuống DB."
+                : confirmState?.nextStatus === "Hoàn thành"
+                  ? plannedChapters > 0 && latestChapterNumber < plannedChapters
+                    ? `Truyện mới đạt ${latestChapterNumber}/${plannedChapters} chương dự kiến. Hãy chắc chắn đã xử lý xong bản nháp chờ duyệt và các nút thắt cốt truyện trước khi chốt Hoàn thành.`
+                    : "Xác nhận đánh dấu truyện đã Hoàn thành trên trang đọc công khai."
+                  : "Truyện sẽ chuyển lại trạng thái Đang ra."
+        }
+        confirmLabel={
+          confirmState?.kind === "toggle-finale"
+            ? confirmState.nextStatus === "Hoàn thành"
+              ? "Chốt Hoàn thành"
+              : "Mở lại Đang ra"
+            : "Xác nhận xoá"
+        }
+        tone={confirmState?.kind === "toggle-finale" ? "warning" : "danger"}
+        busy={busy}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => {
+          if (!confirmState) return;
+          if (confirmState.kind === "delete-arc") {
+            void handleDeleteArc(confirmState.id);
+          } else if (confirmState.kind === "delete-blueprint") {
+            void handleDeleteBlueprint(confirmState.id);
+          } else if (confirmState.kind === "delete-scene") {
+            setBpBeats((prev) =>
+              prev
+                .filter((_, i) => i !== confirmState.idx)
+                .map((item, i) => ({ ...item, sceneNumber: i + 1 }))
+            );
+            setConfirmState(null);
+          } else {
+            void handleToggleNovelStatus(confirmState.nextStatus);
+          }
+        }}
+      />
     </div>
   );
 }

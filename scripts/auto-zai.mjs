@@ -4,6 +4,7 @@ import os from "node:os";
 import pg from "postgres";
 import { chromium } from "playwright-core";
 import { randomUUID } from "node:crypto";
+import { assertSafeDatabase } from "../src/lib/safe-db.ts";
 
 const DEFAULT_CHAT_URL =
   "https://chat.z.ai/c/838cfb03-6604-4356-afcf-2cb41f9753b9";
@@ -505,6 +506,8 @@ async function main() {
     throw new Error("Missing DATABASE_URL in .env.local or environment.");
   }
 
+  const safeDb = assertSafeDatabase(process.env.DATABASE_URL);
+  console.log(`Database host verified: ${safeDb.maskedHostname}`);
   const sql = pg(process.env.DATABASE_URL, { ssl: "require" });
   try {
     await sql.begin(async (tx) => {

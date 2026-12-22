@@ -7,18 +7,24 @@ import {
   buildFactoryPrompt,
   buildStoryBibleSyncPrompt,
   buildWordCountRevisionPrompt,
+  calibrateWordTargetForPrompt,
   cleanGeneratedProse,
   computeScheduledPublishAt,
   assertFactoryJobTransition,
   computeNextPublishSlot,
+  CURRENT_PROMPT_VERSION,
   detectChapterStructureHint,
   evaluateChapterQuality,
+  evaluateWordCountDiscipline,
   isCorruptedChapterSummary,
   isValidFactoryJobTransition,
+  LEGACY_PROMPT_VERSION,
+  mergeDraftQaJson,
   normalizeFactoryChapterOutput,
   parseChapterSummaryOutput,
   parseFactoryChapter,
   parseStoryBibleSyncOutput,
+  stripRecentFullChaptersSection,
   formatVietnamDateKey,
   parseVietnamLocalInput,
 } from "../src/lib/factory.ts";
@@ -53,7 +59,7 @@ describe("story factory helpers", () => {
 
     assert.ok(prompt.includes("Chương 8"));
     assert.ok(prompt.includes("Huyền Sử Gia Tộc"));
-    assert.ok(prompt.includes("2.800"));
+    assert.ok(prompt.includes("3.220"));
     assert.ok(prompt.includes("Tuệ Minh, Hạo Nhiên, LẠC"));
     assert.ok(prompt.includes("khoảng trống ba phút"));
   });
@@ -437,6 +443,176 @@ describe("factory job state and worker helpers", () => {
     assert.ok(prompt.includes("Long địa ghi ký ức."));
     assert.ok(prompt.includes("Ánh đèn tắt lịm dưới đáy giếng."));
     assert.ok(prompt.includes("# Chương 22: Dấu vết cũ"));
+  });
+
+  it("preserves criticReport and revisionHistory through mergeDraftQaJson (Polish & Approve regression)", () => {
+    const criticReport = {
+      overallScore: 8.2,
+      verdict: "approve",
+      summary: "Nhịp ổn, giữ được không khí.",
+      dimensions: {
+        pacing: 8,
+        characterConsistency: 9,
+        proseQuality: 8,
+        hookAndTension: 8,
+      },
+      issues: [
+        {
+          severity: "minor",
+          location: "Đoạn 4",
+          description: "Hơi lặp từ 'bóng tối'.",
+          suggestion: "Đổi thành 'khoảng mờ'.",
+        },
+      ],
+      checkedAt: "2026-12-10T10:00:00.000Z",
+    };
+
+    const existingQaJson: Record<string, unknown> = {
+      passed: true,
+      wordCount: 2450,
+      criticReport,
+      customField: "keep-me",
+    };
+
+    const qa = evaluateChapterQuality({
+      title: "# Chương 22: Dấu vết cũ",
+      expectedNumber: 22,
+      content: "Đoạn một đủ dài. ".repeat(120),
+      summary: "Tóm tắt chương thử nghiệm.",
+      minWords: 100,
+      maxWords: 3000,
+    });
+
+    const afterPolish = mergeDraftQaJson({
+      previousQaJson: existingQaJson,
+      qa,
+      keyEvents: "Tìm thấy nhật ký cũ.",
+      characterStates: "Tuệ Minh thận trọng.",
+      revisionHistory: [{ at: "2026-12-10T10:05:00.000Z", instruction: "Gọt lại đoạn mở" }],
+    });
+
+    assert.deepEqual(afterPolish.criticReport, criticReport);
+    assert.equal(afterPolish.keyEvents, "Tìm thấy nhật ký cũ.");
+    assert.equal(afterPolish.customField, "keep-me");
+    assert.equal(Array.isArray(afterPolish.revisionHistory), true);
+
+    const afterApprove = mergeDraftQaJson({
+      previousQaJson: afterPolish,
+      qa,
+      keyEvents: "Tìm thấy nhật ký cũ (đã duyệt).",
+      characterStates: "Tuệ Minh thận trọng.",
+    });
+
+    assert.deepEqual(afterApprove.criticReport, criticReport);
+    assert.equal(afterApprove.keyEvents, "Tìm thấy nhật ký cũ (đã duyệt).");
+    assert.equal(Array.isArray(afterApprove.revisionHistory), true);
+  });
+
+  it("Prompt v1.1 strips recent full chapters from Outline while keeping Writer identical except target word calibration", () => {
+    const fullBody = "Đoạn văn mẫu đủ dài để mô phỏng chương gần nhất. ".repeat(180);
+    const sharedOpts = {
+      novelTitle: "Bàn Long",
+      targetChapter: 25,
+      bible: {
+        novelSlug: "ban-long",
+        worldRules: "Quy tắc tu luyện.",
+        characters: "Lâm Phong, Lão Sư",
+        plotOutline: "Cốt truyện chính.",
+        styleGuide: "Nhịp chắc, ít tính từ.",
+        currentArc: "Arc Thử Luyện",
+        targetWords: 2500,
+        updatedAt: "2026-12-07T00:00:00Z",
+      },
+      recentSummaries: [
+        {
+          novelSlug: "ban-long",
+          chapterNumber: 24,
+          summary: "Lâm Phong rời học viện.",
+          keyEvents: "Nhận mật thư.",
+          characterStates: "Cảnh giác.",
+          createdAt: "2026-12-07T00:00:00Z",
+        },
+      ],
+      recentFullChapters: [
+        { number: 23, title: "Chương 23", content: [fullBody] },
+        { number: 24, title: "Chương 24", content: [fullBody] },
+      ],
+      targetWords: 2500,
+      minWords: 1500,
+      maxWords: 4000,
+    };
+
+    const writerV1 = buildFactoryPrompt({
+      ...sharedOpts,
+      promptVersion: LEGACY_PROMPT_VERSION,
+    });
+    const writerV11 = buildFactoryPrompt({
+      ...sharedOpts,
+      promptVersion: CURRENT_PROMPT_VERSION,
+    });
+
+    // Only the [Mở đầu & Mục tiêu chữ] line (index 1) should differ between Writer v1 and v1.1
+    const v1Rest = writerV1.split("\n\n").slice(2).join("\n\n");
+    const v11Rest = writerV11.split("\n\n").slice(2).join("\n\n");
+    assert.equal(v11Rest, v1Rest);
+    assert.ok(writerV11.includes("2.875"));
+
+    const outlineV1 = buildChapterOutlinePrompt({
+      novelTitle: "Bàn Long",
+      targetChapter: 25,
+      targetWords: 2500,
+      minWords: 1500,
+      maxWords: 4000,
+      contextPrompt: writerV1,
+      includeRecentFullChapters: true,
+    });
+    const outlineV11 = buildChapterOutlinePrompt({
+      novelTitle: "Bàn Long",
+      targetChapter: 25,
+      targetWords: 2500,
+      minWords: 1500,
+      maxWords: 4000,
+      contextPrompt: writerV11,
+      previousChapterTail: "Đoạn kết Chương 24.",
+    });
+
+    assert.equal(outlineV1.includes("## Nguyên văn các chương gần nhất"), true);
+    assert.equal(outlineV11.includes("## Nguyên văn các chương gần nhất"), false);
+    assert.equal(outlineV11.includes("Đoạn kết Chương 24."), true);
+    const savedChars = outlineV1.length - outlineV11.length;
+    assert.ok(savedChars > 10_000, `Expected >10k chars saved, got ${savedChars}`);
+  });
+
+  it("applies ±10% configurable word count tolerance before triggering word_count revision", () => {
+    const insideTolerance = evaluateWordCountDiscipline({
+      wordCount: 1380,
+      minWords: 1500,
+      maxWords: 4000,
+      toleranceRatio: 0.1,
+    });
+    assert.equal(insideTolerance.shouldRevise, false);
+    assert.equal(insideTolerance.softMinWords, 1350);
+    assert.ok(insideTolerance.softWarning?.includes("±10%"));
+
+    const outsideTolerance = evaluateWordCountDiscipline({
+      wordCount: 1250,
+      minWords: 1500,
+      maxWords: 4000,
+      toleranceRatio: 0.1,
+    });
+    assert.equal(outsideTolerance.shouldRevise, true);
+
+    const stripped = stripRecentFullChaptersSection(
+      "A\n\n## Nguyên văn các chương gần nhất\nNôi dung dài\n\n## 2\nCảnh hai trong truyện\n\n## Hồ sơ Arc & Beat Sheet dẫn hướng\nArc 1"
+    );
+    assert.equal(stripped.includes("Nôi dung dài"), false);
+    assert.equal(stripped.includes("Cảnh hai trong truyện"), false);
+    assert.ok(stripped.includes("## Hồ sơ Arc"));
+    assert.equal(
+      calibrateWordTargetForPrompt({ targetWords: 2500, minWords: 1500, maxWords: 4000 })
+        .promptTargetWords,
+      2875
+    );
   });
 });
 

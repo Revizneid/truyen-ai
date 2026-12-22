@@ -9,6 +9,7 @@ import type { FactoryProvider } from "../types/novel.ts";
 import {
   getActivePoolCount,
   getCandidatePoolKeys,
+  recordAiUsageLogDb,
   recordKeyFailure,
   recordKeySuccess,
   type PoolCandidateKey,
@@ -32,6 +33,16 @@ export interface LlmGenerateOptions {
   cachedContent?: string;
   fallbackUncachedPrompt?: string;
   cacheContext?: LlmCacheContextInput;
+  taskType?: string;
+  promptVersion?: string;
+}
+
+export interface LlmTelemetryContext {
+  taskType?: string;
+  novelSlug?: string;
+  jobId?: number;
+  promptVersion?: string;
+  recordDirectUsage?: boolean;
 }
 
 interface CachedHandleEntry {
@@ -197,17 +208,30 @@ export async function getCloudProviderStatusAsync(): Promise<CloudProviderStatus
 
 export function resolveCloudProvider(
   provider: FactoryProvider,
-  options?: { role?: "writer" | "utility" }
+  options?: {
+    role?: "writer" | "utility";
+    taskType?: string;
+    novelSlug?: string;
+    jobId?: number;
+    promptVersion?: string;
+  }
 ): LlmProvider | null {
+  const telemetry: LlmTelemetryContext = {
+    taskType: options?.taskType ?? options?.role ?? "writer",
+    novelSlug: options?.novelSlug,
+    jobId: options?.jobId,
+    promptVersion: options?.promptVersion,
+    recordDirectUsage: true,
+  };
   if (provider === "gemini") {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     const model =
       options?.role === "utility" ? getUtilityGeminiModel() : getDefaultGeminiModel();
-    return apiKey ? new GeminiLlmProvider(apiKey, model) : null;
+    return apiKey ? new GeminiLlmProvider(apiKey, model, telemetry) : null;
   }
   if (provider === "zai-api") {
     const apiKey = process.env.ZAI_API_KEY?.trim();
-    return apiKey ? new ZaiLlmProvider(apiKey) : null;
+    return apiKey ? new ZaiLlmProvider(apiKey, getDefaultZaiModel(), telemetry) : null;
   }
   return null;
 }
@@ -219,6 +243,7 @@ export async function resolveCloudProviderWithPool(
     taskType?: string;
     novelSlug?: string;
     jobId?: number;
+    promptVersion?: string;
   }
 ): Promise<LlmProvider | null> {
   if (provider === "gemini") {
@@ -235,16 +260,18 @@ export async function resolveCloudProviderWithPool(
             taskType: options?.taskType ?? options?.role ?? "writer",
             novelSlug: options?.novelSlug,
             jobId: options?.jobId,
+            promptVersion: options?.promptVersion,
           });
         }
       }
-      return resolveCloudProvider("gemini", { role: options?.role });
+      return resolveCloudProvider("gemini", options);
     }
     return new KeyPoolGeminiProvider({
       model,
       taskType: options?.taskType ?? options?.role ?? "writer",
       novelSlug: options?.novelSlug,
       jobId: options?.jobId,
+      promptVersion: options?.promptVersion,
     });
   }
   return resolveCloudProvider(provider, options);
@@ -322,10 +349,16 @@ async function readErrorDetail(response: Response): Promise<string> {
 export class ZaiLlmProvider implements LlmProvider {
   private apiKey: string;
   private model: string;
+  private telemetry?: LlmTelemetryContext;
 
-  constructor(apiKey: string, model = getDefaultZaiModel()) {
+  constructor(
+    apiKey: string,
+    model = getDefaultZaiModel(),
+    telemetry?: LlmTelemetryContext
+  ) {
     this.apiKey = apiKey;
     this.model = model;
+    this.telemetry = telemetry;
   }
 
   getLastUsedModel(): string {
@@ -339,37 +372,79 @@ export class ZaiLlmProvider implements LlmProvider {
     }
     messages.push({ role: "user", content: prompt });
 
-    const response = await fetchWithRetry(
-      `${zaiApiBaseUrl()}/chat/completions`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.apiKey}`,
-          "Content-Type": "application/json",
+    const startedAt = Date.now();
+    const taskType = options.taskType ?? this.telemetry?.taskType ?? "writer";
+    const promptVersion = options.promptVersion ?? this.telemetry?.promptVersion ?? "v1";
+
+    try {
+      const response = await fetchWithRetry(
+        `${zaiApiBaseUrl()}/chat/completions`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${this.apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: this.model,
+            messages,
+            thinking: { type: "disabled" },
+            max_tokens: options.maxOutputTokens ?? 8192,
+            temperature: options.temperature ?? 0.7,
+          }),
         },
-        body: JSON.stringify({
-          model: this.model,
-          messages,
-          thinking: { type: "disabled" },
-          max_tokens: options.maxOutputTokens ?? 8192,
-          temperature: options.temperature ?? 0.7,
-        }),
-      },
-      { signal: options.signal, timeoutMs: options.timeoutMs }
-    );
-
-    if (!response.ok) {
-      const detail = await readErrorDetail(response);
-      throw new LlmProviderError(
-        detail ? `Z.ai HTTP ${response.status}: ${detail}` : `Z.ai HTTP ${response.status}`,
-        { status: response.status, retryable: response.status === 429 || response.status >= 500 }
+        { signal: options.signal, timeoutMs: options.timeoutMs }
       );
-    }
 
-    const data = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
-    };
-    return data.choices?.[0]?.message?.content?.trim() ?? "";
+      if (!response.ok) {
+        const detail = await readErrorDetail(response);
+        throw new LlmProviderError(
+          detail ? `Z.ai HTTP ${response.status}: ${detail}` : `Z.ai HTTP ${response.status}`,
+          { status: response.status, retryable: response.status === 429 || response.status >= 500 }
+        );
+      }
+
+      const data = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      if (this.telemetry?.recordDirectUsage !== false) {
+        await recordAiUsageLogDb({
+          keyId: null,
+          keyLabel: "env:zai-api",
+          provider: "zai-api",
+          model: this.model,
+          taskType,
+          novelSlug: this.telemetry?.novelSlug,
+          jobId: this.telemetry?.jobId,
+          statusCode: 200,
+          promptTokens: Number(data.usage?.prompt_tokens) || 0,
+          outputTokens: Number(data.usage?.completion_tokens) || 0,
+          durationMs: Date.now() - startedAt,
+          promptVersion,
+        });
+      }
+      return data.choices?.[0]?.message?.content?.trim() ?? "";
+    } catch (error) {
+      if (this.telemetry?.recordDirectUsage !== false) {
+        const status = error instanceof LlmProviderError ? (error.status ?? 500) : 500;
+        const message = error instanceof Error ? error.message : String(error);
+        await recordAiUsageLogDb({
+          keyId: null,
+          keyLabel: "env:zai-api",
+          provider: "zai-api",
+          model: this.model,
+          taskType,
+          novelSlug: this.telemetry?.novelSlug,
+          jobId: this.telemetry?.jobId,
+          statusCode: status,
+          durationMs: Date.now() - startedAt,
+          errorMessage: message,
+          promptVersion,
+        });
+      }
+      throw error;
+    }
   }
 }
 
@@ -379,11 +454,17 @@ export class GeminiLlmProvider implements LlmProvider {
   private lastModel: string;
   private lastPromptTokens = 0;
   private lastOutputTokens = 0;
+  private telemetry?: LlmTelemetryContext;
 
-  constructor(apiKey: string, model = getDefaultGeminiModel()) {
+  constructor(
+    apiKey: string,
+    model = getDefaultGeminiModel(),
+    telemetry?: LlmTelemetryContext
+  ) {
     this.apiKey = apiKey;
     this.model = model;
     this.lastModel = model;
+    this.telemetry = telemetry;
   }
 
   getLastUsedModel(): string {
@@ -536,6 +617,9 @@ export class GeminiLlmProvider implements LlmProvider {
       this.model,
       ...GEMINI_FALLBACK_MODELS.filter((candidate) => candidate !== this.model),
     ];
+    const startedAt = Date.now();
+    const taskType = options.taskType ?? this.telemetry?.taskType ?? "writer";
+    const promptVersion = options.promptVersion ?? this.telemetry?.promptVersion ?? "v1";
 
     let lastError: unknown;
     for (let i = 0; i < candidates.length; i++) {
@@ -543,6 +627,22 @@ export class GeminiLlmProvider implements LlmProvider {
       try {
         const text = await this.generateWithModel(candidateModel, prompt, options);
         this.lastModel = candidateModel;
+        if (this.telemetry?.recordDirectUsage) {
+          await recordAiUsageLogDb({
+            keyId: null,
+            keyLabel: "env:gemini",
+            provider: "gemini",
+            model: candidateModel,
+            taskType,
+            novelSlug: this.telemetry.novelSlug,
+            jobId: this.telemetry.jobId,
+            statusCode: 200,
+            promptTokens: this.lastPromptTokens,
+            outputTokens: this.lastOutputTokens,
+            durationMs: Date.now() - startedAt,
+            promptVersion,
+          });
+        }
         return text;
       } catch (error) {
         lastError = error;
@@ -551,6 +651,21 @@ export class GeminiLlmProvider implements LlmProvider {
           (status === 404 || status === 503 || status === 429) &&
           i < candidates.length - 1;
         if (!canFallback) {
+          if (this.telemetry?.recordDirectUsage) {
+            await recordAiUsageLogDb({
+              keyId: null,
+              keyLabel: "env:gemini",
+              provider: "gemini",
+              model: candidateModel,
+              taskType,
+              novelSlug: this.telemetry.novelSlug,
+              jobId: this.telemetry.jobId,
+              statusCode: status ?? 500,
+              durationMs: Date.now() - startedAt,
+              errorMessage: error instanceof Error ? error.message : String(error),
+              promptVersion,
+            });
+          }
           throw error;
         }
       }
@@ -578,6 +693,7 @@ export class KeyPoolGeminiProvider implements LlmProvider {
   private taskType: string;
   private novelSlug?: string;
   private jobId?: number;
+  private promptVersion?: string;
   private lastModel: string;
   private lastKeyLabel = "";
   private deps: KeyPoolRouterDeps;
@@ -588,6 +704,7 @@ export class KeyPoolGeminiProvider implements LlmProvider {
       taskType?: string;
       novelSlug?: string;
       jobId?: number;
+      promptVersion?: string;
     },
     deps?: KeyPoolRouterDeps
   ) {
@@ -595,6 +712,7 @@ export class KeyPoolGeminiProvider implements LlmProvider {
     this.taskType = options?.taskType || "writer";
     this.novelSlug = options?.novelSlug;
     this.jobId = options?.jobId;
+    this.promptVersion = options?.promptVersion;
     this.lastModel = this.model;
     this.deps = deps ?? {};
   }
@@ -664,12 +782,13 @@ export class KeyPoolGeminiProvider implements LlmProvider {
           await onSuccess({
             candidate,
             model: targetModel,
-            taskType: this.taskType,
+            taskType: options.taskType ?? this.taskType,
             novelSlug: this.novelSlug,
             jobId: this.jobId,
             promptTokens: usage.promptTokens,
             outputTokens: usage.outputTokens,
             durationMs: Date.now() - startedAt,
+            promptVersion: options.promptVersion ?? this.promptVersion,
           }).catch(() => {});
 
           this.lastModel = targetModel;
@@ -685,7 +804,7 @@ export class KeyPoolGeminiProvider implements LlmProvider {
           await onFailure({
             candidate,
             model: targetModel,
-            taskType: this.taskType,
+            taskType: options.taskType ?? this.taskType,
             novelSlug: this.novelSlug,
             jobId: this.jobId,
             statusCode: status ?? 500,
@@ -693,6 +812,7 @@ export class KeyPoolGeminiProvider implements LlmProvider {
             isDailyQuota,
             isInvalidKey,
             durationMs: Date.now() - startedAt,
+            promptVersion: options.promptVersion ?? this.promptVersion,
           }).catch(() => {});
 
           const canRotate =

@@ -31,6 +31,7 @@ export async function POST() {
       recoveredLeases,
       deletedUsageLogs: maintenance.deletedUsageLogs,
       compactedJobPrompts: maintenance.compactedJobPrompts,
+      clearedStagePayloads: maintenance.clearedStagePayloads,
     });
   } catch (error) {
     console.error("POST /api/admin/factory/maintenance failed:", error);
