@@ -1,7 +1,6 @@
 import { ensureSchema, getSql, isDatabaseConfigured } from "./db.ts";
 import {
   assertFactoryJobTransition,
-  buildFactoryPrompt,
   cleanGeneratedProse,
   CURRENT_PROMPT_VERSION,
   detectChapterStructureHint,
@@ -15,6 +14,7 @@ import {
   type FactoryJobStatusValue,
 } from "./factory.ts";
 import { lintVietnameseProse } from "./prose-linter.ts";
+import { packStudioContext } from "./context-packer.ts";
 import {
   buildNovelExportPayload,
   type NovelExportBundle,
@@ -35,7 +35,9 @@ import type {
   AiKeyTier,
   ChapterBlueprint,
   ChapterSummary,
+  ContextBlockPreview,
   ContinuityCriticReport,
+  ContinuityLedgerItem,
   DraftRevisionSnapshot,
   FactoryJob,
   FactoryJobStage,
@@ -48,10 +50,15 @@ import type {
   FactoryScheduleEntry,
   LintIssue,
   NovelStatus,
+  PostApproveSuggestions,
+  PronounRule,
   ProseLintConfig,
+  RecentChaptersContextMode,
   StoryArc,
   StoryBible,
+  StructuredEntity,
   StudioWeeklyAnalytics,
+  StylePack,
 } from "../types/novel.ts";
 
 interface StoryBibleDbRow {
@@ -62,8 +69,123 @@ interface StoryBibleDbRow {
   style_guide: string;
   current_arc: string;
   lore_glossary?: string | null;
+  structured_entities?: unknown;
+  pronoun_matrix?: unknown;
+  continuity_ledger?: unknown;
+  style_pack?: unknown;
   target_words: number;
   updated_at: Date | string;
+}
+
+function parseJsonValue<T>(raw: unknown, fallback: T): T {
+  if (raw === null || raw === undefined) return fallback;
+  if (typeof raw === "string") {
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return raw as T;
+}
+
+function parseStructuredEntities(raw: unknown): StructuredEntity[] {
+  const arr = parseJsonValue<unknown[]>(raw, []);
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item, idx) => ({
+      id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `ent-${idx + 1}`,
+      name: typeof item.name === "string" ? item.name.trim() : "",
+      ...(Array.isArray(item.aliases)
+        ? { aliases: item.aliases.map((a) => String(a ?? "").trim()).filter(Boolean) }
+        : {}),
+      ...(typeof item.role === "string" && item.role.trim() ? { role: item.role.trim() } : {}),
+      ...(typeof item.voiceNote === "string" && item.voiceNote.trim()
+        ? { voiceNote: item.voiceNote.trim() }
+        : {}),
+      ...(typeof item.currentState === "string" && item.currentState.trim()
+        ? { currentState: item.currentState.trim() }
+        : {}),
+      status: (
+        item.status === "inactive" || item.status === "deceased" ? item.status : "active"
+      ) as StructuredEntity["status"],
+    }))
+    .filter((item) => item.name.length > 0);
+}
+
+function parsePronounMatrix(raw: unknown): PronounRule[] {
+  const arr = parseJsonValue<unknown[]>(raw, []);
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item, idx) => ({
+      id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `pro-${idx + 1}`,
+      from: typeof item.from === "string" ? item.from.trim() : "",
+      to: typeof item.to === "string" ? item.to.trim() : "",
+      callAs: typeof item.callAs === "string" ? item.callAs.trim() : "",
+      selfAs: typeof item.selfAs === "string" ? item.selfAs.trim() : "",
+      ...(typeof item.context === "string" && item.context.trim()
+        ? { context: item.context.trim() }
+        : {}),
+    }))
+    .filter((item) => item.from.length > 0 && item.to.length > 0);
+}
+
+function parseContinuityLedger(raw: unknown): ContinuityLedgerItem[] {
+  const arr = parseJsonValue<unknown[]>(raw, []);
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item, idx) => {
+      const kind: ContinuityLedgerItem["kind"] =
+        item.kind === "item" ||
+        item.kind === "injury" ||
+        item.kind === "location" ||
+        item.kind === "promise"
+          ? item.kind
+          : "hook";
+      return {
+        id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `hook-${idx + 1}`,
+        kind,
+        title: typeof item.title === "string" ? item.title.trim() : "",
+        ...(typeof item.detail === "string" && item.detail.trim()
+          ? { detail: item.detail.trim() }
+          : {}),
+        status: (item.status === "resolved" ? "resolved" : "open") as "open" | "resolved",
+        ...(typeof item.introducedChapter === "number" && item.introducedChapter > 0
+          ? { introducedChapter: item.introducedChapter }
+          : {}),
+        ...(typeof item.resolvedChapter === "number" && item.resolvedChapter > 0
+          ? { resolvedChapter: item.resolvedChapter }
+          : {}),
+      };
+    })
+    .filter((item) => item.title.length > 0);
+}
+
+function parseStylePack(raw: unknown): StylePack {
+  const obj = parseJsonValue<Record<string, unknown>>(raw, {});
+  const exemplars = Array.isArray(obj.exemplars)
+    ? obj.exemplars.map((s) => String(s ?? "").trim()).filter(Boolean)
+    : [];
+  const bannedPhrases = Array.isArray(obj.bannedPhrases)
+    ? obj.bannedPhrases.map((s) => String(s ?? "").trim()).filter(Boolean)
+    : [];
+  const characterVoices = Array.isArray(obj.characterVoices)
+    ? obj.characterVoices
+        .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === "object"))
+        .map((v) => ({
+          character: typeof v.character === "string" ? v.character.trim() : "",
+          voice: typeof v.voice === "string" ? v.voice.trim() : "",
+        }))
+        .filter((v) => v.character.length > 0 && v.voice.length > 0)
+    : [];
+  return { exemplars, bannedPhrases, characterVoices };
+}
+
+function parseRecentChaptersMode(raw: unknown): RecentChaptersContextMode {
+  return raw === "keep-1" || raw === "keep-2" ? raw : "auto";
 }
 
 function mapStoryBibleRow(r: StoryBibleDbRow): StoryBible {
@@ -75,6 +197,10 @@ function mapStoryBibleRow(r: StoryBibleDbRow): StoryBible {
     styleGuide: r.style_guide,
     currentArc: r.current_arc,
     loreGlossary: r.lore_glossary ?? "",
+    structuredEntities: parseStructuredEntities(r.structured_entities),
+    pronounMatrix: parsePronounMatrix(r.pronoun_matrix),
+    continuityLedger: parseContinuityLedger(r.continuity_ledger),
+    stylePack: parseStylePack(r.style_pack),
     targetWords: r.target_words,
     updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
   };
@@ -253,7 +379,10 @@ export async function getFactoryOverviewFromStore(
 
   const [bibleRows, pipelineRows, jobRows, summaryRows] = await Promise.all([
     sql<StoryBibleDbRow[]>`
-      SELECT * FROM story_bibles
+      SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
+             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+             target_words, updated_at
+      FROM story_bibles
       WHERE (${novelSlug}::text IS NULL OR novel_slug = ${novelSlug})
       ORDER BY updated_at DESC
     `,
@@ -274,16 +403,25 @@ export async function getFactoryOverviewFromStore(
         enable_critic: boolean | null;
         enable_context_cache: boolean | null;
         lint_config?: unknown;
+        recent_chapters_mode?: string | null;
         updated_at: Date | string;
       }>
     >`
-      SELECT * FROM factory_pipelines
+      SELECT novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours,
+             publish_time_local, min_words, max_words, production_mode, planned_chapters,
+             structure_template, enable_critic, enable_context_cache, lint_config,
+             recent_chapters_mode, updated_at
+      FROM factory_pipelines
       WHERE (${novelSlug}::text IS NULL OR novel_slug = ${novelSlug})
       ORDER BY updated_at DESC
     `,
     includePrompts
       ? sql<FactoryJobDbRow[]>`
-          SELECT *, LENGTH(prompt_used)::int AS prompt_chars
+          SELECT id, novel_slug, target_chapter, status, stage, prompt_version,
+                 prompt_used, LENGTH(prompt_used)::int AS prompt_chars,
+                 qa_score, qa_notes, attempts, scheduled_publish_at, error_log,
+                 chapter_number, locked_at, lease_expires_at, worker_id, runner,
+                 updated_at, last_error, next_retry_at, created_at, finished_at
           FROM factory_jobs
           WHERE (${novelSlug}::text IS NULL OR novel_slug = ${novelSlug})
           ORDER BY id DESC
@@ -310,7 +448,8 @@ export async function getFactoryOverviewFromStore(
         created_at: Date | string;
       }>
     >`
-      SELECT * FROM chapter_summaries
+      SELECT novel_slug, chapter_number, summary, key_events, character_states, created_at
+      FROM chapter_summaries
       WHERE (${novelSlug}::text IS NULL OR novel_slug = ${novelSlug})
       ORDER BY novel_slug ASC, chapter_number ASC
     `,
@@ -339,6 +478,7 @@ export async function getFactoryOverviewFromStore(
       enableCritic: Boolean(r.enable_critic),
       enableContextCache: Boolean(r.enable_context_cache),
       lintConfig: parseLintConfig(r.lint_config),
+      recentChaptersMode: parseRecentChaptersMode(r.recent_chapters_mode),
       updatedAt: toIso(r.updated_at),
     })),
     jobs: jobRows.map(mapFactoryJobRow),
@@ -358,7 +498,11 @@ export async function getFactoryJobByIdDb(id: number): Promise<FactoryJob | null
   await ensureSchema();
   const sql = getSql();
   const [row] = await sql<FactoryJobDbRow[]>`
-    SELECT *, LENGTH(prompt_used)::int AS prompt_chars
+    SELECT id, novel_slug, target_chapter, status, stage, prompt_version,
+           prompt_used, LENGTH(prompt_used)::int AS prompt_chars,
+           qa_score, qa_notes, attempts, scheduled_publish_at, error_log,
+           chapter_number, locked_at, lease_expires_at, worker_id, runner,
+           updated_at, last_error, next_retry_at, created_at, finished_at
     FROM factory_jobs
     WHERE id = ${id}
     LIMIT 1
@@ -372,9 +516,36 @@ export async function upsertStoryBibleDb(
   await ensureSchema();
   const sql = getSql();
   const loreGlossary = bible.loreGlossary?.trim() ?? "";
+  const structuredEntities =
+    bible.structuredEntities !== undefined
+      ? parseStructuredEntities(bible.structuredEntities)
+      : null;
+  const pronounMatrix =
+    bible.pronounMatrix !== undefined
+      ? parsePronounMatrix(bible.pronounMatrix)
+      : null;
+  const continuityLedger =
+    bible.continuityLedger !== undefined
+      ? parseContinuityLedger(bible.continuityLedger)
+      : null;
+  const stylePack =
+    bible.stylePack !== undefined ? parseStylePack(bible.stylePack) : null;
+
   await sql`
-    INSERT INTO story_bibles (novel_slug, world_rules, characters, plot_outline, style_guide, current_arc, lore_glossary, target_words, updated_at)
-    VALUES (${bible.novelSlug}, ${bible.worldRules}, ${bible.characters}, ${bible.plotOutline}, ${bible.styleGuide}, ${bible.currentArc}, ${loreGlossary}, ${bible.targetWords}, NOW())
+    INSERT INTO story_bibles (
+      novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
+      lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+      target_words, updated_at
+    )
+    VALUES (
+      ${bible.novelSlug}, ${bible.worldRules}, ${bible.characters}, ${bible.plotOutline},
+      ${bible.styleGuide}, ${bible.currentArc}, ${loreGlossary},
+      ${sql.json(structuredEntities ?? [])},
+      ${sql.json(pronounMatrix ?? [])},
+      ${sql.json(continuityLedger ?? [])},
+      ${sql.json(stylePack ?? { exemplars: [], bannedPhrases: [], characterVoices: [] })},
+      ${bible.targetWords}, NOW()
+    )
     ON CONFLICT (novel_slug) DO UPDATE SET
       world_rules = EXCLUDED.world_rules,
       characters = EXCLUDED.characters,
@@ -382,6 +553,10 @@ export async function upsertStoryBibleDb(
       style_guide = EXCLUDED.style_guide,
       current_arc = EXCLUDED.current_arc,
       lore_glossary = EXCLUDED.lore_glossary,
+      structured_entities = COALESCE(${structuredEntities ? sql.json(structuredEntities) : null}, story_bibles.structured_entities),
+      pronoun_matrix = COALESCE(${pronounMatrix ? sql.json(pronounMatrix) : null}, story_bibles.pronoun_matrix),
+      continuity_ledger = COALESCE(${continuityLedger ? sql.json(continuityLedger) : null}, story_bibles.continuity_ledger),
+      style_pack = COALESCE(${stylePack ? sql.json(stylePack) : null}, story_bibles.style_pack),
       target_words = EXCLUDED.target_words,
       updated_at = NOW()
   `;
@@ -412,23 +587,32 @@ function buildContinuityPromptForChapter(options: {
   targetChapter: number;
   bible: StoryBible | null;
   summaries: ChapterSummary[];
+  arcs?: StoryArc[];
   activeArc?: StoryArc | null;
   chapterBlueprint?: ChapterBlueprint | null;
   structureTemplate?: string;
   runner?: "local" | "cloud";
+  recentChaptersMode?: RecentChaptersContextMode;
   minWords?: number;
   maxWords?: number;
   includeTail?: boolean;
-}): { promptUsed: string; structureGuide: string } {
+}): {
+  promptUsed: string;
+  structureGuide: string;
+  blocks: ContextBlockPreview[];
+  estimatedTokens: number;
+} {
   const {
     novel,
     targetChapter,
     bible,
     summaries,
+    arcs = [],
     activeArc = null,
     chapterBlueprint = null,
     structureTemplate = "",
     runner = "local",
+    recentChaptersMode = "auto",
     minWords,
     maxWords,
     includeTail = true,
@@ -438,8 +622,8 @@ function buildContinuityPromptForChapter(options: {
     .filter((s) => s.chapterNumber < targetChapter && !isCorruptedChapterSummary(s.summary))
     .sort((a, b) => a.chapterNumber - b.chapterNumber);
 
-  const recentSummaries = cleanPriorSummaries.slice(-6);
-  const earlierSummaries = cleanPriorSummaries.slice(0, Math.max(0, cleanPriorSummaries.length - 6));
+  const recentSummaries = cleanPriorSummaries.slice(-8);
+  const earlierSummaries = cleanPriorSummaries.slice(0, Math.max(0, cleanPriorSummaries.length - 8));
   const summaryNumbers = new Set(cleanPriorSummaries.map((s) => s.chapterNumber));
 
   const priorChapters = [...novel.chapters]
@@ -475,15 +659,17 @@ function buildContinuityPromptForChapter(options: {
   const previousChapterTail =
     includeTail && previous ? extractPreviousTail(previous.content) : "";
 
-  const promptUsed = buildFactoryPrompt({
+  const packed = packStudioContext({
     novelTitle: novel.title,
     novelSynopsis: novel.synopsis,
     targetChapter,
     bible,
+    arcs,
     earlierSummaries,
     recentSummaries,
     recentMissingSummaries,
     recentFullChapters,
+    recentChaptersMode,
     structureGuide,
     activeArc,
     chapterBlueprint,
@@ -496,7 +682,12 @@ function buildContinuityPromptForChapter(options: {
     promptVersion: CURRENT_PROMPT_VERSION,
   });
 
-  return { promptUsed, structureGuide };
+  return {
+    promptUsed: packed.promptUsed,
+    structureGuide,
+    blocks: packed.blocks,
+    estimatedTokens: packed.estimatedTokens,
+  };
 }
 
 export async function upsertFactoryPipelineDb(
@@ -512,9 +703,13 @@ export async function upsertFactoryPipelineDb(
   const enableCritic = Boolean(pipeline.enableCritic);
   const enableContextCache = Boolean(pipeline.enableContextCache);
   const lintConfig = parseLintConfig(pipeline.lintConfig);
+  const recentChaptersMode =
+    pipeline.recentChaptersMode !== undefined
+      ? parseRecentChaptersMode(pipeline.recentChaptersMode)
+      : null;
   await sql`
-    INSERT INTO factory_pipelines (novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours, publish_time_local, min_words, max_words, production_mode, planned_chapters, structure_template, enable_critic, enable_context_cache, lint_config, updated_at)
-    VALUES (${pipeline.novelSlug}, ${pipeline.enabled}, ${pipeline.provider}, ${pipeline.chatUrl}, ${pipeline.autoPublish}, ${pipeline.publishIntervalHours}, ${pipeline.publishTimeLocal}, ${pipeline.minWords}, ${pipeline.maxWords}, ${productionMode}, ${plannedChapters}, ${structureTemplate}, ${enableCritic}, ${enableContextCache}, ${sql.json(lintConfig)}, NOW())
+    INSERT INTO factory_pipelines (novel_slug, enabled, provider, chat_url, auto_publish, publish_interval_hours, publish_time_local, min_words, max_words, production_mode, planned_chapters, structure_template, enable_critic, enable_context_cache, lint_config, recent_chapters_mode, updated_at)
+    VALUES (${pipeline.novelSlug}, ${pipeline.enabled}, ${pipeline.provider}, ${pipeline.chatUrl}, ${pipeline.autoPublish}, ${pipeline.publishIntervalHours}, ${pipeline.publishTimeLocal}, ${pipeline.minWords}, ${pipeline.maxWords}, ${productionMode}, ${plannedChapters}, ${structureTemplate}, ${enableCritic}, ${enableContextCache}, ${sql.json(lintConfig)}, ${recentChaptersMode ?? "auto"}, NOW())
     ON CONFLICT (novel_slug) DO UPDATE SET
       enabled = EXCLUDED.enabled,
       provider = EXCLUDED.provider,
@@ -530,6 +725,7 @@ export async function upsertFactoryPipelineDb(
       enable_critic = EXCLUDED.enable_critic,
       enable_context_cache = EXCLUDED.enable_context_cache,
       lint_config = COALESCE(${pipeline.lintConfig ? sql.json(lintConfig) : null}, factory_pipelines.lint_config),
+      recent_chapters_mode = COALESCE(${recentChaptersMode}, factory_pipelines.recent_chapters_mode),
       updated_at = NOW()
   `;
 
@@ -573,7 +769,13 @@ export async function enqueueFactoryJobsDb(
     `;
     const startChapter = Math.max(Number(max_ch), Number(max_job)) + 1;
 
-    const [bibleRow] = await tx<StoryBibleDbRow[]>`SELECT * FROM story_bibles WHERE novel_slug = ${slug}`;
+    const [bibleRow] = await tx<StoryBibleDbRow[]>`
+      SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
+             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+             target_words, updated_at
+      FROM story_bibles
+      WHERE novel_slug = ${slug}
+    `;
 
     const [pipelineRow] = await tx<Array<{
       publish_interval_hours: number;
@@ -583,18 +785,32 @@ export async function enqueueFactoryJobsDb(
       min_words: number;
       max_words: number;
       structure_template: string | null;
-    }>>`SELECT publish_interval_hours, publish_time_local, provider, auto_publish, min_words, max_words, structure_template FROM factory_pipelines WHERE novel_slug = ${slug}`;
+      recent_chapters_mode: string | null;
+    }>>`SELECT publish_interval_hours, publish_time_local, provider, auto_publish, min_words, max_words, structure_template, recent_chapters_mode FROM factory_pipelines WHERE novel_slug = ${slug}`;
 
     const summaryRows = await tx<Array<{
       novel_slug: string; chapter_number: number; summary: string; key_events: string;
       character_states: string; created_at: Date;
-    }>>`SELECT * FROM chapter_summaries WHERE novel_slug = ${slug} ORDER BY chapter_number ASC`;
+    }>>`
+      SELECT novel_slug, chapter_number, summary, key_events, character_states, created_at
+      FROM chapter_summaries
+      WHERE novel_slug = ${slug}
+      ORDER BY chapter_number ASC
+    `;
 
     const arcRows = await tx<StoryArcRow[]>`
-      SELECT * FROM story_arcs WHERE novel_slug = ${slug} ORDER BY arc_index ASC
+      SELECT id, novel_slug, arc_index, title, start_chapter, end_chapter,
+             goal, key_conflicts, resolution_target, status, created_at, updated_at
+      FROM story_arcs
+      WHERE novel_slug = ${slug}
+      ORDER BY arc_index ASC
     `;
     const blueprintRows = await tx<ChapterBlueprintRow[]>`
-      SELECT * FROM chapter_blueprints WHERE novel_slug = ${slug}
+      SELECT id, novel_slug, chapter_number, arc_id, working_title, scene_beats,
+             must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids,
+             status, created_at, updated_at
+      FROM chapter_blueprints
+      WHERE novel_slug = ${slug}
     `;
     const arcs = arcRows.map(mapStoryArcRow);
     const blueprintMap = new Map(
@@ -634,10 +850,12 @@ export async function enqueueFactoryJobsDb(
         targetChapter,
         bible,
         summaries,
+        arcs,
         activeArc,
         chapterBlueprint,
         structureTemplate: pipelineRow?.structure_template ?? "",
         runner,
+        recentChaptersMode: parseRecentChaptersMode(pipelineRow?.recent_chapters_mode),
         minWords: pipelineRow?.min_words ?? 1500,
         maxWords: pipelineRow?.max_words ?? 4000,
         includeTail: i === 0,
@@ -945,18 +1163,37 @@ export async function claimFactoryJobDb(
   }
 
   const [bibleRows, pipelineRows, summaryRows, arcRows, blueprintRows] = await Promise.all([
-    sql<StoryBibleDbRow[]>`SELECT * FROM story_bibles WHERE novel_slug = ${job.novel_slug}`,
+    sql<StoryBibleDbRow[]>`
+      SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
+             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+             target_words, updated_at
+      FROM story_bibles
+      WHERE novel_slug = ${job.novel_slug}
+    `,
     sql<
-      Array<{ min_words: number; max_words: number; production_mode: string | null; structure_template: string | null; enable_critic: boolean | null; enable_context_cache: boolean | null; lint_config: unknown }>
-    >`SELECT min_words, max_words, production_mode, structure_template, enable_critic, enable_context_cache, lint_config FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
+      Array<{ min_words: number; max_words: number; production_mode: string | null; structure_template: string | null; enable_critic: boolean | null; enable_context_cache: boolean | null; lint_config: unknown; recent_chapters_mode: string | null }>
+    >`SELECT min_words, max_words, production_mode, structure_template, enable_critic, enable_context_cache, lint_config, recent_chapters_mode FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`,
     sql<
       Array<{ novel_slug: string; chapter_number: number; summary: string; key_events: string; character_states: string; created_at: Date }>
-    >`SELECT * FROM chapter_summaries WHERE novel_slug = ${job.novel_slug} AND chapter_number < ${job.target_chapter} ORDER BY chapter_number ASC`,
+    >`
+      SELECT novel_slug, chapter_number, summary, key_events, character_states, created_at
+      FROM chapter_summaries
+      WHERE novel_slug = ${job.novel_slug} AND chapter_number < ${job.target_chapter}
+      ORDER BY chapter_number ASC
+    `,
     sql<StoryArcRow[]>`
-      SELECT * FROM story_arcs WHERE novel_slug = ${job.novel_slug} ORDER BY arc_index ASC
+      SELECT id, novel_slug, arc_index, title, start_chapter, end_chapter,
+             goal, key_conflicts, resolution_target, status, created_at, updated_at
+      FROM story_arcs
+      WHERE novel_slug = ${job.novel_slug}
+      ORDER BY arc_index ASC
     `,
     sql<ChapterBlueprintRow[]>`
-      SELECT * FROM chapter_blueprints WHERE novel_slug = ${job.novel_slug} AND chapter_number = ${job.target_chapter}
+      SELECT id, novel_slug, chapter_number, arc_id, working_title, scene_beats,
+             must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids,
+             status, created_at, updated_at
+      FROM chapter_blueprints
+      WHERE novel_slug = ${job.novel_slug} AND chapter_number = ${job.target_chapter}
     `,
   ]);
 
@@ -998,10 +1235,12 @@ export async function claimFactoryJobDb(
     targetChapter: job.target_chapter,
     bible,
     summaries: allSummaries,
+    arcs,
     activeArc,
     chapterBlueprint,
     structureTemplate: pipelineRows[0]?.structure_template ?? "",
     runner,
+    recentChaptersMode: parseRecentChaptersMode(pipelineRows[0]?.recent_chapters_mode),
     minWords,
     maxWords,
     includeTail: true,
@@ -1064,8 +1303,12 @@ export async function getFactoryContextPreviewDb(
   novelSlug: string;
   targetChapter: number;
   runner: "local" | "cloud";
+  recentChaptersMode: RecentChaptersContextMode;
   promptPreview: string;
   estimatedTokens: number;
+  blocks: ContextBlockPreview[];
+  pinnedContextIds: string[];
+  excludedContextIds: string[];
   structureGuide: string;
   totalChapters: number;
   cleanSummaryCount: number;
@@ -1079,19 +1322,38 @@ export async function getFactoryContextPreviewDb(
   if (!novel) throw new Error(`Novel "${novelSlug}" not found`);
 
   const [bibleRows, pipelineRows, summaryRows, arcRows, blueprintRows] = await Promise.all([
-    sql<StoryBibleDbRow[]>`SELECT * FROM story_bibles WHERE novel_slug = ${novelSlug}`,
-    sql<Array<{ provider: string; min_words: number; max_words: number; structure_template: string | null }>>`
-      SELECT provider, min_words, max_words, structure_template FROM factory_pipelines WHERE novel_slug = ${novelSlug}
+    sql<StoryBibleDbRow[]>`
+      SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
+             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+             target_words, updated_at
+      FROM story_bibles
+      WHERE novel_slug = ${novelSlug}
+    `,
+    sql<Array<{ provider: string; min_words: number; max_words: number; structure_template: string | null; recent_chapters_mode: string | null }>>`
+      SELECT provider, min_words, max_words, structure_template, recent_chapters_mode FROM factory_pipelines WHERE novel_slug = ${novelSlug}
     `,
     sql<Array<{
       novel_slug: string; chapter_number: number; summary: string; key_events: string;
       character_states: string; created_at: Date;
-    }>>`SELECT * FROM chapter_summaries WHERE novel_slug = ${novelSlug} ORDER BY chapter_number ASC`,
+    }>>`
+      SELECT novel_slug, chapter_number, summary, key_events, character_states, created_at
+      FROM chapter_summaries
+      WHERE novel_slug = ${novelSlug}
+      ORDER BY chapter_number ASC
+    `,
     sql<StoryArcRow[]>`
-      SELECT * FROM story_arcs WHERE novel_slug = ${novelSlug} ORDER BY arc_index ASC
+      SELECT id, novel_slug, arc_index, title, start_chapter, end_chapter,
+             goal, key_conflicts, resolution_target, status, created_at, updated_at
+      FROM story_arcs
+      WHERE novel_slug = ${novelSlug}
+      ORDER BY arc_index ASC
     `,
     sql<ChapterBlueprintRow[]>`
-      SELECT * FROM chapter_blueprints WHERE novel_slug = ${novelSlug}
+      SELECT id, novel_slug, chapter_number, arc_id, working_title, scene_beats,
+             must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids,
+             status, created_at, updated_at
+      FROM chapter_blueprints
+      WHERE novel_slug = ${novelSlug}
     `,
   ]);
 
@@ -1135,29 +1397,33 @@ export async function getFactoryContextPreviewDb(
     ? mapChapterBlueprintRow(matchedBlueprintRow)
     : null;
 
-  const { promptUsed, structureGuide } = buildContinuityPromptForChapter({
+  const recentChaptersMode = parseRecentChaptersMode(pipeline?.recent_chapters_mode);
+  const { promptUsed, structureGuide, blocks, estimatedTokens } = buildContinuityPromptForChapter({
     novel,
     targetChapter,
     bible,
     summaries,
+    arcs,
     activeArc,
     chapterBlueprint,
     structureTemplate: pipelineRows[0]?.structure_template ?? "",
     runner,
+    recentChaptersMode,
     minWords: pipeline?.min_words ?? 1500,
     maxWords: pipeline?.max_words ?? 4000,
     includeTail: true,
   });
 
-  // Rough token estimate for Vietnamese prose (~1.35 tokens per word / ~3.2 chars per token)
-  const estimatedTokens = Math.ceil(promptUsed.length / 3.2);
-
   return {
     novelSlug,
     targetChapter,
     runner,
+    recentChaptersMode,
     promptPreview: promptUsed,
     estimatedTokens,
+    blocks,
+    pinnedContextIds: chapterBlueprint?.pinnedContextIds ?? [],
+    excludedContextIds: chapterBlueprint?.excludedContextIds ?? [],
     structureGuide,
     totalChapters: sortedChapters.length,
     cleanSummaryCount,
@@ -1288,8 +1554,15 @@ export async function submitJobResultDb(
       Array<{ auto_publish: boolean; min_words: number; max_words: number; lint_config: unknown }>
     >`SELECT auto_publish, min_words, max_words, lint_config FROM factory_pipelines WHERE novel_slug = ${job.novel_slug}`;
 
-    const [bibleRow] = await tx<Array<{ lore_glossary: string | null; characters: string | null }>>`
-      SELECT lore_glossary, characters FROM story_bibles WHERE novel_slug = ${job.novel_slug}
+    const [bibleRow] = await tx<
+      Array<{
+        lore_glossary: string | null;
+        characters: string | null;
+        structured_entities?: unknown;
+        style_pack?: unknown;
+      }>
+    >`
+      SELECT lore_glossary, characters, structured_entities, style_pack FROM story_bibles WHERE novel_slug = ${job.novel_slug}
     `;
 
     const [previous] = await tx<{ content: string[] | string }[]>`
@@ -1338,6 +1611,8 @@ export async function submitJobResultDb(
         paragraphs: content,
         loreGlossary: bibleRow?.lore_glossary,
         characters: bibleRow?.characters,
+        structuredEntities: bibleRow ? parseStructuredEntities(bibleRow.structured_entities) : [],
+        stylePack: bibleRow ? parseStylePack(bibleRow.style_pack) : undefined,
         config: lintConfig,
       });
 
@@ -1530,7 +1805,11 @@ export async function approveFactoryDraftDb(
     characterStates?: string;
     publishNow?: boolean;
   }
-): Promise<{ qaScore: number; qaNotes: string }> {
+): Promise<{
+  qaScore: number;
+  qaNotes: string;
+  postApproveSuggestions: PostApproveSuggestions;
+}> {
   await ensureSchema();
   const sql = getSql();
   return sql.begin(async (tx) => {
@@ -1641,7 +1920,33 @@ export async function approveFactoryDraftDb(
       WHERE novel_slug = ${job.novel_slug}
         AND chapter_number = ${job.target_chapter}
     `;
-    return { qaScore: qa.score, qaNotes: qa.softWarnings.join("; ") || "Admin duyệt QA 1-click." };
+
+    const completedArcs = await tx<Array<{ title: string }>>`
+      UPDATE story_arcs
+      SET status = 'completed', updated_at = NOW()
+      WHERE novel_slug = ${job.novel_slug}
+        AND status <> 'completed'
+        AND end_chapter <= ${job.target_chapter}
+      RETURNING title
+    `;
+
+    const suggestedHooks = keyEvents
+      ? keyEvents
+          .split(/[;\n]+/)
+          .map((s) => s.trim())
+          .filter((s) => s.length >= 6)
+          .slice(0, 3)
+      : [];
+
+    return {
+      qaScore: qa.score,
+      qaNotes: qa.softWarnings.join("; ") || "Admin duyệt QA 1-click.",
+      postApproveSuggestions: {
+        completedArcTitles: completedArcs.map((a) => a.title),
+        suggestedHooks,
+        characterStateHint: characterStates,
+      },
+    };
   });
 }
 
@@ -1742,7 +2047,13 @@ export async function getFactoryDraftContextDb(
 
   const [{ novel }, bibleRows, pipelineRows, previousRows, blueprintRows] = await Promise.all([
     getNovelFromStore(row.novel_slug),
-    sql<StoryBibleDbRow[]>`SELECT * FROM story_bibles WHERE novel_slug = ${row.novel_slug}`,
+    sql<StoryBibleDbRow[]>`
+      SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
+             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+             target_words, updated_at
+      FROM story_bibles
+      WHERE novel_slug = ${row.novel_slug}
+    `,
     sql<Array<{ min_words: number; max_words: number }>>`
       SELECT min_words, max_words FROM factory_pipelines WHERE novel_slug = ${row.novel_slug}
     `,
@@ -1751,7 +2062,10 @@ export async function getFactoryDraftContextDb(
       WHERE novel_slug = ${row.novel_slug} AND number = ${row.target_chapter - 1}
     `,
     sql<ChapterBlueprintRow[]>`
-      SELECT * FROM chapter_blueprints
+      SELECT id, novel_slug, chapter_number, arc_id, working_title, scene_beats,
+             must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids,
+             status, created_at, updated_at
+      FROM chapter_blueprints
       WHERE novel_slug = ${row.novel_slug} AND chapter_number = ${row.target_chapter}
     `,
   ]);
@@ -1853,8 +2167,15 @@ export async function applyPolishedDraftDb(
         ORDER BY chapter_number DESC
         LIMIT 5
       `,
-      tx<Array<{ lore_glossary: string | null; characters: string | null }>>`
-        SELECT lore_glossary, characters FROM story_bibles WHERE novel_slug = ${job.novel_slug}
+      tx<
+        Array<{
+          lore_glossary: string | null;
+          characters: string | null;
+          structured_entities?: unknown;
+          style_pack?: unknown;
+        }>
+      >`
+        SELECT lore_glossary, characters, structured_entities, style_pack FROM story_bibles WHERE novel_slug = ${job.novel_slug}
       `,
     ]);
 
@@ -1894,6 +2215,10 @@ export async function applyPolishedDraftDb(
       paragraphs: nextContent,
       loreGlossary: bibleRows[0]?.lore_glossary,
       characters: bibleRows[0]?.characters,
+      structuredEntities: bibleRows[0]
+        ? parseStructuredEntities(bibleRows[0].structured_entities)
+        : [],
+      stylePack: bibleRows[0] ? parseStylePack(bibleRows[0].style_pack) : undefined,
       config: lintConfig,
     });
 
@@ -2158,12 +2483,27 @@ export async function getNovelExportBundleDb(
 
   const [{ novel }, bibleRows, arcRows, blueprintRows, summaryRows] = await Promise.all([
     getNovelFromStore(novelSlug),
-    sql<StoryBibleDbRow[]>`SELECT * FROM story_bibles WHERE novel_slug = ${novelSlug}`,
+    sql<StoryBibleDbRow[]>`
+      SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
+             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+             target_words, updated_at
+      FROM story_bibles
+      WHERE novel_slug = ${novelSlug}
+    `,
     sql<StoryArcRow[]>`
-      SELECT * FROM story_arcs WHERE novel_slug = ${novelSlug} ORDER BY arc_index ASC
+      SELECT id, novel_slug, arc_index, title, start_chapter, end_chapter,
+             goal, key_conflicts, resolution_target, status, created_at, updated_at
+      FROM story_arcs
+      WHERE novel_slug = ${novelSlug}
+      ORDER BY arc_index ASC
     `,
     sql<ChapterBlueprintRow[]>`
-      SELECT * FROM chapter_blueprints WHERE novel_slug = ${novelSlug} ORDER BY chapter_number ASC
+      SELECT id, novel_slug, chapter_number, arc_id, working_title, scene_beats,
+             must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids,
+             status, created_at, updated_at
+      FROM chapter_blueprints
+      WHERE novel_slug = ${novelSlug}
+      ORDER BY chapter_number ASC
     `,
     sql<Array<{
       novel_slug: string;
@@ -2173,7 +2513,10 @@ export async function getNovelExportBundleDb(
       character_states: string;
       created_at: Date | string;
     }>>`
-      SELECT * FROM chapter_summaries WHERE novel_slug = ${novelSlug} ORDER BY chapter_number ASC
+      SELECT novel_slug, chapter_number, summary, key_events, character_states, created_at
+      FROM chapter_summaries
+      WHERE novel_slug = ${novelSlug}
+      ORDER BY chapter_number ASC
     `,
   ]);
 

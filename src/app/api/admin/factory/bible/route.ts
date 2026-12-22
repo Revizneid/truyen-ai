@@ -27,6 +27,16 @@ export async function POST(req: Request) {
       styleGuide: body.styleGuide ?? "",
       currentArc: body.currentArc ?? "",
       loreGlossary: body.loreGlossary ?? "",
+      ...(body.structuredEntities !== undefined
+        ? { structuredEntities: body.structuredEntities }
+        : {}),
+      ...(body.pronounMatrix !== undefined
+        ? { pronounMatrix: body.pronounMatrix }
+        : {}),
+      ...(body.continuityLedger !== undefined
+        ? { continuityLedger: body.continuityLedger }
+        : {}),
+      ...(body.stylePack !== undefined ? { stylePack: body.stylePack } : {}),
       targetWords: Number(body.targetWords) || 2500,
     });
     return NextResponse.json({ ok: true });

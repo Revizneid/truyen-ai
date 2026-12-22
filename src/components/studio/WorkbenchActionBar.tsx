@@ -2,12 +2,32 @@
 
 import { AlertTriangle, CheckCircle2, RotateCcw } from "lucide-react";
 import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
+import type { PostApproveSuggestions } from "@/types/novel";
 
 export type WorkbenchAction =
   | "approve_schedule"
   | "approve_now"
   | "rewrite"
   | "reject";
+
+export function formatDecisionToastMessage(
+  action: WorkbenchAction,
+  hints?: PostApproveSuggestions
+): string {
+  if (action === "rewrite") return "Đã đưa job về hàng đợi viết lại.";
+  if (action === "reject") return "Đã từ chối bản nháp.";
+  const arcNote =
+    hints?.completedArcTitles && hints.completedArcTitles.length > 0
+      ? ` Hoàn thành Arc: ${hints.completedArcTitles.join(", ")}.`
+      : "";
+  const hookNote =
+    hints?.suggestedHooks && hints.suggestedHooks.length > 0
+      ? ` Mở Bible để cập nhật Sổ cái (${hints.suggestedHooks.length} sự kiện mới).`
+      : "";
+  return action === "approve_now"
+    ? `Đã duyệt và đăng ngay!${arcNote}${hookNote}`
+    : `Đã duyệt và hẹn giờ!${arcNote}${hookNote}`;
+}
 
 const CONFIRM_COPY: Record<
   WorkbenchAction,

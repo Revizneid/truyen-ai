@@ -14,6 +14,7 @@ async function BibleContent({ params }: { params: Promise<{ slug: string }> }) {
       novelSlug={data.novel.slug}
       initialBible={data.bible}
       initialSummaries={data.summaries}
+      initialBlueprints={data.blueprints}
       provider={data.pipeline?.provider ?? "gemini"}
       dbConnected={data.dbConnected}
     />

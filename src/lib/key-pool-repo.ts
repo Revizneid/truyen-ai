@@ -200,7 +200,12 @@ export async function listApiKeysForAdminDb(now = new Date()): Promise<{
 
   const [rows, logRows] = await Promise.all([
     sql<RawKeyRow[]>`
-      SELECT * FROM ai_api_keys
+      SELECT id, provider, label, account_hint, encrypted_key, iv, auth_tag,
+             key_fingerprint, key_preview, tier, priority, enabled, status,
+             cooldown_until, exhausted_models, requests_today, tokens_today,
+             usage_date_pt, consecutive_errors, last_error, last_used_at,
+             created_at, updated_at
+      FROM ai_api_keys
       ORDER BY priority ASC, id ASC
     `,
     sql<
@@ -222,7 +227,10 @@ export async function listApiKeysForAdminDb(now = new Date()): Promise<{
         created_at: Date | string;
       }>
     >`
-      SELECT * FROM ai_usage_logs
+      SELECT id, key_id, key_label, provider, model, task_type,
+             novel_slug, job_id, status_code, prompt_tokens, output_tokens,
+             duration_ms, error_message, prompt_version, created_at
+      FROM ai_usage_logs
       ORDER BY id DESC
       LIMIT 25
     `,
@@ -394,7 +402,14 @@ export async function getDecryptedApiKeyByIdDb(id: number): Promise<{
   await ensureSchema();
   const sql = getSql();
   const [row] = await sql<RawKeyRow[]>`
-    SELECT * FROM ai_api_keys WHERE id = ${id} LIMIT 1
+    SELECT id, provider, label, account_hint, encrypted_key, iv, auth_tag,
+           key_fingerprint, key_preview, tier, priority, enabled, status,
+           cooldown_until, exhausted_models, requests_today, tokens_today,
+           usage_date_pt, consecutive_errors, last_error, last_used_at,
+           created_at, updated_at
+    FROM ai_api_keys
+    WHERE id = ${id}
+    LIMIT 1
   `;
   if (!row) return null;
   const apiKey = decryptApiKey({
@@ -437,7 +452,12 @@ export async function getCandidatePoolKeys(
     `;
 
     const rows = await sql<RawKeyRow[]>`
-      SELECT * FROM ai_api_keys
+      SELECT id, provider, label, account_hint, encrypted_key, iv, auth_tag,
+             key_fingerprint, key_preview, tier, priority, enabled, status,
+             cooldown_until, exhausted_models, requests_today, tokens_today,
+             usage_date_pt, consecutive_errors, last_error, last_used_at,
+             created_at, updated_at
+      FROM ai_api_keys
       WHERE provider = ${provider}
         AND enabled = true
         AND status <> 'invalid'

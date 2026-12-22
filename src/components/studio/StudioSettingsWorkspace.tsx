@@ -12,6 +12,7 @@ import type {
   FactoryProvider,
   FactoryScheduleDay,
   LintRuleId,
+  RecentChaptersContextMode,
 } from "@/types/novel";
 
 const LINT_RULE_LABELS: Array<{ id: LintRuleId; label: string }> = [
@@ -65,6 +66,10 @@ export function StudioSettingsWorkspace({
   const [enableContextCache, setEnableContextCache] = useState(
     initialPipeline?.enableContextCache ?? false
   );
+  const [recentChaptersMode, setRecentChaptersMode] =
+    useState<RecentChaptersContextMode>(
+      initialPipeline?.recentChaptersMode ?? "auto"
+    );
 
   const [disabledRules, setDisabledRules] = useState<LintRuleId[]>(
     initialPipeline?.lintConfig?.disabledRules ?? []
@@ -113,6 +118,7 @@ export function StudioSettingsWorkspace({
             structureTemplate,
             enableCritic,
             enableContextCache,
+            recentChaptersMode,
             lintConfig: {
               disabledRules,
               customCliches,
@@ -254,14 +260,33 @@ export function StudioSettingsWorkspace({
             />
           </div>
           <div>
-            <label className="mb-1 block font-medium text-ink">Link chat Z.ai Web (nếu dùng Chrome local)</label>
-            <input
-              type="text"
-              value={chatUrl}
-              onChange={(e) => setChatUrl(e.target.value)}
+            <label className="mb-1 block font-medium text-ink">
+              Ngữ cảnh chương nguyên văn gần nhất
+            </label>
+            <select
+              value={recentChaptersMode}
+              onChange={(e) =>
+                setRecentChaptersMode(e.target.value as RecentChaptersContextMode)
+              }
               className="w-full rounded border border-hairline bg-page px-3 py-1.5 text-ink"
-            />
+            >
+              <option value="auto">
+                Tự động (nếu có Style Pack: chỉ mạch kết ~1.500 chữ; chưa có: giữ 1 chương)
+              </option>
+              <option value="keep-1">Luôn kèm nguyên văn 1 chương gần nhất</option>
+              <option value="keep-2">Luôn kèm nguyên văn 2 chương gần nhất (tốn token)</option>
+            </select>
           </div>
+        </div>
+
+        <div>
+          <label className="mb-1 block font-medium text-ink">Link chat Z.ai Web (nếu dùng Chrome local)</label>
+          <input
+            type="text"
+            value={chatUrl}
+            onChange={(e) => setChatUrl(e.target.value)}
+            className="w-full rounded border border-hairline bg-page px-3 py-1.5 text-ink"
+          />
         </div>
 
         <div className="flex flex-wrap gap-4 border-t border-hairline pt-3">

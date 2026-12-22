@@ -38,8 +38,19 @@ async function listAllArcsAndBlueprintsForMap(): Promise<{
   await ensureSchema();
   const sql = getSql();
   const [arcRows, bpRows] = await Promise.all([
-    sql<StoryArcRow[]>`SELECT * FROM story_arcs ORDER BY arc_index ASC`,
-    sql<ChapterBlueprintRow[]>`SELECT * FROM chapter_blueprints ORDER BY chapter_number ASC`,
+    sql<StoryArcRow[]>`
+      SELECT id, novel_slug, arc_index, title, start_chapter, end_chapter,
+             goal, key_conflicts, resolution_target, status, created_at, updated_at
+      FROM story_arcs
+      ORDER BY arc_index ASC
+    `,
+    sql<ChapterBlueprintRow[]>`
+      SELECT id, novel_slug, chapter_number, arc_id, working_title, scene_beats,
+             must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids,
+             status, created_at, updated_at
+      FROM chapter_blueprints
+      ORDER BY chapter_number ASC
+    `,
   ]);
   return {
     arcs: arcRows.map(mapStoryArcRow),

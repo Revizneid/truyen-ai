@@ -15,6 +15,7 @@ import {
 } from "@/lib/workbench-autosave";
 import { useStudioToast } from "@/components/studio/StudioToastProvider";
 import {
+  formatDecisionToastMessage,
   WorkbenchActionBar,
   type WorkbenchAction,
 } from "@/components/studio/WorkbenchActionBar";
@@ -31,6 +32,7 @@ import type {
   DraftRevisionSnapshot,
   FactoryProvider,
   LintIssue,
+  PostApproveSuggestions,
   StoryBible,
 } from "@/types/novel";
 
@@ -295,7 +297,9 @@ export function ChapterWorkbenchClient({
           ? "rewrite"
           : "reject";
 
-      await apiFetch(`/api/admin/factory/jobs/${draft.jobId}/draft`, {
+      const decisionRes = await apiFetch<{
+        postApproveSuggestions?: PostApproveSuggestions;
+      }>(`/api/admin/factory/jobs/${draft.jobId}/draft`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(
@@ -314,15 +318,7 @@ export function ChapterWorkbenchClient({
       });
 
       clearWorkbenchAutosaveFromStorage(draft.jobId);
-      showNotice(
-        confirmAction === "approve_now"
-          ? "Đã duyệt và đăng ngay chương mới!"
-          : confirmAction === "approve_schedule"
-            ? "Đã duyệt và hẹn giờ xuất bản!"
-            : confirmAction === "rewrite"
-              ? "Đã đưa job về hàng đợi viết lại."
-              : "Đã từ chối bản nháp."
-      );
+      showNotice(formatDecisionToastMessage(confirmAction, decisionRes.postApproveSuggestions));
       router.push(`/admin/studio/${encodeURIComponent(context.novelSlug)}/queue`);
       router.refresh();
     } catch (error) {
@@ -410,6 +406,10 @@ export function ChapterWorkbenchClient({
           <WorkbenchEditorPane
             title={title}
             paragraphs={paragraphs}
+            serverParagraphs={serverSnapshot.paragraphs}
+            revisionHistory={revisionHistory}
+            lintIssues={lintIssues}
+            criticIssues={criticReport?.issues ?? []}
             summary={summary}
             keyEvents={keyEvents}
             characterStates={characterStates}
@@ -429,6 +429,11 @@ export function ChapterWorkbenchClient({
             onKeyEventsChange={setKeyEvents}
             onCharacterStatesChange={setCharacterStates}
             onModeChange={setMode}
+            onLoadSuggestionToPolish={(instruction) => {
+              setPolishInstruction(instruction);
+              setMobileTab("qa");
+              showNotice("Đã nạp gợi ý sửa lỗi vào ô Polish AI.");
+            }}
             onResolveConflictKeepServer={() => {
               clearWorkbenchAutosaveFromStorage(draft.jobId);
               setConflictRecord(null);

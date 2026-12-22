@@ -149,13 +149,13 @@ Nếu database trống, dữ liệu catalog mẫu trong `src/data/novels.ts` đ�
 
 ## Kiểm thử
 
-Hiện có 90 unit test (trên 24 suite) cho auth, helper truyện/catalog, Nhà máy AI, Studio Map, Prose Linter, resumable pipeline, telemetry, Workbench autosave và cloud LLM (`tests/factory-integration.test.ts` bỏ qua suite DB khi không chạy tích hợp):
+Hiện có 98 unit test (trên 27 suite) cho auth, helper truyện/catalog, Nhà máy AI, Studio Map, Context Packer, Prose Linter, an toàn SQL/DB, resumable pipeline, telemetry, Workbench autosave/diff và cloud LLM (`tests/factory-integration.test.ts` bỏ qua suite DB khi không chạy tích hợp):
 
 ```bash
 npm test
 ```
 
-Kết quả kiểm tra mới nhất: 90/90 test pass, ESLint không báo lỗi và Next.js production build thành công.
+Kết quả kiểm tra mới nhất: 98/98 test pass, ESLint không báo lỗi và Next.js production build thành công.
 
 ## Quy ước phát triển
 

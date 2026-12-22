@@ -51,6 +51,9 @@ export async function POST(req: Request) {
         enableCritic: Boolean(body.enableCritic),
         enableContextCache: Boolean(body.enableContextCache),
         ...(body.lintConfig ? { lintConfig: body.lintConfig } : {}),
+        ...(body.recentChaptersMode
+          ? { recentChaptersMode: body.recentChaptersMode }
+          : {}),
       },
       { syncPendingRunner: Boolean(body.syncPendingRunner) }
     );

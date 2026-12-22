@@ -41,12 +41,17 @@ export async function listStudioPlansDb(novelSlug: string): Promise<{
   const sql = getSql();
   const [arcRows, bpRows] = await Promise.all([
     sql<StoryArcRow[]>`
-      SELECT * FROM story_arcs
+      SELECT id, novel_slug, arc_index, title, start_chapter, end_chapter,
+             goal, key_conflicts, resolution_target, status, created_at, updated_at
+      FROM story_arcs
       WHERE novel_slug = ${novelSlug}
       ORDER BY arc_index ASC
     `,
     sql<ChapterBlueprintRow[]>`
-      SELECT * FROM chapter_blueprints
+      SELECT id, novel_slug, chapter_number, arc_id, working_title, scene_beats,
+             must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids,
+             status, created_at, updated_at
+      FROM chapter_blueprints
       WHERE novel_slug = ${novelSlug}
       ORDER BY chapter_number ASC
     `,
@@ -139,6 +144,8 @@ export async function upsertChapterBlueprintDb(input: {
   sceneBeats: SceneBeat[];
   mustIncludeHooks?: string;
   continuityNotes?: string;
+  pinnedContextIds?: string[];
+  excludedContextIds?: string[];
   status?: BlueprintStatus;
 }): Promise<ChapterBlueprint> {
   if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
@@ -148,16 +155,23 @@ export async function upsertChapterBlueprintDb(input: {
   const status: BlueprintStatus =
     input.status === "drafted" || input.status === "approved" ? input.status : "planned";
   const normalizedBeats = normalizeSceneBeats(input.sceneBeats);
+  const pinnedIds = Array.isArray(input.pinnedContextIds)
+    ? Array.from(new Set(input.pinnedContextIds.map((s) => String(s).trim()).filter(Boolean)))
+    : null;
+  const excludedIds = Array.isArray(input.excludedContextIds)
+    ? Array.from(new Set(input.excludedContextIds.map((s) => String(s).trim()).filter(Boolean)))
+    : null;
 
   const [saved] = await sql<ChapterBlueprintRow[]>`
     INSERT INTO chapter_blueprints (
       novel_slug, chapter_number, arc_id, working_title, scene_beats,
-      must_include_hooks, continuity_notes, status
+      must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids, status
     )
     VALUES (
       ${input.novelSlug}, ${chapterNumber}, ${input.arcId ?? null},
       ${input.workingTitle?.trim() ?? ""}, ${sql.json(normalizedBeats)},
       ${input.mustIncludeHooks?.trim() ?? ""}, ${input.continuityNotes?.trim() ?? ""},
+      ${sql.json(pinnedIds ?? [])}, ${sql.json(excludedIds ?? [])},
       ${status}
     )
     ON CONFLICT (novel_slug, chapter_number) DO UPDATE SET
@@ -166,11 +180,48 @@ export async function upsertChapterBlueprintDb(input: {
       scene_beats = EXCLUDED.scene_beats,
       must_include_hooks = EXCLUDED.must_include_hooks,
       continuity_notes = EXCLUDED.continuity_notes,
+      pinned_context_ids = COALESCE(${pinnedIds ? sql.json(pinnedIds) : null}, chapter_blueprints.pinned_context_ids),
+      excluded_context_ids = COALESCE(${excludedIds ? sql.json(excludedIds) : null}, chapter_blueprints.excluded_context_ids),
       status = EXCLUDED.status,
       updated_at = NOW()
     RETURNING *
   `;
   return mapChapterBlueprintRow(saved);
+}
+
+export async function updateBlueprintContextSelectionDb(input: {
+  novelSlug: string;
+  chapterNumber: number;
+  pinnedContextIds: string[];
+  excludedContextIds: string[];
+}): Promise<ChapterBlueprint | null> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
+  await ensureSchema();
+  const sql = getSql();
+  const chapterNumber = Math.max(1, Math.floor(input.chapterNumber));
+  const pinnedIds = Array.from(
+    new Set(input.pinnedContextIds.map((s) => String(s).trim()).filter(Boolean))
+  );
+  const excludedIds = Array.from(
+    new Set(input.excludedContextIds.map((s) => String(s).trim()).filter(Boolean))
+  );
+
+  const [updated] = await sql<ChapterBlueprintRow[]>`
+    INSERT INTO chapter_blueprints (
+      novel_slug, chapter_number, working_title, scene_beats,
+      pinned_context_ids, excluded_context_ids, status
+    )
+    VALUES (
+      ${input.novelSlug}, ${chapterNumber}, '', '[]'::jsonb,
+      ${sql.json(pinnedIds)}, ${sql.json(excludedIds)}, 'planned'
+    )
+    ON CONFLICT (novel_slug, chapter_number) DO UPDATE SET
+      pinned_context_ids = EXCLUDED.pinned_context_ids,
+      excluded_context_ids = EXCLUDED.excluded_context_ids,
+      updated_at = NOW()
+    RETURNING *
+  `;
+  return updated ? mapChapterBlueprintRow(updated) : null;
 }
 
 export async function deleteChapterBlueprintDb(id: number): Promise<boolean> {
@@ -423,7 +474,12 @@ export async function generateBeatSheetsWithCloud(options: {
         target_words: number;
         updated_at: Date | string;
       }>
-    >`SELECT * FROM story_bibles WHERE novel_slug = ${options.novelSlug}`,
+    >`
+      SELECT novel_slug, world_rules, characters, plot_outline, style_guide,
+             current_arc, target_words, updated_at
+      FROM story_bibles
+      WHERE novel_slug = ${options.novelSlug}
+    `,
     sql<Array<{ structure_template: string | null }>>`
       SELECT structure_template FROM factory_pipelines WHERE novel_slug = ${options.novelSlug}
     `,

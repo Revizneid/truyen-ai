@@ -84,15 +84,45 @@ export function WorkbenchContextPane({
             <BookOpen className="h-3.5 w-3.5" />
             <span>Story Bible & Xưng hô</span>
           </div>
-          {bible.characters && (
+          {bible.pronounMatrix && bible.pronounMatrix.length > 0 && (
             <div>
               <p className="text-[10px] font-medium uppercase tracking-wide text-muted">
-                Nhân vật
+                Ma trận Xưng hô ({bible.pronounMatrix.length})
               </p>
-              <p className="max-h-32 overflow-y-auto whitespace-pre-line text-[11px] text-ink">
-                {bible.characters}
-              </p>
+              <ul className="max-h-28 space-y-1 overflow-y-auto text-[11px] text-ink">
+                {bible.pronounMatrix.slice(0, 8).map((r) => (
+                  <li key={r.id}>
+                    {r.from} → {r.to}: &quot;{r.callAs}&quot; / &quot;{r.selfAs}&quot;
+                  </li>
+                ))}
+              </ul>
             </div>
+          )}
+          {bible.structuredEntities && bible.structuredEntities.length > 0 ? (
+            <div>
+              <p className="text-[10px] font-medium uppercase tracking-wide text-muted">
+                Thực thể ({bible.structuredEntities.length})
+              </p>
+              <ul className="max-h-32 space-y-1 overflow-y-auto text-[11px] text-ink">
+                {bible.structuredEntities.slice(0, 8).map((e) => (
+                  <li key={e.id}>
+                    <strong>{e.name}</strong>
+                    {e.currentState ? `: ${e.currentState}` : ""}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            bible.characters && (
+              <div>
+                <p className="text-[10px] font-medium uppercase tracking-wide text-muted">
+                  Nhân vật
+                </p>
+                <p className="max-h-32 overflow-y-auto whitespace-pre-line text-[11px] text-ink">
+                  {bible.characters}
+                </p>
+              </div>
+            )
           )}
           {bible.loreGlossary && (
             <div>

@@ -11,6 +11,19 @@ export function isDatabaseConfigured(): boolean {
   return Boolean(process.env.DATABASE_URL?.trim());
 }
 
+export function buildPostgresClientOptions(url: string) {
+  return {
+    max: 5,
+    idle_timeout: 20,
+    connect_timeout: 10,
+    prepare: false,
+    ssl:
+      url.includes("localhost") || url.includes("127.0.0.1")
+        ? (false as const)
+        : ("require" as const),
+  };
+}
+
 export function getSql(): Sql {
   const configuredUrl = process.env.DATABASE_URL?.trim();
   if (!configuredUrl) {
@@ -18,15 +31,7 @@ export function getSql(): Sql {
   }
   const url = normalizePostgresUrl(configuredUrl);
   if (!globalThis.__mocvanSql) {
-    globalThis.__mocvanSql = postgres(url, {
-      max: 5,
-      idle_timeout: 20,
-      connect_timeout: 10,
-      ssl:
-        url.includes("localhost") || url.includes("127.0.0.1")
-          ? false
-          : "require",
-    });
+    globalThis.__mocvanSql = postgres(url, buildPostgresClientOptions(url));
   }
   return globalThis.__mocvanSql;
 }
@@ -187,7 +192,12 @@ async function initSchemaAndSeed(): Promise<void> {
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS enable_critic BOOLEAN NOT NULL DEFAULT false`;
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS enable_context_cache BOOLEAN NOT NULL DEFAULT false`;
     await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS lint_config JSONB NOT NULL DEFAULT '{}'::jsonb`;
+    await tx`ALTER TABLE factory_pipelines ADD COLUMN IF NOT EXISTS recent_chapters_mode TEXT NOT NULL DEFAULT 'auto'`;
     await tx`ALTER TABLE story_bibles ADD COLUMN IF NOT EXISTS lore_glossary TEXT NOT NULL DEFAULT ''`;
+    await tx`ALTER TABLE story_bibles ADD COLUMN IF NOT EXISTS structured_entities JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await tx`ALTER TABLE story_bibles ADD COLUMN IF NOT EXISTS pronoun_matrix JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await tx`ALTER TABLE story_bibles ADD COLUMN IF NOT EXISTS continuity_ledger JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await tx`ALTER TABLE story_bibles ADD COLUMN IF NOT EXISTS style_pack JSONB NOT NULL DEFAULT '{}'::jsonb`;
     await tx`ALTER TABLE factory_pipelines ALTER COLUMN auto_publish SET DEFAULT false`;
     await tx`ALTER TABLE chapters ADD COLUMN IF NOT EXISTS source TEXT`;
     await tx`ALTER TABLE factory_jobs ADD COLUMN IF NOT EXISTS stage TEXT NOT NULL DEFAULT 'queued'`;
@@ -341,12 +351,17 @@ async function initSchemaAndSeed(): Promise<void> {
         scene_beats JSONB NOT NULL DEFAULT '[]'::jsonb,
         must_include_hooks TEXT NOT NULL DEFAULT '',
         continuity_notes TEXT NOT NULL DEFAULT '',
+        pinned_context_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+        excluded_context_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
         status TEXT NOT NULL DEFAULT 'planned',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (novel_slug, chapter_number)
       )
     `;
+
+    await tx`ALTER TABLE chapter_blueprints ADD COLUMN IF NOT EXISTS pinned_context_ids JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await tx`ALTER TABLE chapter_blueprints ADD COLUMN IF NOT EXISTS excluded_context_ids JSONB NOT NULL DEFAULT '[]'::jsonb`;
 
     await tx`
       CREATE INDEX IF NOT EXISTS chapter_blueprints_novel_idx

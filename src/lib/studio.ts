@@ -367,6 +367,8 @@ export interface ChapterBlueprintRow {
   scene_beats: unknown;
   must_include_hooks: string;
   continuity_notes: string;
+  pinned_context_ids?: unknown;
+  excluded_context_ids?: unknown;
   status: string;
   created_at: Date | string;
   updated_at: Date | string;
@@ -395,6 +397,21 @@ export function mapStoryArcRow(row: StoryArcRow): StoryArc {
   };
 }
 
+function parseIdList(raw: unknown): string[] {
+  let value = raw;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(value)) return [];
+  return Array.from(
+    new Set(value.map((item) => String(item ?? "").trim()).filter(Boolean))
+  );
+}
+
 export function mapChapterBlueprintRow(row: ChapterBlueprintRow): ChapterBlueprint {
   const status =
     row.status === "drafted" || row.status === "approved" ? row.status : "planned";
@@ -415,6 +432,8 @@ export function mapChapterBlueprintRow(row: ChapterBlueprintRow): ChapterBluepri
     sceneBeats: normalizeSceneBeats(parsedBeats),
     mustIncludeHooks: row.must_include_hooks,
     continuityNotes: row.continuity_notes,
+    pinnedContextIds: parseIdList(row.pinned_context_ids),
+    excludedContextIds: parseIdList(row.excluded_context_ids),
     status,
     createdAt: rowIso(row.created_at),
     updatedAt: rowIso(row.updated_at),

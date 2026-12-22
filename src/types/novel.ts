@@ -54,6 +54,77 @@ export type FactoryJobStatus =
   | "completed"
   | "failed";
 
+export interface StructuredEntity {
+  id: string;
+  name: string;
+  aliases?: string[];
+  role?: string;
+  voiceNote?: string;
+  currentState?: string;
+  status?: "active" | "inactive" | "deceased";
+}
+
+export interface PronounRule {
+  id: string;
+  from: string;
+  to: string;
+  callAs: string;
+  selfAs: string;
+  context?: string;
+}
+
+export interface ContinuityLedgerItem {
+  id: string;
+  kind: "hook" | "item" | "injury" | "location" | "promise";
+  title: string;
+  detail?: string;
+  status: "open" | "resolved";
+  introducedChapter?: number;
+  resolvedChapter?: number;
+}
+
+export interface StylePackCharacterVoice {
+  character: string;
+  voice: string;
+}
+
+export interface StylePack {
+  exemplars: string[];
+  bannedPhrases: string[];
+  characterVoices: StylePackCharacterVoice[];
+}
+
+export type RecentChaptersContextMode = "auto" | "keep-1" | "keep-2";
+
+export type ContextBlockCategory =
+  | "core"
+  | "style"
+  | "entities"
+  | "pronouns"
+  | "ledger"
+  | "arc_history"
+  | "recent_summaries"
+  | "recent_chapters"
+  | "beat_sheet";
+
+export interface ContextBlockPreview {
+  id: string;
+  category: ContextBlockCategory;
+  title: string;
+  chars: number;
+  estTokens: number;
+  pinned: boolean;
+  excluded: boolean;
+  selectable: boolean;
+  preview: string;
+}
+
+export interface PostApproveSuggestions {
+  completedArcTitles: string[];
+  suggestedHooks: string[];
+  characterStateHint: string;
+}
+
 export interface StoryBible {
   novelSlug: string;
   worldRules: string;
@@ -62,6 +133,10 @@ export interface StoryBible {
   styleGuide: string;
   currentArc: string;
   loreGlossary?: string;
+  structuredEntities?: StructuredEntity[];
+  pronounMatrix?: PronounRule[];
+  continuityLedger?: ContinuityLedgerItem[];
+  stylePack?: StylePack;
   targetWords: number;
   updatedAt: string;
 }
@@ -147,6 +222,7 @@ export interface FactoryPipeline {
   enableCritic?: boolean;
   enableContextCache?: boolean;
   lintConfig?: ProseLintConfig;
+  recentChaptersMode?: RecentChaptersContextMode;
   updatedAt: string;
 }
 
@@ -297,6 +373,8 @@ export interface ChapterBlueprint {
   sceneBeats: SceneBeat[];
   mustIncludeHooks: string;
   continuityNotes: string;
+  pinnedContextIds?: string[];
+  excludedContextIds?: string[];
   status: BlueprintStatus;
   createdAt: string;
   updatedAt: string;

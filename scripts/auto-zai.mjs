@@ -508,7 +508,7 @@ async function main() {
 
   const safeDb = assertSafeDatabase(process.env.DATABASE_URL);
   console.log(`Database host verified: ${safeDb.maskedHostname}`);
-  const sql = pg(process.env.DATABASE_URL, { ssl: "require" });
+  const sql = pg(process.env.DATABASE_URL, { ssl: "require", prepare: false });
   try {
     await sql.begin(async (tx) => {
       await tx`

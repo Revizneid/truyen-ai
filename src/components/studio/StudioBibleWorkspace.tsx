@@ -2,22 +2,38 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Eye, Plus, RefreshCw, Save, Sparkles } from "lucide-react";
+import { Plus, RefreshCw, Save, Sparkles } from "lucide-react";
 import { apiFetch, formatApiErrorMessage } from "@/lib/api-fetch";
+import { bootstrapStructuredBibleFromText } from "@/lib/context-packer";
 import { isCorruptedChapterSummary } from "@/lib/factory";
+import { StudioContextPackerCard } from "@/components/studio/StudioContextPackerCard";
+import { StudioEntitiesCard } from "@/components/studio/StudioEntitiesCard";
+import { StudioLedgerCard } from "@/components/studio/StudioLedgerCard";
+import { StudioStylePackCard } from "@/components/studio/StudioStylePackCard";
 import { useStudioToast } from "@/components/studio/StudioToastProvider";
-import type { ChapterSummary, FactoryProvider, StoryBible } from "@/types/novel";
+import type {
+  ChapterBlueprint,
+  ChapterSummary,
+  ContinuityLedgerItem,
+  FactoryProvider,
+  PronounRule,
+  StoryBible,
+  StructuredEntity,
+  StylePack,
+} from "@/types/novel";
 
 export function StudioBibleWorkspace({
   novelSlug,
   initialBible,
   initialSummaries,
+  initialBlueprints = [],
   provider,
   dbConnected,
 }: {
   novelSlug: string;
   initialBible: StoryBible | null;
   initialSummaries: ChapterSummary[];
+  initialBlueprints?: ChapterBlueprint[];
   provider: FactoryProvider;
   dbConnected: boolean;
 }) {
@@ -33,6 +49,23 @@ export function StudioBibleWorkspace({
   const [currentArc, setCurrentArc] = useState(initialBible?.currentArc ?? "");
   const [targetWords, setTargetWords] = useState(initialBible?.targetWords ?? 2500);
 
+  const [structuredEntities, setStructuredEntities] = useState<StructuredEntity[]>(
+    initialBible?.structuredEntities ?? []
+  );
+  const [pronounMatrix, setPronounMatrix] = useState<PronounRule[]>(
+    initialBible?.pronounMatrix ?? []
+  );
+  const [continuityLedger, setContinuityLedger] = useState<ContinuityLedgerItem[]>(
+    initialBible?.continuityLedger ?? []
+  );
+  const [stylePack, setStylePack] = useState<StylePack>(
+    initialBible?.stylePack ?? {
+      exemplars: [],
+      bannedPhrases: [],
+      characterVoices: [],
+    }
+  );
+
   const [summaries, setSummaries] = useState<ChapterSummary[]>(initialSummaries);
   const [sumChapter, setSumChapter] = useState(
     (initialSummaries[initialSummaries.length - 1]?.chapterNumber ?? 0) + 1
@@ -41,13 +74,7 @@ export function StudioBibleWorkspace({
   const [sumKeyEvents, setSumKeyEvents] = useState("");
   const [sumStates, setSumStates] = useState("");
 
-  const [contextPreview, setContextPreview] = useState<{
-    estimatedTokens: number;
-    promptPreview: string;
-  } | null>(null);
-
-  const handleSaveBible = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const persistBible = async () => {
     if (!dbConnected) return;
     setBusy(true);
     try {
@@ -62,10 +89,18 @@ export function StudioBibleWorkspace({
           plotOutline,
           styleGuide,
           currentArc,
+          structuredEntities,
+          pronounMatrix,
+          continuityLedger,
+          stylePack: {
+            ...stylePack,
+            exemplars: stylePack.exemplars.map((s) => s.trim()).filter(Boolean),
+            bannedPhrases: stylePack.bannedPhrases.map((s) => s.trim()).filter(Boolean),
+          },
           targetWords: Number(targetWords) || 2500,
         }),
       });
-      showNotice("Đã lưu Story Bible & Lore Glossary.");
+      showNotice("Đã lưu Story Bible, Cấu trúc & Style Pack.");
       router.refresh();
     } catch (error) {
       showNotice(formatApiErrorMessage(error), "error");
@@ -74,19 +109,50 @@ export function StudioBibleWorkspace({
     }
   };
 
-  const handleLoadPreview = async () => {
-    setBusy(true);
-    try {
-      const data = await apiFetch<{
-        estimatedTokens: number;
-        promptPreview: string;
-      }>(`/api/admin/factory/context-preview?novelSlug=${encodeURIComponent(novelSlug)}`);
-      setContextPreview(data);
-    } catch (error) {
-      showNotice(formatApiErrorMessage(error), "error");
-    } finally {
-      setBusy(false);
-    }
+  const handleSaveBible = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await persistBible();
+  };
+
+  const handleBootstrapFromText = () => {
+    const boot = bootstrapStructuredBibleFromText({
+      bible: {
+        novelSlug,
+        worldRules,
+        loreGlossary,
+        characters,
+        plotOutline,
+        styleGuide,
+        currentArc,
+        targetWords,
+        updatedAt: "",
+      },
+      summaries,
+      blueprints: initialBlueprints,
+    });
+    const existingEntityNames = new Set(
+      structuredEntities.map((e) => e.name.toLowerCase())
+    );
+    const mergedEntities = [
+      ...structuredEntities,
+      ...boot.structuredEntities.filter(
+        (e) => !existingEntityNames.has(e.name.toLowerCase())
+      ),
+    ];
+    const existingHookTitles = new Set(
+      continuityLedger.map((h) => h.title.toLowerCase())
+    );
+    const mergedLedger = [
+      ...continuityLedger,
+      ...boot.continuityLedger.filter(
+        (h) => !existingHookTitles.has(h.title.toLowerCase())
+      ),
+    ];
+    setStructuredEntities(mergedEntities);
+    setContinuityLedger(mergedLedger);
+    showNotice(
+      `Đã tách thêm ${mergedEntities.length - structuredEntities.length} thực thể và ${mergedLedger.length - continuityLedger.length} mục sổ cái (0 token). Bấm Lưu để ghi DB.`
+    );
   };
 
   const handleSyncMemory = async () => {
@@ -168,21 +234,12 @@ export function StudioBibleWorkspace({
           </h2>
           <div className="flex flex-wrap gap-2">
             <button
-              type="button"
-              onClick={() => void handleLoadPreview()}
-              disabled={busy}
-              className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-3 py-1.5 text-ink hover:bg-surface cursor-pointer"
-            >
-              <Eye className="h-3.5 w-3.5" />
-              <span>Xem trước ngữ cảnh</span>
-            </button>
-            <button
               type="submit"
               disabled={busy || !dbConnected}
               className="inline-flex items-center gap-1.5 rounded bg-accent px-3.5 py-1.5 font-medium text-accent-contrast hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
               <Save className="h-3.5 w-3.5" />
-              <span>Lưu Bible</span>
+              <span>Lưu toàn bộ Bible</span>
             </button>
           </div>
         </div>
@@ -261,25 +318,34 @@ export function StudioBibleWorkspace({
         </div>
       </form>
 
-      {contextPreview && (
-        <section className="rounded-lg border border-hairline bg-elevated/60 p-4">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="font-medium text-ink">
-              Ước lượng gói Prompt kế tiếp: ~{contextPreview.estimatedTokens.toLocaleString("vi-VN")} tokens
-            </span>
-            <button
-              type="button"
-              onClick={() => setContextPreview(null)}
-              className="text-muted hover:text-ink cursor-pointer"
-            >
-              Đóng
-            </button>
-          </div>
-          <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap rounded border border-hairline bg-page p-3 font-mono text-[11px] text-muted">
-            {contextPreview.promptPreview}
-          </pre>
-        </section>
-      )}
+      <StudioContextPackerCard novelSlug={novelSlug} dbConnected={dbConnected} />
+
+      <StudioEntitiesCard
+        entities={structuredEntities}
+        pronouns={pronounMatrix}
+        busy={busy}
+        dbConnected={dbConnected}
+        onChangeEntities={setStructuredEntities}
+        onChangePronouns={setPronounMatrix}
+        onBootstrapFromText={handleBootstrapFromText}
+        onSave={() => void persistBible()}
+      />
+
+      <StudioLedgerCard
+        items={continuityLedger}
+        busy={busy}
+        dbConnected={dbConnected}
+        onChange={setContinuityLedger}
+        onSave={() => void persistBible()}
+      />
+
+      <StudioStylePackCard
+        stylePack={stylePack}
+        busy={busy}
+        dbConnected={dbConnected}
+        onChange={setStylePack}
+        onSave={() => void persistBible()}
+      />
 
       {/* Chapter Summaries & Sync Memory */}
       <section className="space-y-4 rounded-lg border border-hairline bg-elevated/60 p-4 sm:p-5">

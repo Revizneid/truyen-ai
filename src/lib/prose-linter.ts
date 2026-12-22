@@ -1,4 +1,10 @@
-import type { LintIssue, LintRuleId, ProseLintConfig } from "../types/novel.ts";
+import type {
+  LintIssue,
+  LintRuleId,
+  ProseLintConfig,
+  StructuredEntity,
+  StylePack,
+} from "../types/novel.ts";
 
 export const DEFAULT_VIETNAMESE_AI_CLICHES = [
   "một cảm giác khó tả",
@@ -70,6 +76,7 @@ function clipSnippet(text: string, maxLen = 90): string {
 export function extractCanonicalTerms(input: {
   loreGlossary?: string | null;
   characters?: string | null;
+  structuredEntities?: StructuredEntity[] | null;
 }): string[] {
   const terms = new Map<string, string>();
   const addTerm = (raw: string) => {
@@ -84,6 +91,15 @@ export function extractCanonicalTerms(input: {
       terms.set(key, clean);
     }
   };
+
+  if (Array.isArray(input.structuredEntities)) {
+    for (const entity of input.structuredEntities) {
+      if (entity?.name) addTerm(entity.name);
+      if (Array.isArray(entity?.aliases)) {
+        for (const alias of entity.aliases) addTerm(alias);
+      }
+    }
+  }
 
   if (input.loreGlossary?.trim()) {
     for (const line of input.loreGlossary.split(/\r?\n/)) {
@@ -329,6 +345,8 @@ export function lintVietnameseProse(input: {
   paragraphs: string[];
   loreGlossary?: string | null;
   characters?: string | null;
+  structuredEntities?: StructuredEntity[] | null;
+  stylePack?: StylePack | null;
   config?: ProseLintConfig | null;
 }): LintIssue[] {
   const disabled = new Set<LintRuleId>(input.config?.disabledRules ?? []);
@@ -350,11 +368,16 @@ export function lintVietnameseProse(input: {
     const terms = extractCanonicalTerms({
       loreGlossary: input.loreGlossary,
       characters: input.characters,
+      structuredEntities: input.structuredEntities,
     });
     issues.push(...checkGlossaryMismatches(indexedParagraphs, terms));
   }
   if (!disabled.has("ai-cliche")) {
-    issues.push(...checkAiCliches(indexedParagraphs, input.config?.customCliches ?? []));
+    const mergedCliches = [
+      ...(input.config?.customCliches ?? []),
+      ...(input.stylePack?.bannedPhrases ?? []),
+    ];
+    issues.push(...checkAiCliches(indexedParagraphs, mergedCliches));
   }
 
   return issues.sort((a, b) => a.paragraphIndex - b.paragraphIndex);

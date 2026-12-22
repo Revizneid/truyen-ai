@@ -65,6 +65,8 @@ export async function POST(req: Request) {
       sceneBeats?: SceneBeat[];
       mustIncludeHooks?: string;
       continuityNotes?: string;
+      pinnedContextIds?: string[];
+      excludedContextIds?: string[];
       status?: BlueprintStatus;
     };
 
@@ -102,6 +104,8 @@ export async function POST(req: Request) {
       sceneBeats: Array.isArray(body.sceneBeats) ? body.sceneBeats : [],
       mustIncludeHooks: body.mustIncludeHooks,
       continuityNotes: body.continuityNotes,
+      ...(Array.isArray(body.pinnedContextIds) ? { pinnedContextIds: body.pinnedContextIds } : {}),
+      ...(Array.isArray(body.excludedContextIds) ? { excludedContextIds: body.excludedContextIds } : {}),
       status,
     });
     return NextResponse.json({ ok: true, blueprint });
@@ -131,6 +135,8 @@ export async function PATCH(req: Request) {
       sceneBeats?: SceneBeat[];
       mustIncludeHooks?: string;
       continuityNotes?: string;
+      pinnedContextIds?: string[];
+      excludedContextIds?: string[];
       status?: BlueprintStatus;
     };
     const novelSlug = body.novelSlug?.trim();
@@ -152,6 +158,8 @@ export async function PATCH(req: Request) {
       sceneBeats: Array.isArray(body.sceneBeats) ? body.sceneBeats : [],
       mustIncludeHooks: body.mustIncludeHooks,
       continuityNotes: body.continuityNotes,
+      ...(Array.isArray(body.pinnedContextIds) ? { pinnedContextIds: body.pinnedContextIds } : {}),
+      ...(Array.isArray(body.excludedContextIds) ? { excludedContextIds: body.excludedContextIds } : {}),
       status,
     });
     return NextResponse.json({ ok: true, blueprint });

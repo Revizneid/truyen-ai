@@ -134,5 +134,25 @@ describe("Vietnamese prose linter (0-token)", () => {
     });
     assert.deepEqual(muted, []);
   });
+
+  it("reads canonical terms from structuredEntities and bannedPhrases from stylePack", () => {
+    const issues = lintVietnameseProse({
+      paragraphs: [
+        "Tue Minh khẽ gật đầu giữa biển người với nụ cười nửa miệng quen thuộc.",
+      ],
+      structuredEntities: [
+        { id: "tue-minh", name: "Tuệ Minh", status: "active" },
+      ],
+      stylePack: {
+        exemplars: [],
+        bannedPhrases: ["nụ cười nửa miệng"],
+        characterVoices: [],
+      },
+      config: { disabledRules: ["repeated-phrase", "repeated-opening"] },
+    });
+
+    assert.equal(issues.some((i) => i.ruleId === "glossary-mismatch"), true);
+    assert.equal(issues.some((i) => i.ruleId === "ai-cliche" && i.severity === "warning"), true);
+  });
 });
 

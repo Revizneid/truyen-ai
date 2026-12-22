@@ -9,7 +9,7 @@ import type {
 } from "../types/novel.ts";
 import { formatBlueprintForWriterPrompt } from "./studio.ts";
 
-export const CURRENT_PROMPT_VERSION = "v1.1";
+export const CURRENT_PROMPT_VERSION = "v2.0";
 export const LEGACY_PROMPT_VERSION = "v1";
 export const DEFAULT_WORD_COUNT_TOLERANCE_RATIO = 0.1;
 
