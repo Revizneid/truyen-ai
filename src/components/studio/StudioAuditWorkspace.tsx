@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   CheckCircle2,
+  Edit3,
   ExternalLink,
   History,
   ShieldCheck,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import { apiFetch, formatApiErrorMessage } from "@/lib/api-fetch";
 import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
+import { StudioAuditFixDrawer } from "@/components/studio/StudioAuditFixDrawer";
 import { useStudioToast } from "@/components/studio/StudioToastProvider";
 import {
   AUDIT_CATEGORY_LABELS,
@@ -24,6 +26,7 @@ import type {
   CriticSeverity,
   FactoryProvider,
   StoryArc,
+  StoryAuditIssue,
   StoryAuditRun,
 } from "@/types/novel";
 
@@ -75,6 +78,11 @@ export function StudioAuditWorkspace({
   const [includeSeams, setIncludeSeams] = useState(true);
   const [busy, setBusy] = useState(false);
   const [confirmDeepOpen, setConfirmDeepOpen] = useState(false);
+  const [fixTarget, setFixTarget] = useState<{
+    runId: number;
+    issue: StoryAuditIssue;
+    chapterNumber: number;
+  } | null>(null);
 
   // Filters
   const [severityFilter, setSeverityFilter] = useState<"all" | CriticSeverity>("all");
@@ -402,6 +410,23 @@ export function StudioAuditWorkspace({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {issue.chapterNumbers.slice(0, 2).map((chNum) => (
+                          <button
+                            key={chNum}
+                            type="button"
+                            onClick={() =>
+                              setFixTarget({
+                                runId: activeRun.id,
+                                issue,
+                                chapterNumber: chNum,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-accent/40 bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-ink hover:bg-accent/20 cursor-pointer"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            <span>Sửa Ch.{chNum} (AI/Tay)</span>
+                          </button>
+                        ))}
                         {issue.chapterNumbers[0] && (
                           <Link
                             href={`/truyen/${encodeURIComponent(novelSlug)}/${issue.chapterNumbers[0]}`}
@@ -513,6 +538,25 @@ export function StudioAuditWorkspace({
             </table>
           </div>
         </section>
+      )}
+
+      {fixTarget && (
+        <StudioAuditFixDrawer
+          key={`${fixTarget.runId}-${fixTarget.issue.id}-${fixTarget.chapterNumber}`}
+          novelSlug={novelSlug}
+          runId={fixTarget.runId}
+          issue={fixTarget.issue}
+          initialChapter={fixTarget.chapterNumber}
+          provider={provider}
+          onClose={() => setFixTarget(null)}
+          onSaved={(updatedRun) => {
+            if (updatedRun) {
+              setRuns((prev) =>
+                prev.map((r) => (r.id === updatedRun.id ? updatedRun : r))
+              );
+            }
+          }}
+        />
       )}
 
       <ConfirmDialog

@@ -717,3 +717,224 @@ export function computeAuditScoreFromIssues(issues: StoryAuditIssue[]): number {
   return Math.max(0, Math.min(100, score));
 }
 
+const VI_STOPWORDS = new Set([
+  "nhung", "cung", "trong", "duoc", "khong", "nhu", "voi", "cua", "cho", "khi",
+  "den", "nay", "kia", "mot", "hai", "cac", "nhieu", "hon", "lai", "rat", "sau",
+  "truoc", "tu", "va", "la", "da", "se", "co", "ma", "thi", "o", "bi", "tai",
+  "chuong", "tinh", "tiet", "nhan", "vat", "viec", "su", "diem", "cach", "doan",
+  "nen", "can", "phai", "theo", "bang", "tren", "duoi", "ve", "ra", "vao", "len",
+  "xuong", "di", "tao", "lam", "van", "moi", "cu", "nhu", "the", "hay", "hoac",
+]);
+
+/**
+ * Ranks chapter paragraphs by keyword overlap with an audit issue's evidence/message
+ * so the editor can jump straight to the most relevant passages (0 LLM calls).
+ */
+export function findRelevantParagraphIndices(
+  paragraphs: string[],
+  evidence: string,
+  message = "",
+  maxResults = 5
+): number[] {
+  const combined = stripDiacritics(
+    normalizeNfc(`${evidence} ${message}`)
+  ).toLowerCase();
+  const tokens = Array.from(
+    new Set(
+      combined
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 3 && !VI_STOPWORDS.has(w))
+    )
+  );
+  if (tokens.length === 0 || paragraphs.length === 0) return [];
+
+  // Bonus for matching multi-word quoted fragments or proper-noun phrases inside evidence
+  const cleanEvidence = stripDiacritics(normalizeNfc(evidence)).toLowerCase().trim();
+  const scored: Array<{ index: number; score: number }> = [];
+
+  for (let i = 0; i < paragraphs.length; i++) {
+    const raw = normalizeNfc(paragraphs[i] ?? "").trim();
+    if (!raw || /^#{1,3}\s*\d+/.test(raw) || /^\d{1,2}$/.test(raw)) continue;
+    const stripped = stripDiacritics(raw).toLowerCase();
+    let score = 0;
+
+    if (cleanEvidence.length >= 16 && cleanEvidence.length <= 180 && stripped.includes(cleanEvidence)) {
+      score += 10;
+    }
+
+    let hitCount = 0;
+    for (const token of tokens) {
+      if (stripped.includes(token)) {
+        hitCount += 1;
+        score += token.length >= 6 ? 2 : 1;
+      }
+    }
+    if (hitCount >= 2 || score >= 4) {
+      scored.push({ index: i, score });
+    }
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, Math.max(1, maxResults))
+    .map((item) => item.index);
+}
+
+export interface AuditFixReplacement {
+  paragraphIndex: number; // 1-indexed matching editor display
+  newText: string;
+}
+
+export interface AuditFixProposal {
+  explanation: string;
+  replacements: AuditFixReplacement[];
+}
+
+/**
+ * Builds a surgical LLM prompt that returns ONLY modified paragraphs as JSON
+ * instead of rewriting an entire published chapter.
+ */
+export function buildAuditFixPrompt(input: {
+  novelTitle: string;
+  chapterNumber: number;
+  chapterTitle: string;
+  paragraphs: string[];
+  issue: Pick<
+    StoryAuditIssue,
+    "category" | "severity" | "chapterNumbers" | "evidence" | "message" | "suggestion"
+  >;
+  userInstruction?: string;
+  bible?: StoryBible | null;
+  neighborSummaries?: Array<{ chapterNumber: number; summary: string; keyEvents?: string }>;
+  focusParagraphIndices?: number[];
+}): string {
+  const focusSet = new Set(input.focusParagraphIndices ?? []);
+  // Limit context length cleanly for long chapters while preserving focused paragraphs + neighbors
+  const includeAll = input.paragraphs.length <= 80;
+  const chosenIndices: number[] = [];
+  if (includeAll) {
+    for (let i = 0; i < input.paragraphs.length; i++) chosenIndices.push(i);
+  } else {
+    const keep = new Set<number>();
+    for (let i = 0; i < Math.min(8, input.paragraphs.length); i++) keep.add(i);
+    for (const idx of focusSet) {
+      for (let d = -2; d <= 2; d++) {
+        const target = idx + d;
+        if (target >= 0 && target < input.paragraphs.length) keep.add(target);
+      }
+    }
+    if (keep.size < 20) {
+      for (let i = Math.max(0, input.paragraphs.length - 10); i < input.paragraphs.length; i++) {
+        keep.add(i);
+      }
+    }
+    chosenIndices.push(...Array.from(keep).sort((a, b) => a - b));
+  }
+
+  const numberedBody = chosenIndices
+    .map((idx) => {
+      const marker = focusSet.has(idx) ? " [ƯU TIÊN]" : "";
+      return `[Đoạn ${idx + 1}]${marker} ${input.paragraphs[idx].trim()}`;
+    })
+    .join("\n\n");
+
+  const sections: string[] = [
+    `Bạn là biên tập viên cao cấp sửa lỗi mạch truyện & logic cho tiểu thuyết tiếng Việt "${input.novelTitle}".`,
+    `Nhiệm vụ: CHỈ sửa đúng các đoạn văn cần thiết trong **Chương ${input.chapterNumber}: ${input.chapterTitle}** để khắc phục lỗi logic dưới đây. Giữ nguyên văn phong, xưng hô và KHÔNG làm mất mạch các đoạn xung quanh.`,
+    `## Vấn đề cần sửa\n- Loại lỗi: ${AUDIT_CATEGORY_LABELS[input.issue.category] ?? input.issue.category}\n- Mức độ: ${input.issue.severity}\n- Các chương liên quan: ${input.issue.chapterNumbers.join(", ")}\n- Mô tả: ${input.issue.message}\n${input.issue.evidence ? `- Dẫn chứng: ${input.issue.evidence}\n` : ""}${input.issue.suggestion ? `- Gợi ý gốc: ${input.issue.suggestion}\n` : ""}${input.userInstruction?.trim() ? `- Chỉ dẫn bổ sung của tác giả (ƯU TIÊN CAO NHẤT): ${input.userInstruction.trim()}` : ""}`,
+  ];
+
+  if (input.neighborSummaries && input.neighborSummaries.length > 0) {
+    sections.push(
+      `## Ngữ cảnh các chương liên quan\n${input.neighborSummaries
+        .map(
+          (s) =>
+            `- Chương ${s.chapterNumber}: ${s.summary}${s.keyEvents ? ` [Sự kiện: ${s.keyEvents}]` : ""}`
+        )
+        .join("\n")}`
+    );
+  }
+
+  if (input.bible) {
+    const pronounLines = (input.bible.pronounMatrix ?? [])
+      .slice(0, 15)
+      .map((p) => `  - ${p.from} ↔ ${p.to}: gọi "${p.callAs}", xưng "${p.selfAs}"`);
+    const parts = [
+      input.bible.worldRules?.trim() && `- Quy tắc thế giới: ${input.bible.worldRules.trim()}`,
+      input.bible.styleGuide?.trim() && `- Văn phong chuẩn: ${input.bible.styleGuide.trim()}`,
+      pronounLines.length > 0 && `- Ma trận xưng hô:\n${pronounLines.join("\n")}`,
+    ].filter(Boolean);
+    if (parts.length > 0) {
+      sections.push(`## Hồ sơ chuẩn cần giữ đúng\n${parts.join("\n")}`);
+    }
+  }
+
+  sections.push(`## Các đoạn văn của Chương ${input.chapterNumber}\n${numberedBody}`);
+
+  sections.push(
+    `Trả về DUY NHẤT JSON hợp lệ (KHÔNG giải thích ngoài JSON):\n{\n  "explanation": "Giải thích ngắn 1-2 câu về thay đổi đã thực hiện.",\n  "replacements": [\n    {\n      "paragraphIndex": 5,\n      "newText": "Nội dung đoạn văn sau khi sửa (chỉ văn xuôi, KHÔNG kèm nhãn [Đoạn 5])."\n    }\n  ]\n}\nLưu ý: CHỈ đưa vào "replacements" những đoạn THỰC SỰ cần sửa (thường 1–6 đoạn). Giữ chính xác số "paragraphIndex" theo danh sách trên.`
+  );
+
+  return sections.join("\n\n");
+}
+
+export function parseAuditFixOutput(rawText: string): AuditFixProposal | null {
+  try {
+    const parsed = JSON.parse(stripJsonFence(rawText)) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return null;
+
+    const rawReplacements = Array.isArray(parsed.replacements)
+      ? parsed.replacements
+      : [];
+    const seen = new Set<number>();
+    const replacements: AuditFixReplacement[] = rawReplacements
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+      .map((item) => {
+        const idx = Math.floor(Number(item.paragraphIndex));
+        const newText =
+          typeof item.newText === "string"
+            ? item.newText.replace(/^\[Đoạn\s+\d+\]\s*/i, "").trim()
+            : "";
+        return { paragraphIndex: idx, newText };
+      })
+      .filter((item) => {
+        if (!Number.isInteger(item.paragraphIndex) || item.paragraphIndex <= 0) return false;
+        if (!item.newText || seen.has(item.paragraphIndex)) return false;
+        seen.add(item.paragraphIndex);
+        return true;
+      })
+      .slice(0, 20)
+      .sort((a, b) => a.paragraphIndex - b.paragraphIndex);
+
+    const explanation =
+      typeof parsed.explanation === "string" && parsed.explanation.trim()
+        ? parsed.explanation.trim()
+        : replacements.length > 0
+          ? `Đề xuất chỉnh sửa ${replacements.length} đoạn văn.`
+          : "Không cần thay đổi đoạn nào.";
+
+    return { explanation, replacements };
+  } catch {
+    return null;
+  }
+}
+
+export function applyParagraphReplacements(
+  paragraphs: string[],
+  replacements: AuditFixReplacement[]
+): { nextParagraphs: string[]; appliedCount: number } {
+  const nextParagraphs = [...paragraphs];
+  let appliedCount = 0;
+  for (const rep of replacements) {
+    const idx = rep.paragraphIndex - 1;
+    if (idx < 0 || idx >= nextParagraphs.length) continue;
+    const trimmed = rep.newText.trim();
+    if (!trimmed) continue;
+    if (nextParagraphs[idx].trim() !== trimmed) {
+      nextParagraphs[idx] = trimmed;
+      appliedCount += 1;
+    }
+  }
+  return { nextParagraphs, appliedCount };
+}
+

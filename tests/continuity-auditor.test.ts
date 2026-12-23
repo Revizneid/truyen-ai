@@ -1,8 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  applyParagraphReplacements,
+  buildAuditFixPrompt,
   buildDeepContinuityAuditPrompt,
   computeAuditScoreFromIssues,
+  findRelevantParagraphIndices,
+  parseAuditFixOutput,
   parseDeepContinuityAuditOutput,
   runStaticContinuityAudit,
 } from "../src/lib/continuity-auditor.ts";
@@ -201,6 +205,56 @@ describe("Story Continuity Auditor (2-tier)", () => {
     assert.ok(criticPrompt.includes("DECEASED"));
     assert.ok(criticPrompt.includes("Ma trận xưng hô bắt buộc"));
     assert.ok(criticPrompt.includes("Vết sẹo cổ"));
+  });
+
+  it("matches relevant paragraphs and applies surgical AI fix replacements safely", () => {
+    const paragraphs = [
+      "Mở đầu buổi sáng trên đỉnh Thanh Vân, sương mù còn giăng kín lối đá.",
+      "Đạo Huyền Chân Nhân nhắc lại quyết định dời lịch Thất Mạch Hội Võ sớm mười năm.",
+      "Điền Bất Dịch quay sang dặn dò đệ tử chuẩn bị cho kỳ tỉ thí nội bộ sắp tới.",
+      "Trương Tiểu Phàm lặng lẽ bước ra sau bếp củi nhóm lửa.",
+    ];
+
+    const matched = findRelevantParagraphIndices(
+      paragraphs,
+      "Chương 8 lặp lại thông báo dời lịch Thất Mạch Hội Võ sớm mười năm của Đạo Huyền Chân Nhân."
+    );
+    assert.equal(matched[0], 1);
+
+    const fixPrompt = buildAuditFixPrompt({
+      novelTitle: "Tru Tiên Test",
+      chapterNumber: 8,
+      chapterTitle: "Tỉ thí nội bộ",
+      paragraphs,
+      issue: {
+        category: "timeline_conflict",
+        severity: "medium",
+        chapterNumbers: [7, 8],
+        evidence: "Lặp lại thông báo dời lịch Thất Mạch Hội Võ.",
+        message: "Trùng thông báo từ Chương 7.",
+        suggestion: "Tinh chỉnh lại đoạn 2 để tập trung vào tỉ thí nội bộ.",
+      },
+      focusParagraphIndices: matched,
+    });
+    assert.ok(fixPrompt.includes("[Đoạn 2] [ƯU TIÊN]"));
+    assert.ok(fixPrompt.includes("Tinh chỉnh lại đoạn 2"));
+
+    const parsed = parseAuditFixOutput(
+      '```json\n{"explanation": "Cắt lặp thông báo dời lịch.", "replacements": [{"paragraphIndex": 2, "newText": "[Đoạn 2] Không khí chuẩn bị tại Đại Trúc Phong trở nên căng thẳng hơn trước ngày tỉ thí."}, {"paragraphIndex": 2, "newText": "Duplicate ignored"}]}\n```'
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.replacements.length, 1);
+    assert.equal(parsed.replacements[0].paragraphIndex, 2);
+    assert.ok(!parsed.replacements[0].newText.startsWith("[Đoạn"));
+
+    const applied = applyParagraphReplacements(paragraphs, parsed.replacements);
+    assert.equal(applied.appliedCount, 1);
+    assert.equal(applied.nextParagraphs[0], paragraphs[0]);
+    assert.equal(
+      applied.nextParagraphs[1],
+      "Không khí chuẩn bị tại Đại Trúc Phong trở nên căng thẳng hơn trước ngày tỉ thí."
+    );
+    assert.equal(applied.nextParagraphs[2], paragraphs[2]);
   });
 });
 
