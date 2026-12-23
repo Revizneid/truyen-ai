@@ -1,8 +1,13 @@
 import type {
   AuditIssueCategory,
+  AuditLens,
   Chapter,
   ChapterSummary,
   CriticSeverity,
+  EditorialLetter,
+  EditorialProposal,
+  EditorialScorecard,
+  EditorialVerdict,
   StoryArc,
   StoryAuditIssue,
   StoryBible,
@@ -27,7 +32,71 @@ const VALID_AUDIT_CATEGORIES = new Set<AuditIssueCategory>([
   "glossary_mismatch",
   "missing_memory",
   "structure_gap",
+  "pacing_drag",
+  "weak_stakes",
+  "flat_dialogue",
+  "exposition_dump",
+  "weak_hook",
+  "subplot_imbalance",
+  "power_creep",
 ]);
+
+const VALID_VERDICTS = new Set<EditorialVerdict>([
+  "publish_ready",
+  "minor_revision",
+  "major_revision",
+  "structural_rewrite",
+]);
+
+export const AUDIT_LENS_META: Record<
+  AuditLens,
+  { label: string; shortLabel: string; description: string }
+> = {
+  full_editor: {
+    label: "Biên tập viên NXB (Toàn diện)",
+    shortLabel: "Toàn diện NXB",
+    description:
+      "Thư biên tập đầy đủ: chấm 6 trục, phản biện cốt truyện, kiểm toán logic, rủi ro độc giả bỏ đọc và đề xuất nhiều phương án sửa.",
+  },
+  continuity: {
+    label: "Kiểm toán Logic & Nhất quán",
+    shortLabel: "Logic & Nhất quán",
+    description:
+      "Tập trung soi mâu thuẫn tình tiết, thời gian, nhân vật chết/rời đi, vật chứng, vị trí và xưng hô.",
+  },
+  developmental: {
+    label: "Phản biện Tổng biên tập (Cốt truyện & Nhịp)",
+    shortLabel: "Phản biện Cốt truyện",
+    description:
+      "Tập trung mổ xẻ nhịp độ, xung đột/cái giá, tâm lý nhân vật, đối thoại, thuyết minh thừa và sức hút giữ chân độc giả.",
+  },
+};
+
+export const EDITORIAL_VERDICT_LABELS: Record<EditorialVerdict, string> = {
+  publish_ready: "Sẵn sàng xuất bản",
+  minor_revision: "Chỉnh sửa nhẹ",
+  major_revision: "Biên tập sâu",
+  structural_rewrite: "Tái cấu trúc",
+};
+
+export const EDITORIAL_FIX_PRESETS: readonly { label: string; instruction: string }[] = [
+  {
+    label: "Sửa tối giản giữ nhịp",
+    instruction: "Sửa gọn gàng đúng lỗi được nêu, giữ nguyên nhịp kể và tối đa câu chữ gốc.",
+  },
+  {
+    label: "Đẩy xung đột & tâm lý",
+    instruction: "Tăng độ căng thẳng, khắc sâu xung đột nội tâm và hành động thay vì kể trực tiếp cảm xúc.",
+  },
+  {
+    label: "Cắt lặp, súc tích hơn",
+    instruction: "Lược bỏ thông tin lặp lại từ chương trước, cô đọng câu văn để đẩy nhịp truyện tiến lên.",
+  },
+  {
+    label: "Tăng hook cuối cảnh",
+    instruction: "Tinh chỉnh câu kết cảnh tạo dư âm hoặc câu hỏi bỏ ngỏ mạnh để giữ chân độc giả.",
+  },
+] as const;
 
 const VALID_SEVERITIES = new Set<CriticSeverity>(["high", "medium", "low"]);
 
@@ -95,6 +164,13 @@ export const AUDIT_CATEGORY_LABELS: Record<AuditIssueCategory, string> = {
   glossary_mismatch: "Sai dấu / hoa thường Glossary",
   missing_memory: "Thiếu / lỗi tóm tắt chương",
   structure_gap: "Lỗi cấu trúc dải chương",
+  pacing_drag: "Nhịp chậm / lặp chức năng cảnh",
+  weak_stakes: "Xung đột / cái giá chưa đủ nặng",
+  flat_dialogue: "Đối thoại khô / thiếu hàm ý",
+  exposition_dump: "Thuyết minh dài (kể thay vì tả)",
+  weak_hook: "Hook mở/kết chương yếu",
+  subplot_imbalance: "Tuyến phụ lệch nhịp",
+  power_creep: "Tăng sức mạnh quá gấp",
 };
 
 function normalizeNfc(text: string): string {
@@ -521,12 +597,14 @@ export function runStaticContinuityAudit(input: StaticAuditInput): StaticAuditRe
 }
 
 /**
- * Builds a compact timeline-level LLM audit prompt for cross-chapter logic review.
+ * Builds a senior publishing-house editor audit prompt for cross-chapter critique,
+ * editorial letter, scorecard, and multi-option actionable revision proposals.
  */
 export function buildDeepContinuityAuditPrompt(input: {
   novelTitle: string;
   startChapter: number;
   endChapter: number;
+  lens?: AuditLens;
   bible: StoryBible | null;
   arcs: StoryArc[];
   summaries: ChapterSummary[];
@@ -535,9 +613,37 @@ export function buildDeepContinuityAuditPrompt(input: {
 }): string {
   const start = input.startChapter;
   const end = input.endChapter;
+  const lens: AuditLens = input.lens ?? "full_editor";
+
+  const focusBlock =
+    lens === "continuity"
+      ? `Trọng tâm kiểm toán (Logic & Nhất quán):
+1. plot_contradiction: Tình tiết trước sau đá nhau, sự kiện tự phủ định.
+2. timeline_conflict: Thứ tự thời gian, ngày đêm, tuổi tác hoặc tiến trình bị lệch.
+3. dead_character: Nhân vật đã chết/rời đi đột ngột xuất hiện lại không giải thích.
+4. item_injury_drift: Vật chứng, đồ vật hoặc vết thương tự biến mất/đổi chỗ vô lý.
+5. location_jump: Nhân vật dịch chuyển địa điểm vô lý giữa các chương.
+6. pronoun_drift: Lệch xưng hô so với ma trận xưng hô.
+7. chapter_seam: Đứt mạch rõ rệt giữa kết Chương N và mở Chương N+1.
+8. stale_hook: Nút thắt quan trọng mở trong dải nhưng bị bỏ quên.`
+      : lens === "developmental"
+        ? `Trọng tâm phản biện Tổng biên tập (Cốt truyện, Nhịp độ & Độc giả):
+1. pacing_drag: Chương/cụm chương lê thê, lặp chức năng cảnh, không đẩy được trạng thái truyện tiến lên.
+2. weak_stakes: Xung đột hời hợt, phản diện thiếu sức ép, cái giá phải trả của nhân vật chưa đủ nặng.
+3. character_ooc: Động cơ lỏng lẻo, tâm lý thiếu bước chuyển, tính cách/vai vế không nhất quán.
+4. flat_dialogue: Đối thoại nhạt, giống nhau, nói thẳng thay vì có hàm ý.
+5. exposition_dump: Giải thích cơ chế/lịch sử dài dòng thay vì thể hiện qua hành động.
+6. weak_hook: Mở đầu chậm hoặc cuối chương thiếu lực kéo khiến độc giả bỏ đọc.
+7. subplot_imbalance: Tuyến phụ lấn át tuyến chính hoặc nhân vật phụ biến mất quá lâu.
+8. power_creep: Nhân vật tăng sức mạnh hoặc lộ bí mật quá gấp thiếu trả giá.`
+        : `Trọng tâm Biên tập Toàn diện Nhà xuất bản (CẢ Logic/Nhất quán LẪN Phản biện Văn học & Thương mại):
+- Nhất quán: plot_contradiction, timeline_conflict, dead_character, item_injury_drift, location_jump, pronoun_drift, chapter_seam, stale_hook.
+- Biên tập phát triển & giữ độc giả: pacing_drag, weak_stakes, character_ooc, flat_dialogue, exposition_dump, weak_hook, subplot_imbalance, power_creep.
+Hãy thẳng thắn, sắc sảo, không khen sáo rỗng, phản biện như một Biên tập viên kỳ cựu chịu trách nhiệm trước Hội đồng xuất bản — nhưng luôn đưa ra phương án sửa cụ thể và giữ lại "linh hồn" tác phẩm.`;
+
   const sections: string[] = [
-    `Bạn là Tổng biên tập Kiểm soát Mạch truyện & Logic (Story Continuity Auditor) cho tiểu thuyết tiếng Việt "${input.novelTitle}".`,
-    `Nhiệm vụ: rà soát TOÀN DIỆN dải Chương ${start} → Chương ${end} để phát hiện các mâu thuẫn xuyên chương về:\n1. plot_contradiction: Tình tiết trước sau đá nhau, sự kiện tự phủ định.\n2. timeline_conflict: Thứ tự thời gian, ngày đêm, tuổi tác hoặc tiến trình bị lệch.\n3. dead_character: Nhân vật đã chết/rời đi đột ngột xuất hiện lại không giải thích.\n4. item_injury_drift: Vật chứng, đồ vật hoặc vết thương tự biến mất/đổi chỗ vô lý.\n5. location_jump: Nhân vật dịch chuyển địa điểm vô lý giữa các chương.\n6. character_ooc: Tính cách, động cơ hoặc vai vế nhân vật đổi đột ngột.\n7. pronoun_drift: Lệch xưng hô so với ma trận xưng hô.\n8. chapter_seam: Đứt mạch rõ rệt giữa kết Chương N và mở Chương N+1.\n9. stale_hook: Nút thắt quan trọng mở trong dải nhưng bị bỏ quên.`,
+    `Bạn là **Tổng biên tập cao cấp của một Nhà xuất bản văn học & tiểu thuyết mạng chuyên nghiệp**, đang thực hiện thẩm định bản thảo **"${input.novelTitle}"** (dải Chương ${start} → Chương ${end}).`,
+    focusBlock,
   ];
 
   if (input.bible) {
@@ -635,25 +741,96 @@ export function buildDeepContinuityAuditPrompt(input: {
   }
 
   sections.push(
-    `Trả về DUY NHẤT JSON hợp lệ (KHÔNG giải thích ngoài JSON):\n{\n  "overallScore": 82,\n  "summary": "Nhận xét tổng quan 2-3 câu về độ chặt chẽ logic của dải chương.",\n  "issues": [\n    {\n      "category": "plot_contradiction",\n      "severity": "high",\n      "chapterNumbers": [12, 18],\n      "evidence": "Trích dẫn/dẫn chứng cụ thể từ 2 chương",\n      "message": "Mô tả rõ điểm mâu thuẫn logic...",\n      "suggestion": "Hướng sửa cụ thể..."\n    }\n  ]\n}\nLưu ý: CHỈ báo lỗi có bằng chứng rõ ràng từ dữ liệu đã cấp (không bịa). Tối đa 20 lỗi.`
+    `Trả về DUY NHẤT JSON hợp lệ (KHÔNG giải thích ngoài JSON) theo cấu trúc Thư Biên Tập (Editorial Letter) sau:
+{
+  "overallScore": 82,
+  "verdict": "minor_revision",
+  "summary": "Tóm tắt sắc nét 2-3 câu về chất lượng bản thảo trong dải chương này.",
+  "editorialMemo": "Thư biên tập thẳng thắn 4-6 câu như Tổng biên tập gửi tác giả: nhận định tổng thể, trục yếu nhất cần ưu tiên xử lý trước khi xuất bản, và định hướng chỉnh sửa.",
+  "scorecard": {
+    "logic": 86,
+    "pacing": 78,
+    "character": 84,
+    "stakes": 75,
+    "prose": 80,
+    "retention": 77
+  },
+  "strengths": [
+    "Điểm sáng cần giữ nguyên khi biên tập (1 câu cụ thể)."
+  ],
+  "readerDropRisks": [
+    "Ch.14–19: nguy cơ độc giả mất kiên nhẫn vì..."
+  ],
+  "proposals": [
+    {
+      "priority": "high",
+      "title": "Tên đề xuất biên tập cấp cao (vd: Gộp thông báo dời lịch Ch.7–8)",
+      "rationale": "Lý do biên tập & tác động tới trải nghiệm đọc",
+      "actionPlan": "Các bước chỉnh sửa cụ thể cho tác giả/AI",
+      "chapterNumbers": [7, 8]
+    }
+  ],
+  "issues": [
+    {
+      "category": "pacing_drag",
+      "severity": "medium",
+      "chapterNumbers": [7, 8],
+      "evidence": "Dẫn chứng cụ thể từ các chương đã cấp",
+      "message": "Mô tả trực diện lỗi / điểm yếu...",
+      "rationale": "Vì sao điều này làm yếu mạch truyện hoặc trải nghiệm độc giả?",
+      "suggestion": "Gợi ý sửa chính tốt nhất...",
+      "options": [
+        "Phương án nhẹ (giữ nhịp): ...",
+        "Phương án cân bằng (nâng cao): ...",
+        "Phương án táo bạo (tái cấu trúc cảnh): ..."
+      ]
+    }
+  ]
+}
+Quy tắc bắt buộc:
+- "verdict" chỉ nhận: "publish_ready" | "minor_revision" | "major_revision" | "structural_rewrite".
+- Mọi điểm trong "scorecard" là số nguyên 0–100.
+- CHỈ phản biện dựa trên bằng chứng từ dữ liệu đã cấp (không bịa tình tiết không có).
+- "strengths" 2–4 mục, "readerDropRisks" 1–4 mục, "proposals" 2–5 đề xuất thực chiến, "issues" tối đa 18 lỗi.`
   );
 
   return sections.join("\n\n");
 }
 
+function clampScore(value: unknown, fallback = 78): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+function cleanStringList(raw: unknown, maxLen: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => (typeof item === "string" ? item.trim() : ""))
+    .filter(Boolean)
+    .slice(0, maxLen);
+}
+
+function cleanChapterNumbers(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw
+        .map((n) => Math.floor(Number(n)))
+        .filter((n) => Number.isInteger(n) && n > 0)
+    )
+  ).sort((a, b) => a - b);
+}
+
 export function parseDeepContinuityAuditOutput(rawText: string): {
   overallScore: number;
   summary: string;
+  editorialLetter: EditorialLetter | null;
   issues: StoryAuditIssue[];
 } | null {
   try {
     const parsed = JSON.parse(stripJsonFence(rawText)) as Record<string, unknown>;
     if (!parsed || typeof parsed !== "object") return null;
-
-    const rawScore = Number(parsed.overallScore);
-    const overallScore = Number.isFinite(rawScore)
-      ? Math.max(0, Math.min(100, Math.round(rawScore)))
-      : 80;
 
     const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
     const issues: StoryAuditIssue[] = rawIssues
@@ -670,37 +847,92 @@ export function parseDeepContinuityAuditOutput(rawText: string): {
         )
           ? (item.severity as CriticSeverity)
           : "medium";
-        const chapterNumbers = Array.isArray(item.chapterNumbers)
-          ? Array.from(
-              new Set(
-                item.chapterNumbers
-                  .map((n) => Math.floor(Number(n)))
-                  .filter((n) => Number.isInteger(n) && n > 0)
-              )
-            ).sort((a, b) => a - b)
-          : [];
+        const options = cleanStringList(item.options, 3);
+        const rationale = typeof item.rationale === "string" ? item.rationale.trim() : "";
         return {
           id: makeIssueId("llm", idx + 1),
           source: "llm" as const,
           category,
           severity,
-          chapterNumbers,
+          chapterNumbers: cleanChapterNumbers(item.chapterNumbers),
           evidence: typeof item.evidence === "string" ? item.evidence.trim() : "",
           message: typeof item.message === "string" ? item.message.trim() : "",
+          ...(rationale ? { rationale } : {}),
           suggestion: typeof item.suggestion === "string" ? item.suggestion.trim() : "",
+          ...(options.length > 0 ? { options } : {}),
           status: "open" as const,
         };
       })
       .filter((issue) => issue.message.length > 0);
+
+    const rawScore = Number(parsed.overallScore);
+    const overallScore = Number.isFinite(rawScore)
+      ? Math.max(0, Math.min(100, Math.round(rawScore)))
+      : 80;
 
     const summary =
       typeof parsed.summary === "string" && parsed.summary.trim()
         ? parsed.summary.trim()
         : issues.length === 0
           ? "Không phát hiện mâu thuẫn logic nghiêm trọng trong dải chương đã rà soát."
-          : `Phát hiện ${issues.length} vấn đề mạch truyện & logic cần xem lại.`;
+          : `Phát hiện ${issues.length} vấn đề mạch truyện & biên tập cần xem lại.`;
 
-    return { overallScore, summary, issues };
+    let editorialLetter: EditorialLetter | null = null;
+    const rawCard =
+      parsed.scorecard && typeof parsed.scorecard === "object"
+        ? (parsed.scorecard as Record<string, unknown>)
+        : null;
+    const rawMemo = typeof parsed.editorialMemo === "string" ? parsed.editorialMemo.trim() : "";
+    const strengths = cleanStringList(parsed.strengths, 6);
+    const readerDropRisks = cleanStringList(parsed.readerDropRisks, 6);
+    const rawProposals = Array.isArray(parsed.proposals) ? parsed.proposals : [];
+    const proposals: EditorialProposal[] = rawProposals
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+      .slice(0, 6)
+      .map((item, idx) => ({
+        id: makeIssueId("prop", idx + 1),
+        priority: VALID_SEVERITIES.has(item.priority as CriticSeverity)
+          ? (item.priority as CriticSeverity)
+          : "medium",
+        title: typeof item.title === "string" ? item.title.trim() : "",
+        rationale: typeof item.rationale === "string" ? item.rationale.trim() : "",
+        actionPlan: typeof item.actionPlan === "string" ? item.actionPlan.trim() : "",
+        chapterNumbers: cleanChapterNumbers(item.chapterNumbers),
+      }))
+      .filter((p) => p.title.length > 0 || p.actionPlan.length > 0);
+
+    if (rawCard || rawMemo || strengths.length > 0 || readerDropRisks.length > 0 || proposals.length > 0) {
+      const scorecard: EditorialScorecard = {
+        logic: clampScore(rawCard?.logic, overallScore),
+        pacing: clampScore(rawCard?.pacing, overallScore),
+        character: clampScore(rawCard?.character, overallScore),
+        stakes: clampScore(rawCard?.stakes, overallScore),
+        prose: clampScore(rawCard?.prose, overallScore),
+        retention: clampScore(rawCard?.retention, overallScore),
+      };
+      const defaultVerdict: EditorialVerdict =
+        overallScore >= 88
+          ? "publish_ready"
+          : overallScore >= 75
+            ? "minor_revision"
+            : overallScore >= 58
+              ? "major_revision"
+              : "structural_rewrite";
+      const verdict: EditorialVerdict = VALID_VERDICTS.has(parsed.verdict as EditorialVerdict)
+        ? (parsed.verdict as EditorialVerdict)
+        : defaultVerdict;
+
+      editorialLetter = {
+        verdict,
+        editorialMemo: rawMemo || summary,
+        scorecard,
+        strengths,
+        readerDropRisks,
+        proposals,
+      };
+    }
+
+    return { overallScore, summary, editorialLetter, issues };
   } catch {
     return null;
   }

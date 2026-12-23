@@ -336,6 +336,14 @@ export interface PromptQualityStat {
   avgQaScore: number | null;
 }
 
+export type AuditLens = "full_editor" | "continuity" | "developmental";
+
+export type EditorialVerdict =
+  | "publish_ready"
+  | "minor_revision"
+  | "major_revision"
+  | "structural_rewrite";
+
 export type AuditIssueCategory =
   | "dead_character"
   | "pronoun_drift"
@@ -348,9 +356,43 @@ export type AuditIssueCategory =
   | "chapter_seam"
   | "glossary_mismatch"
   | "missing_memory"
-  | "structure_gap";
+  | "structure_gap"
+  | "pacing_drag"
+  | "weak_stakes"
+  | "flat_dialogue"
+  | "exposition_dump"
+  | "weak_hook"
+  | "subplot_imbalance"
+  | "power_creep";
 
 export type AuditIssueStatus = "open" | "resolved" | "dismissed";
+
+export interface EditorialScorecard {
+  logic: number;
+  pacing: number;
+  character: number;
+  stakes: number;
+  prose: number;
+  retention: number;
+}
+
+export interface EditorialProposal {
+  id: string;
+  priority: "high" | "medium" | "low";
+  title: string;
+  rationale: string;
+  actionPlan: string;
+  chapterNumbers: number[];
+}
+
+export interface EditorialLetter {
+  verdict: EditorialVerdict;
+  editorialMemo: string;
+  scorecard: EditorialScorecard;
+  strengths: string[];
+  readerDropRisks: string[];
+  proposals: EditorialProposal[];
+}
 
 export interface StoryAuditIssue {
   id: string;
@@ -360,7 +402,9 @@ export interface StoryAuditIssue {
   chapterNumbers: number[];
   evidence: string;
   message: string;
+  rationale?: string;
   suggestion: string;
+  options?: string[];
   status: AuditIssueStatus;
 }
 
@@ -371,11 +415,13 @@ export interface StoryAuditRun {
   startChapter: number;
   endChapter: number;
   mode: "static" | "deep";
+  lens?: AuditLens;
   model: string;
   promptTokens: number;
   outputTokens: number;
   summary: string;
   overallScore: number | null;
+  editorialLetter?: EditorialLetter | null;
   issues: StoryAuditIssue[];
   createdAt: string;
 }

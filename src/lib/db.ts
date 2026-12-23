@@ -271,15 +271,20 @@ async function initSchemaAndSeed(): Promise<void> {
         start_chapter INTEGER NOT NULL,
         end_chapter INTEGER NOT NULL,
         mode TEXT NOT NULL DEFAULT 'static',
+        lens TEXT NOT NULL DEFAULT 'full_editor',
         model TEXT NOT NULL DEFAULT 'rule-engine',
         prompt_tokens INTEGER NOT NULL DEFAULT 0,
         output_tokens INTEGER NOT NULL DEFAULT 0,
         summary TEXT NOT NULL DEFAULT '',
         overall_score INTEGER,
+        editorial_json JSONB,
         issues_json JSONB NOT NULL DEFAULT '[]'::jsonb,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `;
+
+    await tx`ALTER TABLE story_audit_runs ADD COLUMN IF NOT EXISTS lens TEXT NOT NULL DEFAULT 'full_editor'`;
+    await tx`ALTER TABLE story_audit_runs ADD COLUMN IF NOT EXISTS editorial_json JSONB`;
 
     await tx`
       CREATE INDEX IF NOT EXISTS story_audit_runs_novel_idx

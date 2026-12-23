@@ -250,11 +250,90 @@ describe("Story Continuity Auditor (2-tier)", () => {
     const applied = applyParagraphReplacements(paragraphs, parsed.replacements);
     assert.equal(applied.appliedCount, 1);
     assert.equal(applied.nextParagraphs[0], paragraphs[0]);
-    assert.equal(
-      applied.nextParagraphs[1],
-      "Không khí chuẩn bị tại Đại Trúc Phong trở nên căng thẳng hơn trước ngày tỉ thí."
-    );
+    assert.equal(applied.nextParagraphs[1], "Không khí chuẩn bị tại Đại Trúc Phong trở nên căng thẳng hơn trước ngày tỉ thí.");
     assert.equal(applied.nextParagraphs[2], paragraphs[2]);
+  });
+
+  it("builds lens-specific Publishing House editor prompts and parses full Editorial Letter JSON", () => {
+    const devPrompt = buildDeepContinuityAuditPrompt({
+      novelTitle: "Tru Tiên Test",
+      startChapter: 7,
+      endChapter: 19,
+      lens: "developmental",
+      bible: null,
+      arcs: [],
+      summaries: [
+        {
+          novelSlug: "tru-tien-test",
+          chapterNumber: 7,
+          summary: "Thông báo dời lịch Thất Mạch Hội Võ.",
+          keyEvents: "Dời lịch",
+          characterStates: "Chuẩn bị",
+          createdAt: "2026-12-01T00:00:00Z",
+        },
+      ],
+      chapters: [{ number: 7, title: "Dời lịch", content: ["Nội dung chương bảy."] }],
+    });
+    assert.ok(devPrompt.includes("Tổng biên tập"));
+    assert.ok(devPrompt.includes("pacing_drag"));
+    assert.ok(devPrompt.includes("scorecard"));
+
+    const parsed = parseDeepContinuityAuditOutput(`\`\`\`json
+{
+  "overallScore": 76,
+  "verdict": "major_revision",
+  "summary": "Nhịp truyện đoạn Ch.7–19 bị chùng.",
+  "editorialMemo": "Thế giới dựng tốt nhưng xung đột nhân vật chưa leo thang rõ.",
+  "scorecard": {
+    "logic": 90,
+    "pacing": 68,
+    "character": 74,
+    "stakes": 70,
+    "prose": 80,
+    "retention": 72
+  },
+  "strengths": ["Không khí cổ phong đặc trưng."],
+  "readerDropRisks": ["Ch.14–19 lặp cảm xúc hoài nghi chưa có bước ngoặt."],
+  "proposals": [
+    {
+      "priority": "high",
+      "title": "Đẩy sớm cao trào nghi kỵ",
+      "rationale": "Giữ lực kéo độc giả trước khi xuống núi.",
+      "actionPlan": "Thêm 1 cuộc đối chất trực diện ở Ch.19.",
+      "chapterNumbers": [14, 19]
+    }
+  ],
+  "issues": [
+    {
+      "category": "pacing_drag",
+      "severity": "medium",
+      "chapterNumbers": [7, 8],
+      "evidence": "Lặp thông báo dời lịch ở cả 2 chương.",
+      "message": "Chức năng cảnh Ch.8 trùng Ch.7.",
+      "rationale": "Làm giảm cảm giác tiến triển cốt truyện.",
+      "suggestion": "Cắt lặp ở Ch.8, tập trung tỉ thí nội bộ.",
+      "options": [
+        "Nhẹ: rút ngắn lời nhắc lại ở Ch.8.",
+        "Cân bằng: mở Ch.8 bằng hành động luyện tập.",
+        "Táo bạo: chèn một biến cố nhỏ trong sân luyện."
+      ]
+    }
+  ]
+}
+\`\`\``);
+
+    assert.ok(parsed);
+    assert.ok(parsed.editorialLetter);
+    assert.equal(parsed.editorialLetter.verdict, "major_revision");
+    assert.equal(parsed.editorialLetter.scorecard.logic, 90);
+    assert.equal(parsed.editorialLetter.scorecard.pacing, 68);
+    assert.equal(parsed.editorialLetter.strengths.length, 1);
+    assert.equal(parsed.editorialLetter.readerDropRisks.length, 1);
+    assert.equal(parsed.editorialLetter.proposals.length, 1);
+    assert.equal(parsed.editorialLetter.proposals[0].priority, "high");
+    assert.equal(parsed.issues[0].category, "pacing_drag");
+    assert.ok(parsed.issues[0].rationale?.includes("tiến triển"));
+    assert.equal(parsed.issues[0].options?.length, 3);
   });
 });
 

@@ -15,6 +15,8 @@ import { getNovelFromStore } from "./novel-repo.ts";
 import { listStudioPlansDb } from "./studio-repo.ts";
 import type {
   AuditIssueStatus,
+  AuditLens,
+  EditorialLetter,
   FactoryProvider,
   StoryAuditIssue,
   StoryAuditRun,
@@ -27,13 +29,36 @@ interface AuditRunRow {
   start_chapter: number;
   end_chapter: number;
   mode: string;
+  lens?: string | null;
   model: string;
   prompt_tokens: number;
   output_tokens: number;
   summary: string;
   overall_score: number | null;
+  editorial_json?: unknown;
   issues_json: unknown;
   created_at: Date | string;
+}
+
+function parseEditorialLetter(raw: unknown): EditorialLetter | null {
+  if (!raw) return null;
+  let value = raw;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const obj = value as EditorialLetter;
+  if (!obj.scorecard || typeof obj.scorecard !== "object") return null;
+  return obj;
+}
+
+function parseLens(raw: string | null | undefined): AuditLens {
+  if (raw === "continuity" || raw === "developmental") return raw;
+  return "full_editor";
 }
 
 function parseIssues(raw: unknown): StoryAuditIssue[] {
@@ -60,11 +85,13 @@ function mapAuditRunRow(row: AuditRunRow): StoryAuditRun {
     startChapter: Number(row.start_chapter) || 1,
     endChapter: Number(row.end_chapter) || 1,
     mode: row.mode === "deep" ? "deep" : "static",
+    lens: parseLens(row.lens),
     model: row.model,
     promptTokens: Number(row.prompt_tokens) || 0,
     outputTokens: Number(row.output_tokens) || 0,
     summary: row.summary,
     overallScore: row.overall_score,
+    editorialLetter: parseEditorialLetter(row.editorial_json),
     issues: parseIssues(row.issues_json),
     createdAt:
       row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
@@ -80,8 +107,8 @@ export async function listAuditRunsDb(
   const sql = getSql();
   const clamped = Math.min(30, Math.max(1, Math.floor(limit)));
   const rows = await sql<AuditRunRow[]>`
-    SELECT id, novel_slug, scope_label, start_chapter, end_chapter, mode, model,
-           prompt_tokens, output_tokens, summary, overall_score, issues_json, created_at
+    SELECT id, novel_slug, scope_label, start_chapter, end_chapter, mode, lens, model,
+           prompt_tokens, output_tokens, summary, overall_score, editorial_json, issues_json, created_at
     FROM story_audit_runs
     WHERE novel_slug = ${novelSlug}
     ORDER BY created_at DESC, id DESC
@@ -95,6 +122,7 @@ export async function runStoryAuditDb(input: {
   startChapter?: number;
   endChapter?: number;
   mode: "static" | "deep";
+  lens?: AuditLens;
   scopeLabel?: string;
   staleHookGap?: number;
   includeSeams?: boolean;
@@ -145,14 +173,16 @@ export async function runStoryAuditDb(input: {
     staleHookGap: input.staleHookGap ?? DEFAULT_STALE_HOOK_GAP,
   });
 
+  const lens = parseLens(input.lens);
   let mergedIssues: StoryAuditIssue[] = [...staticResult.issues];
   let model = "rule-engine";
   let promptTokens = 0;
   let outputTokens = 0;
   let summary = staticResult.summary;
   let overallScore = computeAuditScoreFromIssues(mergedIssues);
+  let editorialLetter: EditorialLetter | null = null;
 
-  // Layer 2: Optional 1-call LLM timeline audit
+  // Layer 2: Optional 1-call LLM Senior Editor audit
   if (input.mode === "deep") {
     const picked = await pickAvailableCloudProvider(
       input.provider ?? pipeline?.provider,
@@ -170,6 +200,7 @@ export async function runStoryAuditDb(input: {
       novelTitle: novel.title,
       startChapter,
       endChapter,
+      lens,
       bible,
       arcs: planner.arcs,
       summaries,
@@ -180,10 +211,10 @@ export async function runStoryAuditDb(input: {
 
     const raw = await picked.provider.generate(prompt, {
       signal: input.signal,
-      timeoutMs: 90_000,
-      temperature: 0.2,
-      maxOutputTokens: 8192,
-      thinkingBudget: 512,
+      timeoutMs: 120_000,
+      temperature: 0.35,
+      maxOutputTokens: 12288,
+      thinkingBudget: 1024,
       responseMimeType: "application/json",
       taskType: "audit",
       promptVersion: CURRENT_PROMPT_VERSION,
@@ -193,9 +224,10 @@ export async function runStoryAuditDb(input: {
 
     const parsed = parseDeepContinuityAuditOutput(raw);
     if (!parsed) {
-      throw new Error("AI Deep Audit không trả về JSON hợp lệ.");
+      throw new Error("AI Biên tập viên không trả về JSON hợp lệ.");
     }
 
+    editorialLetter = parsed.editorialLetter;
     mergedIssues = [...parsed.issues, ...staticResult.issues];
     summary = `${parsed.summary} (Kèm ${staticResult.issues.length} lưu ý quét code.)`;
     const staticScore = computeAuditScoreFromIssues(staticResult.issues);
@@ -210,15 +242,16 @@ export async function runStoryAuditDb(input: {
 
   const [saved] = await sql<AuditRunRow[]>`
     INSERT INTO story_audit_runs (
-      novel_slug, scope_label, start_chapter, end_chapter, mode, model,
-      prompt_tokens, output_tokens, summary, overall_score, issues_json
+      novel_slug, scope_label, start_chapter, end_chapter, mode, lens, model,
+      prompt_tokens, output_tokens, summary, overall_score, editorial_json, issues_json
     )
     VALUES (
-      ${novelSlug}, ${scopeLabel}, ${startChapter}, ${endChapter}, ${input.mode}, ${model},
-      ${promptTokens}, ${outputTokens}, ${summary}, ${overallScore}, ${sql.json(mergedIssues)}
+      ${novelSlug}, ${scopeLabel}, ${startChapter}, ${endChapter}, ${input.mode}, ${lens}, ${model},
+      ${promptTokens}, ${outputTokens}, ${summary}, ${overallScore},
+      ${editorialLetter ? sql.json(editorialLetter) : null}, ${sql.json(mergedIssues)}
     )
-    RETURNING id, novel_slug, scope_label, start_chapter, end_chapter, mode, model,
-              prompt_tokens, output_tokens, summary, overall_score, issues_json, created_at
+    RETURNING id, novel_slug, scope_label, start_chapter, end_chapter, mode, lens, model,
+              prompt_tokens, output_tokens, summary, overall_score, editorial_json, issues_json, created_at
   `;
 
   return mapAuditRunRow(saved);
@@ -235,8 +268,8 @@ export async function updateAuditIssueStatusDb(input: {
 
   return sql.begin(async (tx) => {
     const [row] = await tx<AuditRunRow[]>`
-      SELECT id, novel_slug, scope_label, start_chapter, end_chapter, mode, model,
-             prompt_tokens, output_tokens, summary, overall_score, issues_json, created_at
+      SELECT id, novel_slug, scope_label, start_chapter, end_chapter, mode, lens, model,
+             prompt_tokens, output_tokens, summary, overall_score, editorial_json, issues_json, created_at
       FROM story_audit_runs
       WHERE id = ${input.runId}
       FOR UPDATE
@@ -252,8 +285,8 @@ export async function updateAuditIssueStatusDb(input: {
       UPDATE story_audit_runs
       SET issues_json = ${tx.json(updatedIssues)}
       WHERE id = ${input.runId}
-      RETURNING id, novel_slug, scope_label, start_chapter, end_chapter, mode, model,
-                prompt_tokens, output_tokens, summary, overall_score, issues_json, created_at
+      RETURNING id, novel_slug, scope_label, start_chapter, end_chapter, mode, lens, model,
+                prompt_tokens, output_tokens, summary, overall_score, editorial_json, issues_json, created_at
     `;
 
     return updated ? mapAuditRunRow(updated) : null;

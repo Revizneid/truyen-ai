@@ -14,16 +14,20 @@ import {
 import { apiFetch, formatApiErrorMessage } from "@/lib/api-fetch";
 import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
 import { StudioAuditFixDrawer } from "@/components/studio/StudioAuditFixDrawer";
+import { StudioEditorialLetterCard } from "@/components/studio/StudioEditorialLetterCard";
 import { useStudioToast } from "@/components/studio/StudioToastProvider";
 import {
   AUDIT_CATEGORY_LABELS,
+  AUDIT_LENS_META,
   DEFAULT_STALE_HOOK_GAP,
   MAX_DEEP_AUDIT_CHAPTERS,
   MAX_SEAM_ATTACHMENT_CHAPTERS,
 } from "@/lib/continuity-auditor";
 import type {
   AuditIssueStatus,
+  AuditLens,
   CriticSeverity,
+  EditorialProposal,
   FactoryProvider,
   StoryArc,
   StoryAuditIssue,
@@ -75,6 +79,7 @@ export function StudioAuditWorkspace({
   const [endChapter, setEndChapter] = useState(safeMax);
   const [scopeLabel, setScopeLabel] = useState("");
   const [staleHookGap, setStaleHookGap] = useState(DEFAULT_STALE_HOOK_GAP);
+  const [lens, setLens] = useState<AuditLens>("full_editor");
   const [includeSeams, setIncludeSeams] = useState(true);
   const [busy, setBusy] = useState(false);
   const [confirmDeepOpen, setConfirmDeepOpen] = useState(false);
@@ -82,6 +87,7 @@ export function StudioAuditWorkspace({
     runId: number;
     issue: StoryAuditIssue;
     chapterNumber: number;
+    initialInstruction?: string;
   } | null>(null);
 
   // Filters
@@ -131,6 +137,7 @@ export function StudioAuditWorkspace({
             startChapter,
             endChapter,
             mode,
+            lens: mode === "deep" ? lens : undefined,
             scopeLabel: scopeLabel || undefined,
             staleHookGap,
             includeSeams: mode === "deep" && canAttachSeams && includeSeams,
@@ -282,6 +289,34 @@ export function StudioAuditWorkspace({
           </div>
         </div>
 
+        {/* Editorial Lens Selector */}
+        <div className="space-y-1.5">
+          <span className="block text-[11px] font-medium text-ink">
+            Góc độ Biên tập viên AI (khi chạy Rà soát sâu):
+          </span>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {(["full_editor", "continuity", "developmental"] as const).map((lensKey) => {
+              const meta = AUDIT_LENS_META[lensKey];
+              const active = lens === lensKey;
+              return (
+                <button
+                  key={lensKey}
+                  type="button"
+                  onClick={() => setLens(lensKey)}
+                  className={`rounded-md border px-3 py-2 text-left transition-colors cursor-pointer ${
+                    active
+                      ? "border-accent bg-accent/15 text-ink"
+                      : "border-hairline bg-page text-ink hover:bg-surface"
+                  }`}
+                >
+                  <span className="block text-[11px] font-semibold">{meta.shortLabel}</span>
+                  <span className="mt-0.5 block text-[10px] text-muted">{meta.description}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center gap-2.5 border-t border-hairline pt-3">
           <button
             type="button"
@@ -308,6 +343,33 @@ export function StudioAuditWorkspace({
           )}
         </div>
       </section>
+
+      {/* Editorial Letter Scorecard & Proposals */}
+      {activeRun?.editorialLetter && (
+        <StudioEditorialLetterCard
+          letter={activeRun.editorialLetter}
+          onOpenProposalFix={(proposal: EditorialProposal, chNum: number) => {
+            const syntheticIssue: StoryAuditIssue = {
+              id: proposal.id,
+              source: "llm",
+              category: "pacing_drag",
+              severity: proposal.priority,
+              chapterNumbers: proposal.chapterNumbers,
+              evidence: proposal.rationale,
+              message: proposal.title,
+              rationale: proposal.rationale,
+              suggestion: proposal.actionPlan,
+              status: "open",
+            };
+            setFixTarget({
+              runId: activeRun.id,
+              issue: syntheticIssue,
+              chapterNumber: chNum,
+              initialInstruction: proposal.actionPlan,
+            });
+          }}
+        />
+      )}
 
       {/* Active Report + Issue Filters */}
       {activeRun ? (
@@ -464,6 +526,11 @@ export function StudioAuditWorkspace({
                     </div>
 
                     <p className="font-medium text-ink">{issue.message}</p>
+                    {issue.rationale && (
+                      <p className="text-[11px] text-muted">
+                        <strong className="text-ink">Phản biện biên tập:</strong> {issue.rationale}
+                      </p>
+                    )}
                     {issue.evidence && (
                       <p className="rounded bg-surface/70 px-2.5 py-1.5 font-serif text-[11px] italic text-muted">
                         &ldquo;{issue.evidence}&rdquo;
@@ -471,8 +538,29 @@ export function StudioAuditWorkspace({
                     )}
                     {issue.suggestion && (
                       <p className="text-[11px] text-muted">
-                        <strong className="text-ink">Gợi ý:</strong> {issue.suggestion}
+                        <strong className="text-ink">Đề xuất chính:</strong> {issue.suggestion}
                       </p>
+                    )}
+                    {issue.options && issue.options.length > 0 && issue.chapterNumbers[0] && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {issue.options.map((opt, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() =>
+                              setFixTarget({
+                                runId: activeRun.id,
+                                issue,
+                                chapterNumber: issue.chapterNumbers[0],
+                                initialInstruction: opt,
+                              })
+                            }
+                            className="rounded border border-hairline bg-surface px-2.5 py-1 text-left text-[10px] text-ink hover:border-accent hover:bg-accent/10 cursor-pointer"
+                          >
+                            <strong className="font-mono">PA {idx + 1}:</strong> {opt}
+                          </button>
+                        ))}
+                      </div>
                     )}
                   </li>
                 );
@@ -542,11 +630,12 @@ export function StudioAuditWorkspace({
 
       {fixTarget && (
         <StudioAuditFixDrawer
-          key={`${fixTarget.runId}-${fixTarget.issue.id}-${fixTarget.chapterNumber}`}
+          key={`${fixTarget.runId}-${fixTarget.issue.id}-${fixTarget.chapterNumber}-${fixTarget.initialInstruction ?? ""}`}
           novelSlug={novelSlug}
           runId={fixTarget.runId}
           issue={fixTarget.issue}
           initialChapter={fixTarget.chapterNumber}
+          initialInstruction={fixTarget.initialInstruction}
           provider={provider}
           onClose={() => setFixTarget(null)}
           onSaved={(updatedRun) => {
@@ -561,8 +650,8 @@ export function StudioAuditWorkspace({
 
       <ConfirmDialog
         open={confirmDeepOpen}
-        title="Chạy Deep Continuity Audit bằng AI?"
-        description={`Thao tác này chạy 1 lượt quét code (0-token) + 1 lượt gọi AI (task_type="audit") trên dòng thời gian Chương ${startChapter}–${endChapter} (${spanCount} chương).`}
+        title={`Chạy ${AUDIT_LENS_META[lens].shortLabel}?`}
+        description={`Thao tác này chạy 1 lượt quét code (0-token) + 1 lượt gọi AI (${AUDIT_LENS_META[lens].label}, task_type="audit") trên Chương ${startChapter}–${endChapter} (${spanCount} chương) và lập Thư Biên Tập + phương án chỉnh sửa.`}
         confirmLabel="Xác nhận chạy (1 lượt LLM)"
         tone="warning"
         busy={busy}

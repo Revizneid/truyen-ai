@@ -6,9 +6,9 @@ import {
   runStoryAuditDb,
   updateAuditIssueStatusDb,
 } from "@/lib/audit-repo";
-import type { AuditIssueStatus, FactoryProvider } from "@/types/novel";
+import type { AuditIssueStatus, AuditLens, FactoryProvider } from "@/types/novel";
 
-export const maxDuration = 120;
+export const maxDuration = 180;
 
 export async function GET(req: Request) {
   if (!(await isAdminAuthenticated())) {
@@ -54,6 +54,7 @@ export async function POST(req: Request) {
       startChapter?: number;
       endChapter?: number;
       mode?: "static" | "deep";
+      lens?: AuditLens;
       scopeLabel?: string;
       staleHookGap?: number;
       includeSeams?: boolean;
@@ -66,14 +67,19 @@ export async function POST(req: Request) {
     }
 
     const mode: "static" | "deep" = body.mode === "deep" ? "deep" : "static";
+    const lens: AuditLens =
+      body.lens === "continuity" || body.lens === "developmental"
+        ? body.lens
+        : "full_editor";
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 110_000);
+    const timer = setTimeout(() => controller.abort(), 160_000);
     try {
       const run = await runStoryAuditDb({
         novelSlug,
         startChapter: body.startChapter,
         endChapter: body.endChapter,
         mode,
+        lens,
         scopeLabel: body.scopeLabel,
         staleHookGap: body.staleHookGap,
         includeSeams: body.includeSeams === true,

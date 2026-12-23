@@ -15,6 +15,7 @@ import { useStudioToast } from "@/components/studio/StudioToastProvider";
 import {
   applyParagraphReplacements,
   AUDIT_CATEGORY_LABELS,
+  EDITORIAL_FIX_PRESETS,
   type AuditFixProposal,
   type AuditFixReplacement,
 } from "@/lib/continuity-auditor";
@@ -40,6 +41,7 @@ export function StudioAuditFixDrawer({
   runId,
   issue,
   initialChapter,
+  initialInstruction,
   provider,
   onClose,
   onSaved,
@@ -48,6 +50,7 @@ export function StudioAuditFixDrawer({
   runId: number;
   issue: StoryAuditIssue;
   initialChapter: number;
+  initialInstruction?: string;
   provider: FactoryProvider;
   onClose: () => void;
   onSaved: (updatedRun: StoryAuditRun | null, chapterNumber: number) => void;
@@ -64,7 +67,9 @@ export function StudioAuditFixDrawer({
   const [loadedChapterNum, setLoadedChapterNum] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [instruction, setInstruction] = useState(issue.suggestion || "");
+  const [instruction, setInstruction] = useState(
+    initialInstruction?.trim() || issue.suggestion || ""
+  );
   const [onlyRelevant, setOnlyRelevant] = useState(false);
   const [markResolved, setMarkResolved] = useState(true);
   const [busyAi, setBusyAi] = useState(false);
@@ -346,8 +351,40 @@ export function StudioAuditFixDrawer({
                   </p>
                 )}
                 <label className="block text-[11px] font-medium text-ink">
-                  Chỉ dẫn sửa cho AI (đã điền sẵn gợi ý từ Rà soát Logic, bạn có thể chỉnh thêm):
+                  Chỉ dẫn sửa cho AI (chọn nhanh phương án từ Biên tập viên hoặc tự nhập):
                 </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {(issue.options ?? []).map((opt, idx) => (
+                    <button
+                      key={`opt-${idx}`}
+                      type="button"
+                      onClick={() => setInstruction(opt)}
+                      className={`rounded border px-2 py-1 text-left text-[10px] cursor-pointer transition-colors ${
+                        instruction === opt
+                          ? "border-accent bg-accent/20 font-medium text-ink"
+                          : "border-hairline bg-page text-ink hover:bg-surface"
+                      }`}
+                    >
+                      PA {idx + 1}: {opt.length > 72 ? `${opt.slice(0, 72)}…` : opt}
+                    </button>
+                  ))}
+                  {EDITORIAL_FIX_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() =>
+                        setInstruction((prev) =>
+                          prev.trim()
+                            ? `${prev.trim()} — ${preset.instruction}`
+                            : preset.instruction
+                        )
+                      }
+                      className="rounded border border-hairline bg-surface px-2 py-1 text-[10px] text-muted hover:text-ink cursor-pointer"
+                    >
+                      + {preset.label}
+                    </button>
+                  ))}
+                </div>
                 <textarea
                   rows={2}
                   value={instruction}
