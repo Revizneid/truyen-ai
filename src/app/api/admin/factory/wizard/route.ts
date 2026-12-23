@@ -6,10 +6,16 @@ import {
   createNovelFromWizardDb,
   generateProjectWizardDraftWithCloud,
 } from "@/lib/studio-repo";
-import type { GeneratedStoryArcPlan } from "@/lib/studio";
+import {
+  MAX_PLANNED_CHAPTERS,
+  MAX_WIZARD_ARC_COUNT,
+  MIN_PLANNED_CHAPTERS,
+  MIN_WIZARD_ARC_COUNT,
+  type GeneratedStoryArcPlan,
+} from "@/lib/studio";
 import type { FactoryProductionMode, FactoryProvider } from "@/types/novel";
 
-export const maxDuration = 120;
+export const maxDuration = 180;
 
 export async function POST(req: Request) {
   if (!(await isAdminAuthenticated())) {
@@ -41,6 +47,7 @@ export async function POST(req: Request) {
       styleGuide?: string;
       currentArc?: string;
       plannedChapters?: number;
+      desiredArcCount?: number;
       targetWords?: number;
       minWords?: number;
       maxWords?: number;
@@ -61,6 +68,15 @@ export async function POST(req: Request) {
           { status: 400 }
         );
       }
+      const plannedChapters = Math.max(
+        MIN_PLANNED_CHAPTERS,
+        Math.min(MAX_PLANNED_CHAPTERS, Number(body.plannedChapters) || 30)
+      );
+      const rawDesiredArc = Number(body.desiredArcCount);
+      const desiredArcCount =
+        body.desiredArcCount !== undefined && Number.isFinite(rawDesiredArc)
+          ? Math.max(MIN_WIZARD_ARC_COUNT, Math.min(MAX_WIZARD_ARC_COUNT, Math.floor(rawDesiredArc)))
+          : undefined;
       const controller = new AbortController();
       const result = await generateProjectWizardDraftWithCloud({
         titleHint: body.titleHint,
@@ -68,7 +84,8 @@ export async function POST(req: Request) {
         premise: premise.slice(0, 4000),
         mainCharacters: body.mainCharacters?.slice(0, 2000),
         tone: body.tone?.slice(0, 500),
-        plannedChapters: Math.max(5, Math.min(300, Number(body.plannedChapters) || 30)),
+        plannedChapters,
+        desiredArcCount,
         targetWords: Math.max(800, Math.min(6000, Number(body.targetWords) || 2500)),
         structureTemplate: body.structureTemplate?.slice(0, 500),
         preferredProvider:
@@ -100,7 +117,7 @@ export async function POST(req: Request) {
       plotOutline: body.plotOutline ?? "",
       styleGuide: body.styleGuide ?? "",
       currentArc: body.currentArc ?? "",
-      plannedChapters: Math.max(0, Math.min(500, Number(body.plannedChapters) || 30)),
+      plannedChapters: Math.max(0, Math.min(MAX_PLANNED_CHAPTERS, Number(body.plannedChapters) || 30)),
       targetWords: Math.max(500, Math.min(8000, Number(body.targetWords) || 2500)),
       minWords: Math.max(300, Math.min(6000, Number(body.minWords) || 1500)),
       maxWords: Math.max(500, Math.min(10000, Number(body.maxWords) || 4000)),

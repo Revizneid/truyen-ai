@@ -3,10 +3,13 @@ import { isAdminAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
 import {
   deleteStoryArcDb,
+  generateStoryArcCompletionWithCloud,
   listStudioPlansDb,
   upsertStoryArcDb,
 } from "@/lib/studio-repo";
-import type { StoryArcStatus } from "@/types/novel";
+import type { FactoryProvider, StoryArcStatus } from "@/types/novel";
+
+export const maxDuration = 120;
 
 const VALID_ARC_STATUS: readonly StoryArcStatus[] = ["planned", "active", "completed"];
 
@@ -46,6 +49,7 @@ async function handleSaveArc(req: Request) {
   }
   try {
     const body = (await req.json().catch(() => ({}))) as {
+      action?: "save" | "generate";
       id?: number;
       novelSlug?: string;
       arcIndex?: number;
@@ -56,10 +60,40 @@ async function handleSaveArc(req: Request) {
       keyConflicts?: string;
       resolutionTarget?: string;
       status?: StoryArcStatus;
+      provider?: FactoryProvider;
     };
     const novelSlug = body.novelSlug?.trim();
+    if (!novelSlug) {
+      return NextResponse.json({ error: "Thiếu novelSlug." }, { status: 400 });
+    }
+
+    if (body.action === "generate") {
+      const arcIndex = Math.max(1, Math.floor(Number(body.arcIndex) || 1));
+      const startChapter = Math.max(1, Math.floor(Number(body.startChapter) || 1));
+      const endChapter = Math.max(startChapter, Math.floor(Number(body.endChapter) || startChapter + 19));
+      const controller = new AbortController();
+      const result = await generateStoryArcCompletionWithCloud({
+        novelSlug,
+        draft: {
+          arcIndex,
+          startChapter,
+          endChapter,
+          title: body.title,
+          goal: body.goal,
+          keyConflicts: body.keyConflicts,
+          resolutionTarget: body.resolutionTarget,
+        },
+        preferredProvider:
+          body.provider === "gemini" || body.provider === "zai-api"
+            ? body.provider
+            : undefined,
+        signal: controller.signal,
+      });
+      return NextResponse.json({ ok: true, ...result });
+    }
+
     const title = body.title?.trim();
-    if (!novelSlug || !title) {
+    if (!title) {
       return NextResponse.json(
         { error: "Thiếu novelSlug hoặc tiêu đề Arc." },
         { status: 400 }

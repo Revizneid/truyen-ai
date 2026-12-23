@@ -18,7 +18,14 @@ import { apiFetch, formatApiErrorMessage } from "@/lib/api-fetch";
 import { ConfirmDialog, useModalAccessibility } from "@/components/admin/ConfirmDialog";
 import { StudioFinaleChecklistModal } from "@/components/studio/StudioFinaleChecklistModal";
 import { STUDIO_GENRE_PRESETS, type StudioGenrePreset } from "@/lib/studio-presets";
-import type { GeneratedStoryArcPlan } from "@/lib/studio";
+import {
+  MAX_PLANNED_CHAPTERS,
+  MAX_WIZARD_ARC_COUNT,
+  MIN_PLANNED_CHAPTERS,
+  MIN_WIZARD_ARC_COUNT,
+  suggestArcPlanForChapters,
+  type GeneratedStoryArcPlan,
+} from "@/lib/studio";
 import type {
   BlueprintStatus,
   ChapterBlueprint,
@@ -61,6 +68,7 @@ export function ProjectWizardModal({
   const [mainCharacters, setMainCharacters] = useState("");
   const [tone, setTone] = useState("Tối giản, tiết chế tính từ, giàu đối thoại và chiều sâu tâm lý");
   const [plannedChapters, setPlannedChapters] = useState(30);
+  const [customArcCount, setCustomArcCount] = useState<number | null>(null);
   const [targetWords, setTargetWords] = useState(2500);
   const [minWords, setMinWords] = useState(1500);
   const [maxWords, setMaxWords] = useState(4000);
@@ -92,6 +100,22 @@ export function ProjectWizardModal({
   const [presetBannedPhrases, setPresetBannedPhrases] = useState<string[]>([]);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const modalRef = useRef<HTMLDivElement>(null);
+
+  const arcSuggestion = useMemo(
+    () => suggestArcPlanForChapters(plannedChapters),
+    [plannedChapters]
+  );
+  const effectiveArcCount = Math.max(
+    MIN_WIZARD_ARC_COUNT,
+    Math.min(
+      MAX_WIZARD_ARC_COUNT,
+      customArcCount ?? arcSuggestion.arcCount
+    )
+  );
+  const estChaptersPerArc = Math.max(
+    1,
+    Math.round(arcSuggestion.plannedChapters / effectiveArcCount)
+  );
 
   const applyPreset = (preset: StudioGenrePreset) => {
     setSelectedPresetId(preset.id);
@@ -162,7 +186,8 @@ export function ProjectWizardModal({
           premise,
           mainCharacters,
           tone,
-          plannedChapters,
+          plannedChapters: arcSuggestion.plannedChapters,
+          desiredArcCount: effectiveArcCount,
           targetWords,
           structureTemplate,
           provider: wizardProvider,
@@ -224,7 +249,8 @@ export function ProjectWizardModal({
           plotOutline,
           styleGuide,
           currentArc,
-          plannedChapters,
+          plannedChapters: arcSuggestion.plannedChapters,
+          desiredArcCount: effectiveArcCount,
           targetWords,
           minWords,
           maxWords,
@@ -364,55 +390,114 @@ export function ProjectWizardModal({
                 className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
               />
             </div>
-            <div className="grid grid-cols-4 gap-2 sm:col-span-2">
-              <div>
-                <label className="mb-1 block text-[10px] text-muted">Số chương dự kiến</label>
-                <input
-                  type="number"
-                  min={5}
-                  max={300}
-                  value={plannedChapters}
-                  onChange={(e) => setPlannedChapters(Number(e.target.value))}
-                  className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
-                />
+            <div className="space-y-2 sm:col-span-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] text-muted">Chọn nhanh quy mô:</span>
+                {[30, 100, 300, 1000, 3000].map((presetCh) => {
+                  const s = suggestArcPlanForChapters(presetCh);
+                  const active = plannedChapters === presetCh;
+                  return (
+                    <button
+                      key={presetCh}
+                      type="button"
+                      onClick={() => {
+                        setPlannedChapters(presetCh);
+                        setCustomArcCount(null);
+                      }}
+                      className={`rounded border px-2 py-0.5 font-mono text-[10px] cursor-pointer ${
+                        active
+                          ? "border-accent bg-accent text-accent-contrast"
+                          : "border-hairline bg-page text-ink hover:bg-elevated"
+                      }`}
+                    >
+                      {presetCh.toLocaleString("vi-VN")} ch. ({s.arcCount} Arc)
+                    </button>
+                  );
+                })}
               </div>
-              <div>
-                <label className="mb-1 block text-[10px] text-muted">Chữ mục tiêu</label>
-                <input
-                  type="number"
-                  min={800}
-                  max={6000}
-                  value={targetWords}
-                  onChange={(e) => setTargetWords(Number(e.target.value))}
-                  className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[10px] text-muted">Min–Max chữ</label>
-                <div className="flex gap-1">
+
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                <div>
+                  <label className="mb-1 block text-[10px] text-muted">Số chương dự kiến</label>
                   <input
                     type="number"
-                    min={300}
-                    value={minWords}
-                    onChange={(e) => setMinWords(Number(e.target.value))}
-                    className="w-1/2 rounded border border-hairline bg-page px-1.5 py-1.5 font-mono text-ink"
-                  />
-                  <input
-                    type="number"
-                    min={500}
-                    value={maxWords}
-                    onChange={(e) => setMaxWords(Number(e.target.value))}
-                    className="w-1/2 rounded border border-hairline bg-page px-1.5 py-1.5 font-mono text-ink"
+                    min={MIN_PLANNED_CHAPTERS}
+                    max={MAX_PLANNED_CHAPTERS}
+                    value={plannedChapters}
+                    onChange={(e) => setPlannedChapters(Number(e.target.value))}
+                    className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
                   />
                 </div>
-              </div>
-              <div>
-                <label className="mb-1 block text-[10px] text-muted">Phân cảnh chuẩn</label>
-                <input
-                  value={structureTemplate}
-                  onChange={(e) => setStructureTemplate(e.target.value)}
-                  className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
-                />
+                <div>
+                  <label className="mb-1 flex items-center justify-between text-[10px] text-muted">
+                    <span>Số Arc đề xuất</span>
+                    {customArcCount !== null && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomArcCount(null)}
+                        className="underline hover:text-ink cursor-pointer"
+                      >
+                        Tự động
+                      </button>
+                    )}
+                  </label>
+                  <input
+                    type="number"
+                    min={MIN_WIZARD_ARC_COUNT}
+                    max={MAX_WIZARD_ARC_COUNT}
+                    value={effectiveArcCount}
+                    onChange={(e) =>
+                      setCustomArcCount(
+                        Math.max(
+                          MIN_WIZARD_ARC_COUNT,
+                          Math.min(MAX_WIZARD_ARC_COUNT, Number(e.target.value) || arcSuggestion.arcCount)
+                        )
+                      )
+                    }
+                    className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
+                  />
+                  <span className="mt-0.5 block text-[9px] text-muted">
+                    ~{estChaptersPerArc} ch/Arc · {arcSuggestion.scaleLabel}
+                  </span>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] text-muted">Chữ mục tiêu</label>
+                  <input
+                    type="number"
+                    min={800}
+                    max={6000}
+                    value={targetWords}
+                    onChange={(e) => setTargetWords(Number(e.target.value))}
+                    className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] text-muted">Min–Max chữ</label>
+                  <div className="flex gap-1">
+                    <input
+                      type="number"
+                      min={300}
+                      value={minWords}
+                      onChange={(e) => setMinWords(Number(e.target.value))}
+                      className="w-1/2 rounded border border-hairline bg-page px-1.5 py-1.5 font-mono text-ink"
+                    />
+                    <input
+                      type="number"
+                      min={500}
+                      value={maxWords}
+                      onChange={(e) => setMaxWords(Number(e.target.value))}
+                      className="w-1/2 rounded border border-hairline bg-page px-1.5 py-1.5 font-mono text-ink"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] text-muted">Phân cảnh chuẩn</label>
+                  <input
+                    value={structureTemplate}
+                    onChange={(e) => setStructureTemplate(e.target.value)}
+                    className="w-full rounded border border-hairline bg-page px-2 py-1.5 font-mono text-ink"
+                  />
+                </div>
               </div>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 sm:col-span-2">
@@ -526,21 +611,141 @@ export function ProjectWizardModal({
 
             {arcs.length > 0 && (
               <div className="space-y-2 pt-2">
-                <p className="text-[11px] font-semibold text-ink">
-                  Lộ trình Arc đề xuất ({arcs.length} Arc):
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-[11px] font-semibold text-ink">
+                      Lộ trình Arc đề xuất ({arcs.length} Arc):
+                    </p>
+                    {arcs.length < effectiveArcCount && (
+                      <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-800 dark:text-amber-300">
+                        AI trả về {arcs.length}/{effectiveArcCount} Arc — có thể thêm tay hoặc tạo lại
+                      </span>
+                    )}
+                    {arcs[arcs.length - 1]?.endChapter !== arcSuggestion.plannedChapters && (
+                      <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-800 dark:text-amber-300">
+                        Mốc cuối hiện là Ch.{arcs[arcs.length - 1]?.endChapter} (mục tiêu Ch.{arcSuggestion.plannedChapters})
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prevEnd = arcs[arcs.length - 1]?.endChapter ?? 0;
+                      const nextStart = prevEnd + 1;
+                      const nextEnd = Math.max(
+                        nextStart,
+                        Math.min(arcSuggestion.plannedChapters, nextStart + estChaptersPerArc - 1)
+                      );
+                      setArcs((prev) => [
+                        ...prev,
+                        {
+                          arcIndex: prev.length + 1,
+                          title: `Arc ${prev.length + 1}`,
+                          startChapter: nextStart,
+                          endChapter: nextEnd,
+                          goal: "",
+                          keyConflicts: "",
+                          resolutionTarget: "",
+                        },
+                      ]);
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-2 py-1 text-[10px] text-ink hover:bg-surface cursor-pointer"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Thêm Arc</span>
+                  </button>
+                </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {arcs.map((arc, idx) => (
                     <div
                       key={`${arc.arcIndex}-${idx}`}
-                      className="rounded border border-hairline bg-page p-2.5 text-[11px]"
+                      className="space-y-1.5 rounded border border-hairline bg-page p-2.5 text-[11px]"
                     >
-                      <p className="font-medium text-ink">
-                        Arc {arc.arcIndex}: {arc.title} (Ch. {arc.startChapter}–{arc.endChapter})
-                      </p>
-                      <p className="mt-0.5 text-muted">{arc.goal}</p>
+                      <div className="flex items-center gap-1.5">
+                        <span className="shrink-0 font-mono text-[10px] font-semibold text-muted">
+                          Arc {idx + 1}
+                        </span>
+                        <input
+                          value={arc.title}
+                          onChange={(e) =>
+                            setArcs((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, title: e.target.value } : item
+                              )
+                            )
+                          }
+                          aria-label={`Tên Arc ${idx + 1}`}
+                          className="min-w-0 flex-1 rounded border border-hairline bg-surface px-1.5 py-0.5 text-[11px] font-medium text-ink"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          value={arc.startChapter}
+                          onChange={(e) =>
+                            setArcs((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, startChapter: Math.max(1, Number(e.target.value) || 1) }
+                                  : item
+                              )
+                            )
+                          }
+                          aria-label={`Chương bắt đầu Arc ${idx + 1}`}
+                          className="w-14 rounded border border-hairline bg-surface px-1 py-0.5 text-center font-mono text-[10px] text-ink"
+                        />
+                        <span className="text-muted">–</span>
+                        <input
+                          type="number"
+                          min={arc.startChapter}
+                          value={arc.endChapter}
+                          onChange={(e) =>
+                            setArcs((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? {
+                                      ...item,
+                                      endChapter: Math.max(
+                                        item.startChapter,
+                                        Number(e.target.value) || item.startChapter
+                                      ),
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          aria-label={`Chương kết thúc Arc ${idx + 1}`}
+                          className="w-14 rounded border border-hairline bg-surface px-1 py-0.5 text-center font-mono text-[10px] text-ink"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setArcs((prev) =>
+                              prev
+                                .filter((_, i) => i !== idx)
+                                .map((item, i) => ({ ...item, arcIndex: i + 1 }))
+                            )
+                          }
+                          aria-label={`Xoá Arc ${idx + 1}`}
+                          className="rounded border border-hairline p-1 text-muted hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={arc.goal}
+                        onChange={(e) =>
+                          setArcs((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, goal: e.target.value } : item
+                            )
+                          )
+                        }
+                        placeholder="Mục tiêu chính của Arc..."
+                        className="w-full rounded border border-hairline bg-surface px-1.5 py-1 text-[10px] text-ink"
+                      />
                       {arc.keyConflicts && (
-                        <p className="mt-0.5 text-[10px] text-muted">
+                        <p className="text-[10px] text-muted">
                           Xung đột: {arc.keyConflicts}
                         </p>
                       )}
@@ -659,6 +864,7 @@ export function StudioPlannerSection({
   const [arcGoal, setArcGoal] = useState("");
   const [arcConflicts, setArcConflicts] = useState("");
   const [arcResolution, setArcResolution] = useState("");
+  const [generatingArc, setGeneratingArc] = useState(false);
 
   // Beat Sheet batch AI generation
   const [beatStartChapter, setBeatStartChapter] = useState(latestChapterNumber + 1);
@@ -712,7 +918,23 @@ export function StudioPlannerSection({
         setArcs(data.arcs ?? []);
         setBlueprints(data.blueprints ?? []);
         setBeatStartChapter(latestChapterNumber + 1);
-        setArcIndex((data.arcs?.length ?? 0) + 1);
+        const fetchedArcs = data.arcs ?? [];
+        setArcIndex(fetchedArcs.length + 1);
+        if (fetchedArcs.length > 0) {
+          const last = [...fetchedArcs].sort((a, b) => b.endChapter - a.endChapter)[0];
+          const avgSpan = Math.max(
+            10,
+            Math.round(
+              fetchedArcs.reduce(
+                (sum, a) => sum + Math.max(1, a.endChapter - a.startChapter + 1),
+                0
+              ) / fetchedArcs.length
+            )
+          );
+          const nextStart = Math.max(last.endChapter + 1, latestChapterNumber + 1);
+          setArcStart(nextStart);
+          setArcEnd(nextStart + avgSpan - 1);
+        }
       })
       .catch((error) => {
         if (active) {
@@ -753,16 +975,85 @@ export function StudioPlannerSection({
     }
   };
 
-  const resetArcForm = (nextIdx: number) => {
+  const resetArcForm = (nextIdx: number, sourceArcs: StoryArc[] = arcs) => {
     setEditingArcId(null);
     setArcIndex(nextIdx);
     setArcTitle("");
-    setArcStart(Math.max(1, latestChapterNumber + 1));
-    setArcEnd(Math.max(10, latestChapterNumber + 10));
+    const lastArc =
+      sourceArcs.length > 0
+        ? [...sourceArcs].sort((a, b) => b.endChapter - a.endChapter)[0]
+        : null;
+    const avgSpan =
+      sourceArcs.length > 0
+        ? Math.max(
+            10,
+            Math.round(
+              sourceArcs.reduce(
+                (sum, a) => sum + Math.max(1, a.endChapter - a.startChapter + 1),
+                0
+              ) / sourceArcs.length
+            )
+          )
+        : 10;
+    const nextStart = lastArc
+      ? Math.max(lastArc.endChapter + 1, latestChapterNumber + 1)
+      : Math.max(1, latestChapterNumber + 1);
+    setArcStart(nextStart);
+    setArcEnd(nextStart + avgSpan - 1);
     setArcStatus("planned");
     setArcGoal("");
     setArcConflicts("");
     setArcResolution("");
+  };
+
+  const handleGenerateArcCompletion = async () => {
+    if (!dbConnected || !novelSlug) return;
+    setGeneratingArc(true);
+    try {
+      const data = await apiFetch<{
+        arc?: {
+          title: string;
+          goal: string;
+          keyConflicts: string;
+          resolutionTarget: string;
+        };
+        modelUsed?: string;
+        keyUsed?: string;
+      }>("/api/admin/factory/arcs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "generate",
+          novelSlug,
+          arcIndex,
+          startChapter: arcStart,
+          endChapter: arcEnd,
+          title: arcTitle,
+          goal: arcGoal,
+          keyConflicts: arcConflicts,
+          resolutionTarget: arcResolution,
+          provider: preferredProvider === "zai-api" ? "zai-api" : "gemini",
+        }),
+        nextAction: "Kiểm tra API key của nguồn AI đã chọn và thử lại.",
+      });
+      if (!data.arc) {
+        onNotice("AI không trả về dữ liệu Arc hợp lệ.", "error");
+        return;
+      }
+      if (data.arc.title) setArcTitle(data.arc.title);
+      if (data.arc.goal) setArcGoal(data.arc.goal);
+      if (data.arc.keyConflicts) setArcConflicts(data.arc.keyConflicts);
+      if (data.arc.resolutionTarget) setArcResolution(data.arc.resolutionTarget);
+      const meta = [data.modelUsed, data.keyUsed].filter(Boolean).join(" · ");
+      onNotice(
+        `AI đã hoàn thiện Arc #${arcIndex}${meta ? ` (${meta})` : ""}. Rà soát lại rồi bấm Lưu Arc.`,
+        "success"
+      );
+    } catch (error) {
+      onNotice(formatApiErrorMessage(error), "error");
+    } finally {
+      setGeneratingArc(false);
+    }
   };
 
   const handleSaveArc = async (e: React.FormEvent) => {
@@ -1235,14 +1526,32 @@ export function StudioPlannerSection({
               className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-ink"
             />
           </div>
-          <button
-            type="submit"
-            disabled={busy}
-            className="inline-flex items-center gap-1.5 rounded bg-ink px-4 py-2 text-xs font-medium text-page hover:opacity-90 disabled:opacity-50 cursor-pointer"
-          >
-            <Save className="h-3.5 w-3.5" />
-            <span>{editingArcId ? "Cập nhật Arc" : "Lưu Arc"}</span>
-          </button>
+          <div className="space-y-2 pt-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                disabled={busy || generatingArc}
+                className="inline-flex items-center gap-1.5 rounded bg-ink px-4 py-2 text-xs font-medium text-page hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>{editingArcId ? "Cập nhật Arc" : "Lưu Arc"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy || generatingArc || !dbConnected}
+                onClick={() => void handleGenerateArcCompletion()}
+                className="inline-flex items-center gap-1.5 rounded border border-accent/50 bg-accent/15 px-3.5 py-2 text-xs font-medium text-ink hover:bg-accent/25 disabled:opacity-50 cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>
+                  {generatingArc ? "AI đang hoàn thiện..." : "AI Hoàn thiện Arc"}
+                </span>
+              </button>
+            </div>
+            <p className="text-[10px] text-muted">
+              Viết tay tên hoặc ý tưởng nháp (hoặc để trống theo dải chương), bấm <strong>AI Hoàn thiện Arc</strong> để AI viết đủ các trường theo Story Bible & Arc liền kề rồi kiểm tra trước khi Lưu.
+            </p>
+          </div>
         </form>
       </section>
 

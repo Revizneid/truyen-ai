@@ -6,14 +6,18 @@ import { ACCENT_TONES, generateMonogram, slugifyTitle } from "./novels.ts";
 import {
   buildBeatSheetBatchPrompt,
   buildProjectWizardPrompt,
+  buildStoryArcRefinePrompt,
   mapChapterBlueprintRow,
   mapStoryArcRow,
   normalizeSceneBeats,
   parseBeatSheetBatchOutput,
   parseProjectWizardOutput,
+  parseStoryArcRefineOutput,
   type ChapterBlueprintRow,
   type GeneratedStoryArcPlan,
   type ProjectWizardGenerated,
+  type StoryArcRefineDraft,
+  type StoryArcRefineResult,
   type StoryArcRow,
 } from "./studio.ts";
 import type {
@@ -251,6 +255,7 @@ export async function generateProjectWizardDraftWithCloud(input: {
   mainCharacters?: string;
   tone?: string;
   plannedChapters: number;
+  desiredArcCount?: number;
   targetWords: number;
   structureTemplate?: string;
   preferredProvider?: FactoryProvider;
@@ -276,15 +281,19 @@ export async function generateProjectWizardDraftWithCloud(input: {
     mainCharacters: input.mainCharacters,
     tone: input.tone,
     plannedChapters: input.plannedChapters,
+    desiredArcCount: input.desiredArcCount,
     targetWords: input.targetWords,
     structureTemplate: input.structureTemplate,
   });
 
+  const effectiveArcCount = input.desiredArcCount ?? (input.plannedChapters > 80 ? 12 : 5);
+  const maxOutputTokens = effectiveArcCount >= 10 ? 16384 : 8192;
+
   const raw = await picked.provider.generate(prompt, {
     signal: input.signal,
-    timeoutMs: 90_000,
+    timeoutMs: 120_000,
     temperature: 0.65,
-    maxOutputTokens: 8192,
+    maxOutputTokens,
     thinkingBudget: 512,
     responseMimeType: "application/json",
   });
@@ -628,6 +637,122 @@ export async function generateBeatSheetsWithCloud(options: {
     arcs: updated.arcs,
     blueprints: updated.blueprints,
     generatedChapters,
+    providerUsed: picked.providerType,
+    modelUsed: picked.provider.getLastUsedModel?.(),
+    keyUsed: picked.provider.getLastUsedKeyLabel?.(),
+  };
+}
+
+export async function generateStoryArcCompletionWithCloud(options: {
+  novelSlug: string;
+  draft: StoryArcRefineDraft;
+  preferredProvider?: FactoryProvider;
+  signal: AbortSignal;
+}): Promise<{
+  arc: StoryArcRefineResult;
+  providerUsed: "gemini" | "zai-api";
+  modelUsed?: string;
+  keyUsed?: string;
+}> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
+  await ensureSchema();
+  const sql = getSql();
+
+  const [{ novel }, plans, bibleRows, summaryRows] = await Promise.all([
+    getNovelFromStore(options.novelSlug),
+    listStudioPlansDb(options.novelSlug),
+    sql<
+      Array<{
+        novel_slug: string;
+        world_rules: string;
+        characters: string;
+        plot_outline: string;
+        style_guide: string;
+        current_arc: string;
+        target_words: number;
+        updated_at: Date | string;
+      }>
+    >`
+      SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc, target_words, updated_at
+      FROM story_bibles
+      WHERE novel_slug = ${options.novelSlug}
+    `,
+    sql<
+      Array<{
+        chapter_number: number;
+        summary: string;
+        key_events: string;
+      }>
+    >`
+      SELECT chapter_number, summary, key_events
+      FROM chapter_summaries
+      WHERE novel_slug = ${options.novelSlug}
+      ORDER BY chapter_number DESC
+      LIMIT 6
+    `,
+  ]);
+
+  if (!novel) {
+    throw new Error(`Không tìm thấy truyện "${options.novelSlug}".`);
+  }
+
+  const picked = await pickAvailableCloudProvider(options.preferredProvider, {
+    role: "utility",
+    taskType: "utility",
+    novelSlug: options.novelSlug,
+  });
+  if (!picked) {
+    throw new Error("Chưa cấu hình API key cloud (Gemini hoặc Z.ai API).");
+  }
+
+  const bible: StoryBible | null = bibleRows[0]
+    ? {
+        novelSlug: bibleRows[0].novel_slug,
+        worldRules: bibleRows[0].world_rules,
+        characters: bibleRows[0].characters,
+        plotOutline: bibleRows[0].plot_outline,
+        styleGuide: bibleRows[0].style_guide,
+        currentArc: bibleRows[0].current_arc,
+        targetWords: bibleRows[0].target_words,
+        updatedAt: toIso(bibleRows[0].updated_at),
+      }
+    : null;
+
+  const cleanSummaries = summaryRows
+    .reverse()
+    .filter((s) => s.summary && !isCorruptedChapterSummary(s.summary))
+    .map((s) => ({
+      chapterNumber: s.chapter_number,
+      summary: s.summary,
+      keyEvents: s.key_events,
+    }));
+
+  const prompt = buildStoryArcRefinePrompt({
+    novelTitle: novel.title,
+    novelSynopsis: novel.synopsis,
+    bible,
+    existingArcs: plans.arcs,
+    recentSummaries: cleanSummaries,
+    draft: options.draft,
+  });
+
+  const raw = await picked.provider.generate(prompt, {
+    signal: options.signal,
+    timeoutMs: 60_000,
+    temperature: 0.6,
+    maxOutputTokens: 2048,
+    thinkingBudget: 256,
+    responseMimeType: "application/json",
+    taskType: "utility",
+  });
+
+  const refined = parseStoryArcRefineOutput(raw);
+  if (!refined) {
+    throw new Error("AI không trả về dữ liệu Arc JSON hợp lệ. Vui lòng thử lại.");
+  }
+
+  return {
+    arc: refined,
     providerUsed: picked.providerType,
     modelUsed: picked.provider.getLastUsedModel?.(),
     keyUsed: picked.provider.getLastUsedKeyLabel?.(),

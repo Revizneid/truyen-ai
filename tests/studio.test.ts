@@ -4,12 +4,15 @@ import { buildFactoryPrompt } from "../src/lib/factory.ts";
 import {
   buildBeatSheetBatchPrompt,
   buildProjectWizardPrompt,
+  buildStoryArcRefinePrompt,
   formatBlueprintForWriterPrompt,
   mapChapterBlueprintRow,
   mapStoryArcRow,
   normalizeSceneBeats,
   parseBeatSheetBatchOutput,
   parseProjectWizardOutput,
+  parseStoryArcRefineOutput,
+  suggestArcPlanForChapters,
 } from "../src/lib/studio.ts";
 
 describe("story studio helpers", () => {
@@ -184,6 +187,105 @@ describe("story studio helpers", () => {
     assert.ok(fullPrompt.includes("Hồ sơ Arc & Beat Sheet dẫn hướng"));
     assert.ok(fullPrompt.includes("Dấu Vết Trên Vách"));
     assert.ok(fullPrompt.includes("Thấy ký tự khắc chìm."));
+  });
+
+  it("scales Project Wizard Arc count dynamically for 30, 100, 300, 1000, and 3000 chapters", () => {
+    assert.equal(suggestArcPlanForChapters(15).arcCount, 2);
+    assert.equal(suggestArcPlanForChapters(30).arcCount, 3);
+    assert.equal(suggestArcPlanForChapters(100).arcCount, 6);
+    assert.equal(suggestArcPlanForChapters(300).arcCount, 10);
+    assert.equal(suggestArcPlanForChapters(1000).arcCount, 18);
+    assert.equal(suggestArcPlanForChapters(3000).arcCount, 30);
+    assert.equal(suggestArcPlanForChapters(9999).plannedChapters, 5000);
+    assert.equal(suggestArcPlanForChapters(9999).arcCount, 40);
+
+    const prompt300 = buildProjectWizardPrompt({
+      genre: "Khoa Huyễn",
+      premise: "Tu luyện tinh hải vượt qua đại nạn quái thú trên Địa Cầu.",
+      plannedChapters: 300,
+      targetWords: 2500,
+    });
+    assert.ok(prompt300.includes("ĐÚNG 10 Arc"));
+    assert.ok(prompt300.includes("Chương 300"));
+
+    const prompt1000 = buildProjectWizardPrompt({
+      genre: "Huyền Huyễn",
+      premise: "Hành trình vươn tới đỉnh cao chư thiên của một đệ tử ngoại môn.",
+      plannedChapters: 1000,
+      targetWords: 2500,
+    });
+    assert.ok(prompt1000.includes("1.000 chương"));
+    assert.ok(prompt1000.includes("ĐÚNG 18 Arc"));
+
+    const promptCustom = buildProjectWizardPrompt({
+      genre: "Huyền Huyễn",
+      premise: "Bản trường ca xuyên qua vạn giới cổ đại.",
+      plannedChapters: 3000,
+      desiredArcCount: 25,
+      targetWords: 2500,
+    });
+    assert.ok(promptCustom.includes("3.000 chương"));
+    assert.ok(promptCustom.includes("ĐÚNG 25 Arc"));
+  });
+
+  it("builds and parses Story Arc AI completion prompts with continuity context", () => {
+    const prompt = buildStoryArcRefinePrompt({
+      novelTitle: "Tinh Hải Du Ký",
+      novelSynopsis: "Hành trình từ Địa Cầu ra vũ trụ.",
+      bible: {
+        novelSlug: "tinh-hai",
+        worldRules: "Hệ thống cảnh giới tinh không.",
+        characters: "Lâm Viễn.",
+        plotOutline: "Tiến hóa lên đỉnh cao.",
+        styleGuide: "Hào sảng.",
+        currentArc: "Arc 5",
+        targetWords: 2500,
+        updatedAt: "2026-12-01T00:00:00Z",
+      },
+      existingArcs: [
+        {
+          id: 1,
+          novelSlug: "tinh-hai",
+          arcIndex: 5,
+          title: "Quy Tông Vĩnh Hằng",
+          startChapter: 241,
+          endChapter: 300,
+          goal: "Chinh phục Vũ Trụ Chi Chủ",
+          keyConflicts: "Nguyên Thủy Vũ Trụ",
+          resolutionTarget: "Phá giải nguồn gốc thôn phệ",
+          status: "active",
+          createdAt: "2026-12-01T00:00:00Z",
+          updatedAt: "2026-12-01T00:00:00Z",
+        },
+      ],
+      recentSummaries: [
+        {
+          chapterNumber: 300,
+          summary: "Lâm Viễn mở ra cánh cửa hải ngoại tinh vực.",
+          keyEvents: "Khai mở thông đạo mới.",
+        },
+      ],
+      draft: {
+        arcIndex: 6,
+        startChapter: 301,
+        endChapter: 360,
+        title: "Hải Ngoại Tinh Vực",
+        goal: "Khám phá nền văn minh cổ ngoài rìa vũ trụ",
+      },
+    });
+
+    assert.ok(prompt.includes("Arc 6 (Chương 301–360)"));
+    assert.ok(prompt.includes("Hải Ngoại Tinh Vực"));
+    assert.ok(prompt.includes("Quy Tông Vĩnh Hằng"));
+    assert.ok(prompt.includes("Khai mở thông đạo mới."));
+
+    const parsed = parseStoryArcRefineOutput(
+      '```json\n{"title": "Hải Ngoại Tinh Vực: Tàn Tích Cổ", "goal": "Khám phá tàn tích.", "keyConflicts": "Thế lực ngoại vực.", "resolutionTarget": "Thu hồi lõi cổ."}\n```'
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.title, "Hải Ngoại Tinh Vực: Tàn Tích Cổ");
+    assert.equal(parsed.resolutionTarget, "Thu hồi lõi cổ.");
+    assert.equal(parseStoryArcRefineOutput("invalid json"), null);
   });
 });
 

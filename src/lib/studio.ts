@@ -17,6 +17,11 @@ function stripJsonFence(rawText: string): string {
   return trimmed;
 }
 
+export const MIN_PLANNED_CHAPTERS = 5;
+export const MAX_PLANNED_CHAPTERS = 5000;
+export const MIN_WIZARD_ARC_COUNT = 2;
+export const MAX_WIZARD_ARC_COUNT = 40;
+
 export interface ProjectWizardPromptInput {
   titleHint?: string;
   genre: string;
@@ -24,8 +29,71 @@ export interface ProjectWizardPromptInput {
   mainCharacters?: string;
   tone?: string;
   plannedChapters: number;
+  desiredArcCount?: number;
   targetWords: number;
   structureTemplate?: string;
+}
+
+export interface ArcScaleSuggestion {
+  plannedChapters: number;
+  arcCount: number;
+  chaptersPerArc: number;
+  scaleLabel: string;
+}
+
+/**
+ * Recommends a balanced Arc count and chapter pacing from the total planned chapters.
+ */
+export function suggestArcPlanForChapters(plannedChapters: number): ArcScaleSuggestion {
+  const planned = Math.max(
+    MIN_PLANNED_CHAPTERS,
+    Math.min(MAX_PLANNED_CHAPTERS, Math.floor(Number(plannedChapters) || 30))
+  );
+
+  let arcCount: number;
+  let scaleLabel: string;
+
+  if (planned <= 15) {
+    arcCount = 2;
+    scaleLabel = "Truyện ngắn";
+  } else if (planned <= 40) {
+    arcCount = 3;
+    scaleLabel = "Truyện vừa";
+  } else if (planned <= 80) {
+    arcCount = 4;
+    scaleLabel = "Truyện trung bình";
+  } else if (planned <= 150) {
+    arcCount = 6;
+    scaleLabel = "Truyện dài";
+  } else if (planned <= 240) {
+    arcCount = 8;
+    scaleLabel = "Truyện dài";
+  } else if (planned <= 400) {
+    arcCount = 10;
+    scaleLabel = "Trường thiên";
+  } else if (planned <= 700) {
+    arcCount = 14;
+    scaleLabel = "Trường thiên";
+  } else if (planned <= 1200) {
+    arcCount = 18;
+    scaleLabel = "Đại trường thiên";
+  } else if (planned <= 2000) {
+    arcCount = 24;
+    scaleLabel = "Đại trường thiên";
+  } else if (planned <= 3500) {
+    arcCount = 30;
+    scaleLabel = "Sử thi / Huyền huyễn dài kỳ";
+  } else {
+    arcCount = Math.min(MAX_WIZARD_ARC_COUNT, Math.round(planned / 100));
+    scaleLabel = "Sử thi siêu dài";
+  }
+
+  return {
+    plannedChapters: planned,
+    arcCount,
+    chaptersPerArc: Math.max(1, Math.round(planned / arcCount)),
+    scaleLabel,
+  };
 }
 
 export interface GeneratedStoryArcPlan {
@@ -51,9 +119,20 @@ export interface ProjectWizardGenerated {
 }
 
 export function buildProjectWizardPrompt(input: ProjectWizardPromptInput): string {
-  const planned = Math.max(5, Math.min(300, Math.floor(input.plannedChapters || 30)));
+  const suggestion = suggestArcPlanForChapters(input.plannedChapters);
+  const planned = suggestion.plannedChapters;
   const targetWords = Math.max(800, Math.min(6000, Math.floor(input.targetWords || 2500)));
-  const arcCount = planned <= 15 ? 2 : planned <= 40 ? 3 : planned <= 80 ? 4 : 5;
+  const rawDesired =
+    typeof input.desiredArcCount === "number" && Number.isFinite(input.desiredArcCount)
+      ? Math.floor(input.desiredArcCount)
+      : suggestion.arcCount;
+  const maxAllowedForSize = Math.max(MIN_WIZARD_ARC_COUNT, Math.min(MAX_WIZARD_ARC_COUNT, planned));
+  const arcCount = Math.max(MIN_WIZARD_ARC_COUNT, Math.min(maxAllowedForSize, rawDesired));
+  const chaptersPerArc = Math.max(1, Math.round(planned / arcCount));
+  const arcDetailHint =
+    arcCount >= 12
+      ? "Mỗi Arc viết súc tích 1–2 câu cho goal, keyConflicts, resolutionTarget để JSON đầy đủ và không bị cắt."
+      : "Mỗi Arc nêu rõ bước tiến cảnh giới/cốt truyện, xung đột trung tâm và đích giải quyết cuối Arc.";
 
   return [
     `Bạn là tổng biên tập tiểu thuyết chuyên nghiệp của Mộc Văn Studio. Hãy xây dựng ĐỀ ÁN TRUYỆN HOÀN CHỈNH bằng tiếng Việt từ ý tưởng hạt nhân dưới đây.`,
@@ -62,7 +141,8 @@ export function buildProjectWizardPrompt(input: ProjectWizardPromptInput): strin
         ? `- Tên truyện gợi ý (có thể giữ hoặc nâng tầm): ${input.titleHint.trim()}`
         : `- Tên truyện: tự đặt 1 tên văn chương, giàu hình ảnh và sát thể loại`,
       `- Thể loại chính: ${input.genre.trim() || "Kỳ Ảo"}`,
-      `- Quy mô dự kiến: ${planned} chương (~${targetWords.toLocaleString("vi-VN")} chữ/chương), chia thành ${arcCount} Arc liên hoàn từ Khởi đầu → Cao trào → Kết thúc.`,
+      `- Quy mô dự kiến: ${planned.toLocaleString("vi-VN")} chương (~${targetWords.toLocaleString("vi-VN")} chữ/chương, mức ${suggestion.scaleLabel}).`,
+      `- Yêu cầu lộ trình Arc BẮT BUỘC: chia thành **ĐÚNG ${arcCount} Arc** liên hoàn (trung bình ~${chaptersPerArc} chương/Arc), nối tiếp liền mạch từ Chương 1 đến đúng Chương ${planned} (KHÔNG nhảy số, KHÔNG chồng lấp, KHÔNG tự rút gọn về 5 Arc). ${arcDetailHint}`,
       input.structureTemplate?.trim()
         ? `- Quy cách phân cảnh dự kiến: ${input.structureTemplate.trim()}`
         : `- Quy cách phân cảnh dự kiến: mỗi chương chia 3 phân cảnh ## 1, ## 2, ## 3`,
@@ -74,7 +154,7 @@ export function buildProjectWizardPrompt(input: ProjectWizardPromptInput): strin
     ]
       .filter(Boolean)
       .join("\n"),
-    `Trả về DUY NHẤT một JSON hợp lệ (không giải thích ngoài JSON) theo đúng schema sau:\n{\n  "title": "Tên bộ truyện",\n  "synopsis": "Văn án giới thiệu hấp dẫn 2-4 câu để hiển thị cho độc giả",\n  "tags": ["tag1", "tag2", "tag3"],\n  "worldRules": "Thiết lập thế giới, hệ thống quy tắc, địa danh, cấm kỵ cốt lõi",\n  "characters": "Hồ sơ nhân vật chính/phụ, quan hệ và cách xưng hô cố định",\n  "plotOutline": "Xương sống cốt truyện từ đầu đến cuối qua ${planned} chương",\n  "styleGuide": "Chuẩn văn phong, nhịp kể, ngôi kể và quy cách ## 1, ## 2, ## 3",\n  "currentArc": "Mô tả trọng tâm Arc 1",\n  "arcs": [\n    {\n      "arcIndex": 1,\n      "title": "Tên Arc 1",\n      "startChapter": 1,\n      "endChapter": 10,\n      "goal": "Mục tiêu chính của Arc 1",\n      "keyConflicts": "Xung đột & phản diện trọng tâm",\n      "resolutionTarget": "Nút thắt được giải quyết ở cuối Arc 1"\n    }\n  ]\n}`,
+    `Trả về DUY NHẤT một JSON hợp lệ (không giải thích ngoài JSON) theo đúng schema sau (mảng "arcs" phải có ĐÚNG ${arcCount} phần tử với arcIndex từ 1 đến ${arcCount}):\n{\n  "title": "Tên bộ truyện",\n  "synopsis": "Văn án giới thiệu hấp dẫn 2-4 câu để hiển thị cho độc giả",\n  "tags": ["tag1", "tag2", "tag3"],\n  "worldRules": "Thiết lập thế giới, hệ thống quy tắc, địa danh, cấm kỵ cốt lõi",\n  "characters": "Hồ sơ nhân vật chính/phụ, quan hệ và cách xưng hô cố định",\n  "plotOutline": "Xương sống cốt truyện từ đầu đến cuối qua ${planned.toLocaleString("vi-VN")} chương",\n  "styleGuide": "Chuẩn văn phong, nhịp kể, ngôi kể và quy cách ## 1, ## 2, ## 3",\n  "currentArc": "Mô tả trọng tâm Arc 1",\n  "arcs": [\n    {\n      "arcIndex": 1,\n      "title": "Tên Arc 1",\n      "startChapter": 1,\n      "endChapter": ${chaptersPerArc},\n      "goal": "Mục tiêu chính của Arc 1",\n      "keyConflicts": "Xung đột & phản diện trọng tâm",\n      "resolutionTarget": "Nút thắt được giải quyết ở cuối Arc 1"\n    }\n  ]\n}`,
   ].join("\n\n");
 }
 
@@ -440,5 +520,130 @@ export function mapChapterBlueprintRow(row: ChapterBlueprintRow): ChapterBluepri
     createdAt: rowIso(row.created_at),
     updatedAt: rowIso(row.updated_at),
   };
+}
+
+export interface StoryArcRefineDraft {
+  arcIndex: number;
+  startChapter: number;
+  endChapter: number;
+  title?: string;
+  goal?: string;
+  keyConflicts?: string;
+  resolutionTarget?: string;
+}
+
+export interface StoryArcRefineResult {
+  title: string;
+  goal: string;
+  keyConflicts: string;
+  resolutionTarget: string;
+}
+
+/**
+ * Builds a prompt that refines/completes a user's manual Story Arc draft in context
+ * of the Story Bible, surrounding Arcs, and recent chapter summaries.
+ */
+export function buildStoryArcRefinePrompt(input: {
+  novelTitle: string;
+  novelSynopsis?: string;
+  bible: StoryBible | null;
+  existingArcs: StoryArc[];
+  recentSummaries: Array<{ chapterNumber: number; summary: string; keyEvents?: string }>;
+  draft: StoryArcRefineDraft;
+}): string {
+  const { draft } = input;
+  const sortedArcs = [...input.existingArcs].sort((a, b) => a.arcIndex - b.arcIndex);
+  const prevArc = sortedArcs
+    .filter((a) => a.arcIndex < draft.arcIndex)
+    .pop();
+  const nextArc = sortedArcs.find((a) => a.arcIndex > draft.arcIndex);
+
+  const sections: string[] = [
+    `Bạn là tổng biên tập tiểu thuyết của Mộc Văn Studio. Hãy **HOÀN THIỆN & NÂNG TẦM** đề cương cho **Arc ${draft.arcIndex} (Chương ${draft.startChapter}–${draft.endChapter})** của bộ truyện "${input.novelTitle}".`,
+  ];
+
+  if (input.novelSynopsis?.trim()) {
+    sections.push(`## Văn án bộ truyện\n${input.novelSynopsis.trim()}`);
+  }
+
+  if (input.bible) {
+    const bibleLines = [
+      input.bible.worldRules?.trim() && `- Quy tắc thế giới: ${input.bible.worldRules.trim()}`,
+      input.bible.characters?.trim() && `- Nhân vật chính/phụ: ${input.bible.characters.trim()}`,
+      input.bible.plotOutline?.trim() && `- Xương sống cốt truyện: ${input.bible.plotOutline.trim()}`,
+      input.bible.styleGuide?.trim() && `- Tông truyện / Văn phong: ${input.bible.styleGuide.trim()}`,
+    ].filter(Boolean);
+    if (bibleLines.length > 0) {
+      sections.push(`## Story Bible\n${bibleLines.join("\n")}`);
+    }
+  }
+
+  if (sortedArcs.length > 0) {
+    const arcLines = sortedArcs
+      .map(
+        (a) =>
+          `- Arc ${a.arcIndex} (Ch.${a.startChapter}–${a.endChapter}, ${a.status}): ${a.title}${a.goal ? ` — ${a.goal}` : ""}${a.resolutionTarget ? ` [Đích: ${a.resolutionTarget}]` : ""}`
+      )
+      .join("\n");
+    sections.push(`## Các Arc hiện có trong lộ trình\n${arcLines}`);
+  }
+
+  if (input.recentSummaries.length > 0) {
+    const sumLines = input.recentSummaries
+      .slice(-5)
+      .map(
+        (s) =>
+          `- Ch.${s.chapterNumber}: ${s.summary}${s.keyEvents ? ` [Sự kiện: ${s.keyEvents}]` : ""}`
+      )
+      .join("\n");
+    sections.push(`## Diễn biến gần nhất đã viết\n${sumLines}`);
+  }
+
+  const draftLines = [
+    `- Thứ tự / Phạm vi: Arc ${draft.arcIndex} (Chương ${draft.startChapter}–${draft.endChapter})`,
+    draft.title?.trim() ? `- Tên Arc người dùng nhập: ${draft.title.trim()}` : "- Tên Arc: (chưa có, hãy tự đặt tên văn chương sát nội dung)",
+    draft.goal?.trim() ? `- Ý tưởng mục tiêu nháp: ${draft.goal.trim()}` : "- Mục tiêu chính: (chưa có, hãy đề xuất)",
+    draft.keyConflicts?.trim() ? `- Xung đột & nút thắt nháp: ${draft.keyConflicts.trim()}` : "- Xung đột & nút thắt: (chưa có, hãy đề xuất)",
+    draft.resolutionTarget?.trim() ? `- Đích giải quyết nháp: ${draft.resolutionTarget.trim()}` : "- Đích giải quyết cuối Arc: (chưa có, hãy đề xuất)",
+  ];
+  sections.push(`## Bản nháp thủ công của tác giả (PHẢI GIỮ ĐÚNG Ý TƯỞNG GỐC nếu đã nhập)\n${draftLines.join("\n")}`);
+
+  const continuityHints: string[] = [];
+  if (prevArc) {
+    continuityHints.push(
+      `Nối tiếp mượt từ kết Arc ${prevArc.arcIndex} ("${prevArc.title}"${prevArc.resolutionTarget ? ` — ${prevArc.resolutionTarget}` : ""}).`
+    );
+  }
+  if (nextArc) {
+    continuityHints.push(
+      `Tạo bàn đạp hợp lý dẫn sang Arc ${nextArc.arcIndex} ("${nextArc.title}"${nextArc.goal ? ` — ${nextArc.goal}` : ""}).`
+    );
+  }
+  if (continuityHints.length > 0) {
+    sections.push(`## Yêu cầu nối mạch\n${continuityHints.map((h) => `- ${h}`).join("\n")}`);
+  }
+
+  sections.push(
+    `Trả về DUY NHẤT JSON hợp lệ (không giải thích ngoài JSON):\n{\n  "title": "Tên Arc hoàn chỉnh (giữ hoặc nâng tầm tên tác giả đã nhập)",\n  "goal": "Mục tiêu chính rõ ràng 2-3 câu, cụ thể hóa ý tưởng của tác giả",\n  "keyConflicts": "Xung đột, phe đối lập, nút thắt chính của Arc (2-3 câu)",\n  "resolutionTarget": "Kết quả/biến chuyển lớn khép lại cuối Arc (1-2 câu)"\n}`
+  );
+
+  return sections.join("\n\n");
+}
+
+export function parseStoryArcRefineOutput(rawText: string): StoryArcRefineResult | null {
+  try {
+    const parsed = JSON.parse(stripJsonFence(rawText)) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return null;
+    const str = (key: string) =>
+      typeof parsed[key] === "string" ? parsed[key].trim() : "";
+    const title = str("title");
+    const goal = str("goal");
+    const keyConflicts = str("keyConflicts");
+    const resolutionTarget = str("resolutionTarget");
+    if (!title && !goal && !keyConflicts && !resolutionTarget) return null;
+    return { title, goal, keyConflicts, resolutionTarget };
+  } catch {
+    return null;
+  }
 }
 
