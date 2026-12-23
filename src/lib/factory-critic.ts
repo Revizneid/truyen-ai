@@ -43,10 +43,33 @@ export function buildContinuityCriticPrompt(options: {
   ];
 
   if (options.bible) {
+    const entityLines = (options.bible.structuredEntities ?? [])
+      .slice(0, 20)
+      .map(
+        (e) =>
+          `  - ${e.name}${e.role ? ` (${e.role})` : ""}${e.status && e.status !== "active" ? ` [${e.status.toUpperCase()}]` : ""}${e.currentState ? `: ${e.currentState}` : ""}`
+      );
+    const pronounLines = (options.bible.pronounMatrix ?? [])
+      .slice(0, 20)
+      .map(
+        (p) =>
+          `  - ${p.from} ↔ ${p.to}: gọi "${p.callAs}", xưng "${p.selfAs}"${p.context ? ` (${p.context})` : ""}`
+      );
+    const ledgerLines = (options.bible.continuityLedger ?? [])
+      .filter((item) => item.status === "open")
+      .slice(0, 20)
+      .map(
+        (item) =>
+          `  - [${item.kind}] ${item.title}${item.introducedChapter ? ` (Ch.${item.introducedChapter})` : ""}${item.detail ? `: ${item.detail}` : ""}`
+      );
+
     const bibleBlock = [
       options.bible.loreGlossary?.trim() && `- Lore Glossary (Thuật ngữ/Địa danh/Tổ chức): ${options.bible.loreGlossary.trim()}`,
       options.bible.worldRules?.trim() && `- Quy tắc thế giới: ${options.bible.worldRules.trim()}`,
       options.bible.characters?.trim() && `- Nhân vật & xưng hô: ${options.bible.characters.trim()}`,
+      entityLines.length > 0 && `- Thực thể có cấu trúc (CHÚ Ý nhân vật DECEASED/INACTIVE):\n${entityLines.join("\n")}`,
+      pronounLines.length > 0 && `- Ma trận xưng hô bắt buộc:\n${pronounLines.join("\n")}`,
+      ledgerLines.length > 0 && `- Sổ cái nhất quán đang mở (Hooks / Vật chứng / Vết thương):\n${ledgerLines.join("\n")}`,
       options.bible.styleGuide?.trim() && `- Văn phong chuẩn: ${options.bible.styleGuide.trim()}`,
       options.bible.currentArc?.trim() && `- Arc hiện tại: ${options.bible.currentArc.trim()}`,
     ]

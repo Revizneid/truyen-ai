@@ -264,6 +264,29 @@ async function initSchemaAndSeed(): Promise<void> {
     `;
 
     await tx`
+      CREATE TABLE IF NOT EXISTS story_audit_runs (
+        id SERIAL PRIMARY KEY,
+        novel_slug TEXT NOT NULL REFERENCES novels(slug) ON DELETE CASCADE,
+        scope_label TEXT NOT NULL,
+        start_chapter INTEGER NOT NULL,
+        end_chapter INTEGER NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'static',
+        model TEXT NOT NULL DEFAULT 'rule-engine',
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        summary TEXT NOT NULL DEFAULT '',
+        overall_score INTEGER,
+        issues_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await tx`
+      CREATE INDEX IF NOT EXISTS story_audit_runs_novel_idx
+      ON story_audit_runs(novel_slug, created_at DESC)
+    `;
+
+    await tx`
       CREATE INDEX IF NOT EXISTS factory_jobs_status_retry_idx
       ON factory_jobs(status, next_retry_at)
     `;

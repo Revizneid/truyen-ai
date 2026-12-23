@@ -170,7 +170,8 @@ export type FactoryTaskType =
   | "polish"
   | "utility"
   | "sync_memory"
-  | "regression";
+  | "regression"
+  | "audit";
 
 export type LintRuleId =
   | "repeated-phrase"
@@ -333,6 +334,50 @@ export interface PromptQualityStat {
   avgEditRatio: number | null;
   avgPolishCount: number;
   avgQaScore: number | null;
+}
+
+export type AuditIssueCategory =
+  | "dead_character"
+  | "pronoun_drift"
+  | "timeline_conflict"
+  | "plot_contradiction"
+  | "item_injury_drift"
+  | "location_jump"
+  | "stale_hook"
+  | "character_ooc"
+  | "chapter_seam"
+  | "glossary_mismatch"
+  | "missing_memory"
+  | "structure_gap";
+
+export type AuditIssueStatus = "open" | "resolved" | "dismissed";
+
+export interface StoryAuditIssue {
+  id: string;
+  source: "static" | "llm";
+  category: AuditIssueCategory;
+  severity: CriticSeverity;
+  chapterNumbers: number[];
+  evidence: string;
+  message: string;
+  suggestion: string;
+  status: AuditIssueStatus;
+}
+
+export interface StoryAuditRun {
+  id: number;
+  novelSlug: string;
+  scopeLabel: string;
+  startChapter: number;
+  endChapter: number;
+  mode: "static" | "deep";
+  model: string;
+  promptTokens: number;
+  outputTokens: number;
+  summary: string;
+  overallScore: number | null;
+  issues: StoryAuditIssue[];
+  createdAt: string;
 }
 
 export interface StudioEvalRun {

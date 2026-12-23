@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { BookOpen, ClipboardList, ListChecks, Settings2 } from "lucide-react";
+import { BookOpen, ClipboardList, ListChecks, Settings2, ShieldCheck } from "lucide-react";
 import type { Novel } from "@/types/novel";
 
 const WORKSPACE_TABS = [
   { key: "plan", label: "Kế hoạch & Beat Sheet", icon: ListChecks },
   { key: "queue", label: "Hàng đợi & Duyệt QA", icon: ClipboardList },
   { key: "bible", label: "Story Bible & Trí nhớ", icon: BookOpen },
+  { key: "audit", label: "Rà soát Logic", icon: ShieldCheck },
   { key: "settings", label: "Nguồn AI & Cài đặt", icon: Settings2 },
 ] as const;
 
