@@ -13,6 +13,7 @@ import {
   type WorkbenchAutosaveRecord,
   type WorkbenchDraftSnapshot,
 } from "@/lib/workbench-autosave";
+import { computeEditRatio } from "@/lib/draft-feedback";
 import { useStudioToast } from "@/components/studio/StudioToastProvider";
 import {
   formatDecisionToastMessage,
@@ -50,6 +51,10 @@ export function ChapterWorkbenchClient({
     content: string[];
     summary: string;
     qaJson: Record<string, unknown>;
+    initialTitle?: string | null;
+    initialContent?: string[] | null;
+    promptVersion?: string;
+    polishCount?: number;
     updatedAt: string;
   };
   context: {
@@ -119,6 +124,21 @@ export function ChapterWorkbenchClient({
   const [polishInstruction, setPolishInstruction] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmAction, setConfirmAction] = useState<WorkbenchAction | null>(null);
+  const [selectedReasons, setSelectedReasons] = useState<string[]>([]);
+
+  const estimatedEditRatio = useMemo(() => {
+    const baseline =
+      draft.initialContent && draft.initialContent.length > 0
+        ? draft.initialContent
+        : serverSnapshot.paragraphs;
+    return computeEditRatio(baseline, paragraphs);
+  }, [draft.initialContent, serverSnapshot.paragraphs, paragraphs]);
+
+  const toggleReason = (reason: string) => {
+    setSelectedReasons((prev) =>
+      prev.includes(reason) ? prev.filter((r) => r !== reason) : [...prev, reason]
+    );
+  };
 
   const [autosaveHydrated, setAutosaveHydrated] = useState(false);
   const [autosaveNote, setAutosaveNote] = useState<string | null>(null);
@@ -311,9 +331,10 @@ export function ChapterWorkbenchClient({
                 summary,
                 keyEvents,
                 characterStates,
+                decisionReasons: selectedReasons,
                 publishNow: confirmAction === "approve_now",
               }
-            : { action: apiAction }
+            : { action: apiAction, decisionReasons: selectedReasons }
         ),
       });
 
@@ -407,6 +428,7 @@ export function ChapterWorkbenchClient({
             title={title}
             paragraphs={paragraphs}
             serverParagraphs={serverSnapshot.paragraphs}
+            initialParagraphs={draft.initialContent ?? null}
             revisionHistory={revisionHistory}
             lintIssues={lintIssues}
             criticIssues={criticReport?.issues ?? []}
@@ -487,8 +509,14 @@ export function ChapterWorkbenchClient({
       <WorkbenchActionBar
         busy={busy}
         confirmAction={confirmAction}
+        selectedReasons={selectedReasons}
+        estimatedEditRatio={estimatedEditRatio}
+        onToggleReason={toggleReason}
         onRequestAction={(action) => setConfirmAction(action)}
-        onCancelConfirm={() => setConfirmAction(null)}
+        onCancelConfirm={() => {
+          setConfirmAction(null);
+          setSelectedReasons([]);
+        }}
         onConfirmDecision={() => void handleConfirmDecision()}
       />
     </div>

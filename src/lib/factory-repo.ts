@@ -32,6 +32,11 @@ import {
   computeStudioCapacity,
   type StudioCapacityReport,
 } from "./studio-capacity.ts";
+import {
+  classifyHumanDecision,
+  computeEditRatio,
+  normalizeDecisionReasons,
+} from "./draft-feedback.ts";
 import { listApiKeysForAdminDb } from "./key-pool-repo.ts";
 import {
   mapChapterBlueprintRow,
@@ -58,9 +63,11 @@ import type {
   FactoryProvider,
   FactoryScheduleDay,
   FactoryScheduleEntry,
+  HumanDecision,
   LintIssue,
   NovelStatus,
   PostApproveSuggestions,
+  PromptQualityStat,
   PronounRule,
   ProseLintConfig,
   RecentChaptersContextMode,
@@ -1532,10 +1539,11 @@ export async function submitJobResultDb(
         attempts: number;
         scheduled_publish_at: string | null;
         prompt_used: string;
+        prompt_version: string | null;
       }>
     >`
       SELECT id, novel_slug, target_chapter, status, worker_id, attempts,
-             scheduled_publish_at, prompt_used
+             scheduled_publish_at, prompt_used, prompt_version
       FROM factory_jobs
       WHERE id = ${id}
       FOR UPDATE
@@ -1643,22 +1651,38 @@ export async function submitJobResultDb(
       qa.softWarnings.push(wordDiscipline.softWarning);
     }
 
+    const jobPromptVersion = job.prompt_version || CURRENT_PROMPT_VERSION;
+    const [existingDraft] = await tx<
+      Array<{ initial_content: unknown; qa_json: unknown }>
+    >`SELECT initial_content, qa_json FROM factory_job_drafts WHERE job_id = ${job.id}`;
+    const existingDraftQa = existingDraft ? parseQaJson(existingDraft.qa_json) : {};
+    const awaitingFreshInitial = existingDraftQa.awaitingFreshInitial === true;
+
+    const nextQaPayload = {
+      hardErrors: qa.hardErrors,
+      softWarnings: qa.softWarnings,
+      score: qa.score,
+      wordCount: qa.wordCount,
+      keyEvents,
+      characterStates,
+      lintIssues,
+    };
+
     await tx`
-      INSERT INTO factory_job_drafts (job_id, title, content, summary, qa_json, updated_at)
+      INSERT INTO factory_job_drafts (
+        job_id, title, content, summary, qa_json,
+        initial_title, initial_content, prompt_version, polish_count, updated_at
+      )
       VALUES (
         ${job.id},
         ${title},
         ${tx.json(content)},
         ${input.summary?.trim() ?? ""},
-        ${tx.json({
-          hardErrors: qa.hardErrors,
-          softWarnings: qa.softWarnings,
-          score: qa.score,
-          wordCount: qa.wordCount,
-          keyEvents,
-          characterStates,
-          lintIssues,
-        })},
+        ${tx.json(nextQaPayload)},
+        ${title},
+        ${tx.json(content)},
+        ${jobPromptVersion},
+        0,
         NOW()
       )
       ON CONFLICT (job_id) DO UPDATE SET
@@ -1666,6 +1690,37 @@ export async function submitJobResultDb(
         content = EXCLUDED.content,
         summary = EXCLUDED.summary,
         qa_json = EXCLUDED.qa_json,
+        initial_title = CASE
+          WHEN ${awaitingFreshInitial} OR factory_job_drafts.initial_content IS NULL
+            THEN EXCLUDED.initial_title
+          ELSE factory_job_drafts.initial_title
+        END,
+        initial_content = CASE
+          WHEN ${awaitingFreshInitial} OR factory_job_drafts.initial_content IS NULL
+            THEN EXCLUDED.initial_content
+          ELSE factory_job_drafts.initial_content
+        END,
+        prompt_version = CASE
+          WHEN ${awaitingFreshInitial} OR factory_job_drafts.initial_content IS NULL
+            THEN EXCLUDED.prompt_version
+          ELSE factory_job_drafts.prompt_version
+        END,
+        polish_count = CASE
+          WHEN ${awaitingFreshInitial} THEN 0
+          ELSE factory_job_drafts.polish_count
+        END,
+        human_decision = CASE
+          WHEN ${awaitingFreshInitial} THEN NULL
+          ELSE factory_job_drafts.human_decision
+        END,
+        decision_reasons = CASE
+          WHEN ${awaitingFreshInitial} THEN '[]'::jsonb
+          ELSE factory_job_drafts.decision_reasons
+        END,
+        edit_ratio = CASE
+          WHEN ${awaitingFreshInitial} THEN NULL
+          ELSE factory_job_drafts.edit_ratio
+        END,
         updated_at = NOW()
     `;
 
@@ -1820,11 +1875,14 @@ export async function approveFactoryDraftDb(
     summary?: string;
     keyEvents?: string;
     characterStates?: string;
+    decisionReasons?: string[];
     publishNow?: boolean;
   }
 ): Promise<{
   qaScore: number;
   qaNotes: string;
+  editRatio: number;
+  humanDecision: HumanDecision;
   postApproveSuggestions: PostApproveSuggestions;
 }> {
   await ensureSchema();
@@ -1837,8 +1895,18 @@ export async function approveFactoryDraftDb(
     if (!job) throw new FactoryJobConflictError("Job không tồn tại.");
     if (job.status !== "qa_review") throw new FactoryJobConflictError("Job không ở trạng thái qa_review.");
 
-    const [draft] = await tx<Array<{ title: string; content: string[] | string; summary: string; qa_json: string | Record<string, unknown> }>>`
-      SELECT title, content, summary, qa_json FROM factory_job_drafts WHERE job_id = ${id}
+    const [draft] = await tx<
+      Array<{
+        title: string;
+        content: string[] | string;
+        summary: string;
+        qa_json: string | Record<string, unknown>;
+        initial_content: unknown;
+        polish_count: number | null;
+      }>
+    >`
+      SELECT title, content, summary, qa_json, initial_content, polish_count
+      FROM factory_job_drafts WHERE job_id = ${id}
     `;
     if (!draft) throw new FactoryJobConflictError("Không có bản nháp để duyệt.");
 
@@ -1894,10 +1962,30 @@ export async function approveFactoryDraftDb(
       revisionHistory: readRevisionHistory(draftQa),
     });
 
+    const initialParagraphs = parseParagraphArray(draft.initial_content);
+    const editBaseline =
+      initialParagraphs.length > 0
+        ? initialParagraphs
+        : parseParagraphArray(draft.content);
+    const editRatio = computeEditRatio(editBaseline, content);
+    const polishCount = Math.max(0, Number(draft.polish_count) || 0);
+    const humanDecision = classifyHumanDecision({
+      action: "approve",
+      editRatio,
+      polishCount,
+    });
+    const decisionReasons = normalizeDecisionReasons(input.decisionReasons);
+
     await tx`
       UPDATE factory_job_drafts
-      SET title = ${title}, content = ${tx.json(content)}, summary = ${summary},
-          qa_json = ${tx.json(mergedQaJson)}, updated_at = NOW()
+      SET title = ${title},
+          content = ${tx.json(content)},
+          summary = ${summary},
+          qa_json = ${tx.json(mergedQaJson)},
+          human_decision = ${humanDecision},
+          decision_reasons = ${tx.json(decisionReasons)},
+          edit_ratio = ${editRatio},
+          updated_at = NOW()
       WHERE job_id = ${id}
     `;
 
@@ -1958,6 +2046,8 @@ export async function approveFactoryDraftDb(
     return {
       qaScore: qa.score,
       qaNotes: qa.softWarnings.join("; ") || "Admin duyệt QA 1-click.",
+      editRatio,
+      humanDecision,
       postApproveSuggestions: {
         completedArcTitles: completedArcs.map((a) => a.title),
         suggestedHooks,
@@ -1967,9 +2057,14 @@ export async function approveFactoryDraftDb(
   });
 }
 
-export async function rewriteFactoryDraftDb(id: number, note?: string): Promise<void> {
+export async function rewriteFactoryDraftDb(
+  id: number,
+  note?: string,
+  decisionReasons?: string[]
+): Promise<void> {
   await ensureSchema();
   const sql = getSql();
+  const cleanReasons = normalizeDecisionReasons(decisionReasons);
   await sql.begin(async (tx) => {
     const [job] = await tx<Array<{ status: string }>>`
       SELECT status FROM factory_jobs WHERE id = ${id} FOR UPDATE
@@ -1977,6 +2072,25 @@ export async function rewriteFactoryDraftDb(id: number, note?: string): Promise<
     if (!job) throw new FactoryJobConflictError("Job không tồn tại.");
     if (job.status !== "qa_review") throw new FactoryJobConflictError("Job không ở trạng thái qa_review.");
     assertFactoryJobTransition(job.status as FactoryJobStatusValue, "pending");
+
+    const [draft] = await tx<Array<{ qa_json: unknown }>>`
+      SELECT qa_json FROM factory_job_drafts WHERE job_id = ${id} FOR UPDATE
+    `;
+    if (draft) {
+      const nextQa = {
+        ...parseQaJson(draft.qa_json),
+        awaitingFreshInitial: true,
+      };
+      await tx`
+        UPDATE factory_job_drafts
+        SET human_decision = 'rewrite_requested',
+            decision_reasons = ${tx.json(cleanReasons)},
+            qa_json = ${tx.json(nextQa)},
+            updated_at = NOW()
+        WHERE job_id = ${id}
+      `;
+    }
+
     await tx`
       UPDATE factory_jobs SET status = 'pending', attempts = attempts + 1,
         stage = 'queued',
@@ -1990,9 +2104,14 @@ export async function rewriteFactoryDraftDb(id: number, note?: string): Promise<
   });
 }
 
-export async function rejectFactoryDraftDb(id: number, note?: string): Promise<void> {
+export async function rejectFactoryDraftDb(
+  id: number,
+  note?: string,
+  decisionReasons?: string[]
+): Promise<void> {
   await ensureSchema();
   const sql = getSql();
+  const cleanReasons = normalizeDecisionReasons(decisionReasons);
   await sql.begin(async (tx) => {
     const [job] = await tx<Array<{ status: string }>>`
       SELECT status FROM factory_jobs WHERE id = ${id} FOR UPDATE
@@ -2001,6 +2120,15 @@ export async function rejectFactoryDraftDb(id: number, note?: string): Promise<v
     if (job.status !== "qa_review") throw new FactoryJobConflictError("Job không ở trạng thái qa_review.");
     assertFactoryJobTransition(job.status as FactoryJobStatusValue, "failed");
     const message = note?.trim() || "Admin từ chối bản nháp.";
+
+    await tx`
+      UPDATE factory_job_drafts
+      SET human_decision = 'rejected',
+          decision_reasons = ${tx.json(cleanReasons)},
+          updated_at = NOW()
+      WHERE job_id = ${id}
+    `;
+
     await tx`
       UPDATE factory_jobs SET status = 'failed', qa_notes = ${message},
         error_log = ${message}, last_error = ${message},
@@ -2018,6 +2146,13 @@ export interface FactoryDraftContextResult {
     content: string[];
     summary: string;
     qaJson: Record<string, unknown>;
+    initialTitle: string | null;
+    initialContent: string[] | null;
+    promptVersion: string;
+    humanDecision: HumanDecision | null;
+    decisionReasons: string[];
+    editRatio: number | null;
+    polishCount: number;
     createdAt: string;
     updatedAt: string;
   };
@@ -2047,6 +2182,13 @@ export async function getFactoryDraftContextDb(
       content: unknown;
       summary: string;
       qa_json: unknown;
+      initial_title: string | null;
+      initial_content: unknown;
+      prompt_version: string | null;
+      human_decision: string | null;
+      decision_reasons: unknown;
+      edit_ratio: number | null;
+      polish_count: number | null;
       created_at: Date | string;
       updated_at: Date | string;
       novel_slug: string;
@@ -2054,7 +2196,10 @@ export async function getFactoryDraftContextDb(
       job_status: string;
     }>
   >`
-    SELECT d.job_id, d.title, d.content, d.summary, d.qa_json, d.created_at, d.updated_at,
+    SELECT d.job_id, d.title, d.content, d.summary, d.qa_json,
+           d.initial_title, d.initial_content, d.prompt_version,
+           d.human_decision, d.decision_reasons, d.edit_ratio, d.polish_count,
+           d.created_at, d.updated_at,
            j.novel_slug, j.target_chapter, j.status AS job_status
     FROM factory_job_drafts d
     JOIN factory_jobs j ON j.id = d.job_id
@@ -2099,6 +2244,19 @@ export async function getFactoryDraftContextDb(
       content: parseParagraphArray(row.content),
       summary: row.summary,
       qaJson: parseQaJson(row.qa_json),
+      initialTitle: row.initial_title ?? null,
+      initialContent:
+        row.initial_content !== null && row.initial_content !== undefined
+          ? parseParagraphArray(row.initial_content)
+          : null,
+      promptVersion: row.prompt_version || CURRENT_PROMPT_VERSION,
+      humanDecision: (row.human_decision as HumanDecision | null) ?? null,
+      decisionReasons: normalizeDecisionReasons(parseJsonValue(row.decision_reasons, [])),
+      editRatio:
+        typeof row.edit_ratio === "number" && Number.isFinite(row.edit_ratio)
+          ? row.edit_ratio
+          : null,
+      polishCount: Math.max(0, Number(row.polish_count) || 0),
       createdAt:
         row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
       updatedAt:
@@ -2258,6 +2416,7 @@ export async function applyPolishedDraftDb(
           content = ${tx.json(nextContent)},
           summary = ${nextSummary},
           qa_json = ${tx.json(nextQaJson)},
+          polish_count = COALESCE(polish_count, 0) + 1,
           updated_at = NOW()
       WHERE job_id = ${jobId}
     `;
@@ -2623,10 +2782,12 @@ export async function pruneOldStudioTelemetryDb(options?: {
   usageLogRetentionDays?: number;
   jobPromptArchiveDays?: number;
   stagePayloadRetentionDays?: number;
+  initialDraftRetentionDays?: number;
 }): Promise<{
   deletedUsageLogs: number;
   compactedJobPrompts: number;
   clearedStagePayloads: number;
+  clearedInitialDrafts: number;
 }> {
   if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
   await ensureSchema();
@@ -2640,8 +2801,15 @@ export async function pruneOldStudioTelemetryDb(options?: {
         (Number(process.env.STAGE_PAYLOAD_RETENTION_DAYS) || archiveDays)
     )
   );
+  const initialDraftDays = Math.max(
+    14,
+    Math.floor(
+      options?.initialDraftRetentionDays ??
+        (Number(process.env.INITIAL_DRAFT_RETENTION_DAYS) || 60)
+    )
+  );
 
-  const [deletedLogs, compactedJobs, clearedStages] = await Promise.all([
+  const [deletedLogs, compactedJobs, clearedStages, clearedInitial] = await Promise.all([
     sql<{ id: number }[]>`
       DELETE FROM ai_usage_logs
       WHERE created_at < NOW() - make_interval(days => ${usageDays})
@@ -2664,13 +2832,166 @@ export async function pruneOldStudioTelemetryDb(options?: {
         AND stage_payload <> '{}'::jsonb
       RETURNING id
     `,
+    sql<{ job_id: number }[]>`
+      UPDATE factory_job_drafts d
+      SET initial_content = NULL, initial_title = NULL
+      FROM factory_jobs j
+      WHERE d.job_id = j.id
+        AND j.status IN ('completed', 'failed')
+        AND j.updated_at < NOW() - make_interval(days => ${initialDraftDays})
+        AND d.initial_content IS NOT NULL
+      RETURNING d.job_id
+    `,
   ]);
 
   return {
     deletedUsageLogs: deletedLogs.length,
     compactedJobPrompts: compactedJobs.length,
     clearedStagePayloads: clearedStages.length,
+    clearedInitialDrafts: clearedInitial.length,
   };
+}
+
+export async function getPromptFeedbackStatsDb(daysInput = 30): Promise<{
+  days: number;
+  byPromptModel: PromptQualityStat[];
+  topReasons: Array<{ reason: string; count: number }>;
+}> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
+  await ensureSchema();
+  const sql = getSql();
+  const days = Math.max(1, Math.min(180, Math.floor(Number(daysInput) || 30)));
+
+  const rows = await sql<
+    Array<{
+      job_id: number;
+      prompt_version: string | null;
+      human_decision: string | null;
+      decision_reasons: unknown;
+      edit_ratio: number | null;
+      polish_count: number | null;
+      qa_score: number | null;
+      writer_model: string | null;
+    }>
+  >`
+    SELECT d.job_id,
+           COALESCE(d.prompt_version, j.prompt_version, 'v1') AS prompt_version,
+           d.human_decision,
+           d.decision_reasons,
+           d.edit_ratio,
+           d.polish_count,
+           j.qa_score,
+           (
+             SELECT l.model
+             FROM ai_usage_logs l
+             WHERE l.job_id = d.job_id
+               AND l.task_type IN ('writer', 'scene_writer')
+               AND l.status_code BETWEEN 200 AND 299
+             ORDER BY l.created_at DESC
+             LIMIT 1
+           ) AS writer_model
+    FROM factory_job_drafts d
+    JOIN factory_jobs j ON j.id = d.job_id
+    WHERE d.human_decision IS NOT NULL
+      AND d.updated_at >= NOW() - make_interval(days => ${days})
+    ORDER BY d.updated_at DESC
+    LIMIT 500
+  `;
+
+  type Bucket = {
+    promptVersion: string;
+    model: string;
+    totalReviewed: number;
+    approvedCount: number;
+    approvedAsIsCount: number;
+    rewriteCount: number;
+    rejectedCount: number;
+    editSum: number;
+    editCount: number;
+    polishSum: number;
+    qaSum: number;
+    qaCount: number;
+  };
+
+  const buckets = new Map<string, Bucket>();
+  const reasonCounts = new Map<string, number>();
+
+  for (const r of rows) {
+    const promptVersion = r.prompt_version || "v1";
+    const model = r.writer_model || "unknown";
+    const key = `${promptVersion}::${model}`;
+    const b = buckets.get(key) ?? {
+      promptVersion,
+      model,
+      totalReviewed: 0,
+      approvedCount: 0,
+      approvedAsIsCount: 0,
+      rewriteCount: 0,
+      rejectedCount: 0,
+      editSum: 0,
+      editCount: 0,
+      polishSum: 0,
+      qaSum: 0,
+      qaCount: 0,
+    };
+
+    b.totalReviewed += 1;
+    if (
+      r.human_decision === "approved_as_is" ||
+      r.human_decision === "minor_manual_edit" ||
+      r.human_decision === "major_rewrite" ||
+      r.human_decision === "ai_polished"
+    ) {
+      b.approvedCount += 1;
+    }
+    if (r.human_decision === "approved_as_is") b.approvedAsIsCount += 1;
+    if (r.human_decision === "rewrite_requested") b.rewriteCount += 1;
+    if (r.human_decision === "rejected") b.rejectedCount += 1;
+
+    if (typeof r.edit_ratio === "number" && Number.isFinite(r.edit_ratio)) {
+      b.editSum += r.edit_ratio;
+      b.editCount += 1;
+    }
+    b.polishSum += Math.max(0, Number(r.polish_count) || 0);
+    if (typeof r.qa_score === "number" && Number.isFinite(r.qa_score)) {
+      b.qaSum += r.qa_score;
+      b.qaCount += 1;
+    }
+    buckets.set(key, b);
+
+    const reasons = normalizeDecisionReasons(parseJsonValue(r.decision_reasons, []));
+    for (const reason of reasons) {
+      reasonCounts.set(reason, (reasonCounts.get(reason) ?? 0) + 1);
+    }
+  }
+
+  const byPromptModel: PromptQualityStat[] = Array.from(buckets.values())
+    .map((b) => ({
+      promptVersion: b.promptVersion,
+      model: b.model,
+      totalReviewed: b.totalReviewed,
+      approvedCount: b.approvedCount,
+      approvedAsIsCount: b.approvedAsIsCount,
+      approvedAsIsRate:
+        b.approvedCount > 0
+          ? Number(((b.approvedAsIsCount / b.approvedCount) * 100).toFixed(1))
+          : 0,
+      rewriteCount: b.rewriteCount,
+      rejectedCount: b.rejectedCount,
+      avgEditRatio:
+        b.editCount > 0 ? Number((b.editSum / b.editCount).toFixed(4)) : null,
+      avgPolishCount:
+        b.totalReviewed > 0 ? Number((b.polishSum / b.totalReviewed).toFixed(2)) : 0,
+      avgQaScore:
+        b.qaCount > 0 ? Math.round(b.qaSum / b.qaCount) : null,
+    }))
+    .sort((a, b) => b.totalReviewed - a.totalReviewed);
+
+  const topReasons = Array.from(reasonCounts.entries())
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count);
+
+  return { days, byPromptModel, topReasons };
 }
 
 export async function getStudioAnalyticsDb(options?: {

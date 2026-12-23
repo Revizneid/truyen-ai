@@ -2,6 +2,7 @@
 
 import { AlertTriangle, CheckCircle2, RotateCcw } from "lucide-react";
 import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
+import { DECISION_REASON_TAGS } from "@/lib/draft-feedback";
 import type { PostApproveSuggestions } from "@/types/novel";
 
 export type WorkbenchAction =
@@ -70,16 +71,31 @@ const CONFIRM_COPY: Record<
 export function WorkbenchActionBar({
   busy,
   confirmAction,
+  selectedReasons = [],
+  estimatedEditRatio = null,
+  onToggleReason,
   onRequestAction,
   onCancelConfirm,
   onConfirmDecision,
 }: {
   busy: boolean;
   confirmAction: WorkbenchAction | null;
+  selectedReasons?: string[];
+  estimatedEditRatio?: number | null;
+  onToggleReason?: (reason: string) => void;
   onRequestAction: (action: WorkbenchAction) => void;
   onCancelConfirm: () => void;
   onConfirmDecision: () => void;
 }) {
+  const showReasons =
+    confirmAction === "rewrite" ||
+    confirmAction === "reject" ||
+    ((confirmAction === "approve_schedule" || confirmAction === "approve_now") &&
+      estimatedEditRatio !== null &&
+      estimatedEditRatio > 0.15);
+
+  const editPct =
+    estimatedEditRatio !== null ? Math.round(estimatedEditRatio * 100) : 0;
   return (
     <>
       <div className="fixed inset-x-0 bottom-0 z-40 border-t border-hairline bg-elevated/95 px-3 py-2.5 backdrop-blur lg:hidden">
@@ -121,6 +137,39 @@ export function WorkbenchActionBar({
           </button>
         </div>
       </div>
+
+      {showReasons && onToggleReason && (
+        <div
+          role="region"
+          aria-label="Chọn lý do phản hồi"
+          className="fixed inset-x-4 bottom-20 z-[60] mx-auto max-w-md rounded-lg border border-hairline bg-page p-3 text-xs shadow-xl"
+        >
+          <p className="mb-2 font-medium text-ink">
+            {confirmAction === "approve_schedule" || confirmAction === "approve_now"
+              ? `Bạn đã sửa ~${editPct}% bản AI gốc — gắn tag lý do (tùy chọn):`
+              : "Chọn nhanh lý do để cải thiện prompt (tùy chọn):"}
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {DECISION_REASON_TAGS.map((tag) => {
+              const active = selectedReasons.includes(tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => onToggleReason(tag)}
+                  className={`rounded border px-2 py-1 text-[11px] cursor-pointer ${
+                    active
+                      ? "border-accent bg-accent text-accent-contrast"
+                      : "border-hairline bg-surface text-ink hover:bg-elevated"
+                  }`}
+                >
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <ConfirmDialog
         open={confirmAction !== null}

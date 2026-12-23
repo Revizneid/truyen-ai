@@ -7,20 +7,27 @@ import type { DraftRevisionSnapshot } from "@/types/novel";
 export function WorkbenchDiffView({
   currentParagraphs,
   serverParagraphs,
+  initialParagraphs = null,
   revisionHistory,
 }: {
   currentParagraphs: string[];
   serverParagraphs: string[];
+  initialParagraphs?: string[] | null;
   revisionHistory: DraftRevisionSnapshot[];
 }) {
-  const [selectedSource, setSelectedSource] = useState<string>("server");
+  const [selectedSource, setSelectedSource] = useState<string>(
+    initialParagraphs && initialParagraphs.length > 0 ? "initial" : "server"
+  );
   const [onlyChanged, setOnlyChanged] = useState(false);
 
   const baseParagraphs = useMemo(() => {
+    if (selectedSource === "initial" && initialParagraphs && initialParagraphs.length > 0) {
+      return initialParagraphs;
+    }
     if (selectedSource === "server") return serverParagraphs;
     const revIdx = Number(selectedSource.replace("rev-", ""));
     return revisionHistory[revIdx]?.content ?? serverParagraphs;
-  }, [selectedSource, serverParagraphs, revisionHistory]);
+  }, [selectedSource, initialParagraphs, serverParagraphs, revisionHistory]);
 
   const diff = useMemo(
     () => diffChapterParagraphs(baseParagraphs, currentParagraphs),
@@ -44,6 +51,9 @@ export function WorkbenchDiffView({
             onChange={(e) => setSelectedSource(e.target.value)}
             className="rounded border border-hairline bg-page px-2 py-1 text-[11px] text-ink"
           >
+            {initialParagraphs && initialParagraphs.length > 0 && (
+              <option value="initial">Bản AI gốc ban đầu</option>
+            )}
             <option value="server">Bản đang lưu trên server</option>
             {revisionHistory.map((rev, idx) => (
               <option key={`${rev.savedAt}-${idx}`} value={`rev-${idx}`}>

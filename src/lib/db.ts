@@ -217,9 +217,50 @@ async function initSchemaAndSeed(): Promise<void> {
         content JSONB NOT NULL DEFAULT '[]'::jsonb,
         summary TEXT NOT NULL DEFAULT '',
         qa_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        initial_title TEXT,
+        initial_content JSONB,
+        prompt_version TEXT NOT NULL DEFAULT 'v1',
+        human_decision TEXT,
+        decision_reasons JSONB NOT NULL DEFAULT '[]'::jsonb,
+        edit_ratio REAL,
+        polish_count INTEGER NOT NULL DEFAULT 0,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
+    `;
+
+    await tx`ALTER TABLE factory_job_drafts ADD COLUMN IF NOT EXISTS initial_title TEXT`;
+    await tx`ALTER TABLE factory_job_drafts ADD COLUMN IF NOT EXISTS initial_content JSONB`;
+    await tx`ALTER TABLE factory_job_drafts ADD COLUMN IF NOT EXISTS prompt_version TEXT NOT NULL DEFAULT 'v1'`;
+    await tx`ALTER TABLE factory_job_drafts ADD COLUMN IF NOT EXISTS human_decision TEXT`;
+    await tx`ALTER TABLE factory_job_drafts ADD COLUMN IF NOT EXISTS decision_reasons JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await tx`ALTER TABLE factory_job_drafts ADD COLUMN IF NOT EXISTS edit_ratio REAL`;
+    await tx`ALTER TABLE factory_job_drafts ADD COLUMN IF NOT EXISTS polish_count INTEGER NOT NULL DEFAULT 0`;
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS studio_eval_runs (
+        id SERIAL PRIMARY KEY,
+        novel_slug TEXT NOT NULL,
+        target_chapter INTEGER NOT NULL,
+        prompt_version TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'dry-run',
+        model TEXT NOT NULL DEFAULT 'dry-run',
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        llm_calls INTEGER NOT NULL DEFAULT 0,
+        linter_score INTEGER,
+        critic_score INTEGER,
+        linter_issues_count INTEGER NOT NULL DEFAULT 0,
+        output_preview JSONB NOT NULL DEFAULT '[]'::jsonb,
+        prompt_preview_chars INTEGER NOT NULL DEFAULT 0,
+        notes TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await tx`
+      CREATE INDEX IF NOT EXISTS studio_eval_runs_case_idx
+      ON studio_eval_runs(novel_slug, target_chapter, created_at DESC)
     `;
 
     await tx`

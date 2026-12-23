@@ -169,7 +169,8 @@ export type FactoryTaskType =
   | "critic"
   | "polish"
   | "utility"
-  | "sync_memory";
+  | "sync_memory"
+  | "regression";
 
 export type LintRuleId =
   | "repeated-phrase"
@@ -287,14 +288,70 @@ export interface ReadingProgress {
 
 export type FactoryRunner = "local" | "cloud";
 
+export type HumanDecision =
+  | "approved_as_is"
+  | "minor_manual_edit"
+  | "major_rewrite"
+  | "ai_polished"
+  | "rewrite_requested"
+  | "rejected";
+
+export type DecisionReasonTag =
+  | "sai xưng hô"
+  | "sáo ngữ"
+  | "lạc Beat Sheet"
+  | "lệch độ dài"
+  | "lỗi mạch truyện"
+  | "khác";
+
 export interface FactoryJobDraft {
   jobId: number;
   title: string;
   content: string[];
   summary: string;
   qaJson: string;
+  initialTitle?: string | null;
+  initialContent?: string[] | null;
+  promptVersion?: string;
+  humanDecision?: HumanDecision | null;
+  decisionReasons?: string[];
+  editRatio?: number | null;
+  polishCount?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PromptQualityStat {
+  promptVersion: string;
+  model: string;
+  totalReviewed: number;
+  approvedCount: number;
+  approvedAsIsCount: number;
+  approvedAsIsRate: number;
+  rewriteCount: number;
+  rejectedCount: number;
+  avgEditRatio: number | null;
+  avgPolishCount: number;
+  avgQaScore: number | null;
+}
+
+export interface StudioEvalRun {
+  id: number;
+  novelSlug: string;
+  targetChapter: number;
+  promptVersion: string;
+  mode: "dry-run" | "live";
+  model: string;
+  promptTokens: number;
+  outputTokens: number;
+  llmCalls: number;
+  linterScore: number | null;
+  criticScore: number | null;
+  linterIssuesCount: number;
+  outputPreview: string[];
+  promptPreviewChars: number;
+  notes: string | null;
+  createdAt: string;
 }
 
 export type AiKeyTier = "free" | "paid";

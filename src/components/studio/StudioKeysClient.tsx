@@ -2,6 +2,7 @@
 
 import { KeyPoolSection } from "@/components/admin/KeyPoolSection";
 import { StudioCapacityCard } from "@/components/studio/StudioCapacityCard";
+import { StudioFeedbackStatsCard } from "@/components/studio/StudioFeedbackStatsCard";
 import { useStudioToast } from "@/components/studio/StudioToastProvider";
 
 export function StudioKeysClient({ dbConnected }: { dbConnected: boolean }) {
@@ -18,6 +19,7 @@ export function StudioKeysClient({ dbConnected }: { dbConnected: boolean }) {
         </p>
       </div>
       <StudioCapacityCard dbConnected={dbConnected} onNotice={showNotice} />
+      <StudioFeedbackStatsCard dbConnected={dbConnected} onNotice={showNotice} />
       <KeyPoolSection dbConnected={dbConnected} onNotice={showNotice} />
     </div>
   );

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { apiFetch, formatApiErrorMessage } from "@/lib/api-fetch";
 import { countVietnameseWords } from "@/lib/factory";
+import { DECISION_REASON_TAGS } from "@/lib/draft-feedback";
 import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
 import { useStudioToast } from "@/components/studio/StudioToastProvider";
 import type {
@@ -70,6 +71,7 @@ export function StudioDraftReviewPanel({
   const [polishInstruction, setPolishInstruction] = useState("");
   const [promptPreview, setPromptPreview] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<"rewrite" | "reject" | null>(null);
+  const [selectedReasons, setSelectedReasons] = useState<string[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -218,9 +220,10 @@ export function StudioDraftReviewPanel({
                 summary,
                 keyEvents,
                 characterStates,
+                decisionReasons: selectedReasons,
                 publishNow,
               }
-            : { action }
+            : { action, decisionReasons: selectedReasons }
         ),
       });
       showNotice(
@@ -473,6 +476,41 @@ export function StudioDraftReviewPanel({
           </button>
         </div>
       </div>
+
+      {confirmAction !== null && (
+        <div
+          role="region"
+          aria-label="Chọn lý do"
+          className="fixed inset-x-4 bottom-20 z-[60] mx-auto max-w-md rounded-lg border border-hairline bg-page p-3 text-xs shadow-xl"
+        >
+          <p className="mb-2 font-medium text-ink">
+            Chọn nhanh lý do {confirmAction === "rewrite" ? "viết lại" : "từ chối"} (tùy chọn):
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {DECISION_REASON_TAGS.map((tag) => {
+              const active = selectedReasons.includes(tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() =>
+                    setSelectedReasons((prev) =>
+                      prev.includes(tag) ? prev.filter((r) => r !== tag) : [...prev, tag]
+                    )
+                  }
+                  className={`rounded border px-2 py-1 text-[11px] cursor-pointer ${
+                    active
+                      ? "border-accent bg-accent text-accent-contrast"
+                      : "border-hairline bg-surface text-ink hover:bg-elevated"
+                  }`}
+                >
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <ConfirmDialog
         open={confirmAction !== null}

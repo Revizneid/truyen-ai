@@ -76,6 +76,7 @@ export async function PATCH(
       summary?: string;
       keyEvents?: string;
       characterStates?: string;
+      decisionReasons?: string[];
       note?: string;
       publishNow?: boolean;
     };
@@ -115,6 +116,9 @@ export async function PATCH(
         summary: body.summary,
         keyEvents: body.keyEvents,
         characterStates: body.characterStates,
+        decisionReasons: Array.isArray(body.decisionReasons)
+          ? body.decisionReasons
+          : undefined,
         publishNow: body.publishNow === true,
       });
       revalidatePath("/");
@@ -125,11 +129,19 @@ export async function PATCH(
     }
 
     if (body.action === "rewrite") {
-      await rewriteFactoryDraftDb(jobId, body.note);
+      await rewriteFactoryDraftDb(
+        jobId,
+        body.note,
+        Array.isArray(body.decisionReasons) ? body.decisionReasons : undefined
+      );
       return NextResponse.json({ ok: true });
     }
 
-    await rejectFactoryDraftDb(jobId, body.note);
+    await rejectFactoryDraftDb(
+      jobId,
+      body.note,
+      Array.isArray(body.decisionReasons) ? body.decisionReasons : undefined
+    );
     return NextResponse.json({ ok: true });
   } catch (error) {
     if (error instanceof FactoryJobConflictError) {

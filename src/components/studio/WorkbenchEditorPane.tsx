@@ -29,6 +29,7 @@ export function WorkbenchEditorPane({
   title,
   paragraphs,
   serverParagraphs,
+  initialParagraphs = null,
   revisionHistory,
   lintIssues,
   criticIssues,
@@ -55,6 +56,7 @@ export function WorkbenchEditorPane({
   title: string;
   paragraphs: string[];
   serverParagraphs: string[];
+  initialParagraphs?: string[] | null;
   revisionHistory: DraftRevisionSnapshot[];
   lintIssues: LintIssue[];
   criticIssues: CriticIssue[];
@@ -379,6 +381,7 @@ export function WorkbenchEditorPane({
         <WorkbenchDiffView
           currentParagraphs={paragraphs}
           serverParagraphs={serverParagraphs}
+          initialParagraphs={initialParagraphs}
           revisionHistory={revisionHistory}
         />
       ) : (
