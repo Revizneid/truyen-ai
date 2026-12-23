@@ -5,6 +5,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { StudioShellHeader } from "@/components/studio/StudioShellHeader";
 import { StudioToastProvider } from "@/components/studio/StudioToastProvider";
 import { isDatabaseConfigured } from "@/lib/db";
+import { getGlobalQaPendingCountDb } from "@/lib/factory-repo";
 import { requireAdminSession } from "@/lib/studio-server";
 
 export const metadata: Metadata = {
@@ -15,9 +16,12 @@ export const metadata: Metadata = {
 async function StudioLayoutShell({ children }: { children: ReactNode }) {
   await requireAdminSession();
   const dbConnected = isDatabaseConfigured();
+  const qaPendingTotal = dbConnected
+    ? await getGlobalQaPendingCountDb().catch(() => 0)
+    : 0;
   return (
     <StudioToastProvider>
-      <StudioShellHeader dbConnected={dbConnected} />
+      <StudioShellHeader dbConnected={dbConnected} qaPendingTotal={qaPendingTotal} />
       {children}
     </StudioToastProvider>
   );

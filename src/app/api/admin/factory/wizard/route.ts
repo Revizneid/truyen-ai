@@ -47,6 +47,7 @@ export async function POST(req: Request) {
       structureTemplate?: string;
       provider?: FactoryProvider;
       productionMode?: FactoryProductionMode;
+      bannedPhrases?: string[];
       arcs?: GeneratedStoryArcPlan[];
     };
 
@@ -106,6 +107,9 @@ export async function POST(req: Request) {
       structureTemplate: body.structureTemplate,
       provider: body.provider,
       productionMode: body.productionMode,
+      bannedPhrases: Array.isArray(body.bannedPhrases)
+        ? body.bannedPhrases.map((p) => String(p ?? "").trim()).filter(Boolean)
+        : undefined,
       arcs: Array.isArray(body.arcs) ? body.arcs : [],
     });
 

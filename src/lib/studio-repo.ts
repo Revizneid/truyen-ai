@@ -19,6 +19,7 @@ import {
 import type {
   BlueprintStatus,
   ChapterBlueprint,
+  ChapterWritingMode,
   FactoryProductionMode,
   FactoryProvider,
   Novel,
@@ -49,7 +50,7 @@ export async function listStudioPlansDb(novelSlug: string): Promise<{
     `,
     sql<ChapterBlueprintRow[]>`
       SELECT id, novel_slug, chapter_number, arc_id, working_title, scene_beats,
-             must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids,
+             must_include_hooks, continuity_notes, writing_mode, pinned_context_ids, excluded_context_ids,
              status, created_at, updated_at
       FROM chapter_blueprints
       WHERE novel_slug = ${novelSlug}
@@ -144,6 +145,7 @@ export async function upsertChapterBlueprintDb(input: {
   sceneBeats: SceneBeat[];
   mustIncludeHooks?: string;
   continuityNotes?: string;
+  writingMode?: ChapterWritingMode;
   pinnedContextIds?: string[];
   excludedContextIds?: string[];
   status?: BlueprintStatus;
@@ -154,6 +156,12 @@ export async function upsertChapterBlueprintDb(input: {
   const chapterNumber = Math.max(1, Math.floor(input.chapterNumber));
   const status: BlueprintStatus =
     input.status === "drafted" || input.status === "approved" ? input.status : "planned";
+  const writingMode: ChapterWritingMode | null =
+    input.writingMode === "scene-by-scene"
+      ? "scene-by-scene"
+      : input.writingMode === "standard"
+        ? "standard"
+        : null;
   const normalizedBeats = normalizeSceneBeats(input.sceneBeats);
   const pinnedIds = Array.isArray(input.pinnedContextIds)
     ? Array.from(new Set(input.pinnedContextIds.map((s) => String(s).trim()).filter(Boolean)))
@@ -165,12 +173,13 @@ export async function upsertChapterBlueprintDb(input: {
   const [saved] = await sql<ChapterBlueprintRow[]>`
     INSERT INTO chapter_blueprints (
       novel_slug, chapter_number, arc_id, working_title, scene_beats,
-      must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids, status
+      must_include_hooks, continuity_notes, writing_mode, pinned_context_ids, excluded_context_ids, status
     )
     VALUES (
       ${input.novelSlug}, ${chapterNumber}, ${input.arcId ?? null},
       ${input.workingTitle?.trim() ?? ""}, ${sql.json(normalizedBeats)},
       ${input.mustIncludeHooks?.trim() ?? ""}, ${input.continuityNotes?.trim() ?? ""},
+      ${writingMode ?? "standard"},
       ${sql.json(pinnedIds ?? [])}, ${sql.json(excludedIds ?? [])},
       ${status}
     )
@@ -180,6 +189,7 @@ export async function upsertChapterBlueprintDb(input: {
       scene_beats = EXCLUDED.scene_beats,
       must_include_hooks = EXCLUDED.must_include_hooks,
       continuity_notes = EXCLUDED.continuity_notes,
+      writing_mode = COALESCE(${writingMode}, chapter_blueprints.writing_mode),
       pinned_context_ids = COALESCE(${pinnedIds ? sql.json(pinnedIds) : null}, chapter_blueprints.pinned_context_ids),
       excluded_context_ids = COALESCE(${excludedIds ? sql.json(excludedIds) : null}, chapter_blueprints.excluded_context_ids),
       status = EXCLUDED.status,
@@ -311,6 +321,7 @@ export async function createNovelFromWizardDb(input: {
   structureTemplate?: string;
   provider?: FactoryProvider;
   productionMode?: FactoryProductionMode;
+  bannedPhrases?: string[];
   arcs: GeneratedStoryArcPlan[];
 }): Promise<{
   novel: Novel;
@@ -374,9 +385,18 @@ export async function createNovelFromWizardDb(input: {
       )
     `;
 
+    const bannedPhrases = Array.from(
+      new Set((input.bannedPhrases ?? []).map((p) => p.trim()).filter(Boolean))
+    ).slice(0, 60);
+    const initialStylePack = {
+      exemplars: [] as string[],
+      bannedPhrases,
+      characterVoices: [] as Array<{ character: string; voice: string }>,
+    };
+
     await tx`
       INSERT INTO story_bibles (
-        novel_slug, world_rules, characters, plot_outline, style_guide, current_arc, target_words, updated_at
+        novel_slug, world_rules, characters, plot_outline, style_guide, current_arc, style_pack, target_words, updated_at
       )
       VALUES (
         ${finalSlug},
@@ -385,6 +405,7 @@ export async function createNovelFromWizardDb(input: {
         ${input.plotOutline.trim()},
         ${input.styleGuide.trim()},
         ${input.currentArc.trim()},
+        ${tx.json(initialStylePack)},
         ${targetWords},
         NOW()
       )

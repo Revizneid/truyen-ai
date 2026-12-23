@@ -16,10 +16,13 @@ import {
 } from "lucide-react";
 import { apiFetch, formatApiErrorMessage } from "@/lib/api-fetch";
 import { ConfirmDialog, useModalAccessibility } from "@/components/admin/ConfirmDialog";
+import { StudioFinaleChecklistModal } from "@/components/studio/StudioFinaleChecklistModal";
+import { STUDIO_GENRE_PRESETS, type StudioGenrePreset } from "@/lib/studio-presets";
 import type { GeneratedStoryArcPlan } from "@/lib/studio";
 import type {
   BlueprintStatus,
   ChapterBlueprint,
+  ChapterWritingMode,
   FactoryProductionMode,
   FactoryProvider,
   Novel,
@@ -85,8 +88,25 @@ export function ProjectWizardModal({
   const [generating, setGenerating] = useState(false);
   const [creating, setCreating] = useState(false);
   const [metaBadge, setMetaBadge] = useState("");
+  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
+  const [presetBannedPhrases, setPresetBannedPhrases] = useState<string[]>([]);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const modalRef = useRef<HTMLDivElement>(null);
+
+  const applyPreset = (preset: StudioGenrePreset) => {
+    setSelectedPresetId(preset.id);
+    setGenre(preset.genre);
+    setTone(preset.tone);
+    setTargetWords(preset.targetWords);
+    setMinWords(preset.minWords);
+    setMaxWords(preset.maxWords);
+    setStructureTemplate(preset.structureTemplate);
+    if (!styleGuide.trim()) {
+      setStyleGuide(preset.styleGuide);
+    }
+    setPresetBannedPhrases(preset.bannedPhrases);
+    onNotice(`Đã áp dụng preset "${preset.label}" (gồm ${preset.bannedPhrases.length} sáo ngữ cấm).`, "success");
+  };
 
   const hasUnsavedInput = Boolean(
     premise.trim() ||
@@ -211,6 +231,7 @@ export function ProjectWizardModal({
           structureTemplate,
           provider: pipelineProvider,
           productionMode: defaultProductionMode,
+          bannedPhrases: presetBannedPhrases.length > 0 ? presetBannedPhrases : undefined,
           arcs,
         }),
       });
@@ -268,6 +289,28 @@ export function ProjectWizardModal({
         </div>
 
         <form onSubmit={handleCreateProject} className="space-y-4">
+          <div className="rounded-md border border-hairline bg-elevated/50 p-3">
+            <span className="mb-1.5 block text-[11px] font-medium text-ink">
+              Preset thể loại nhanh (tự điền độ dài, giọng văn & sáo ngữ cấm)
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {STUDIO_GENRE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => applyPreset(preset)}
+                  className={`rounded border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                    selectedPresetId === preset.id
+                      ? "border-accent bg-accent text-accent-contrast"
+                      : "border-hairline bg-page text-ink hover:bg-surface"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 gap-3 rounded-md border border-hairline bg-surface p-3.5 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-[11px] text-muted">Tên gợi ý (tuỳ chọn)</label>
@@ -628,7 +671,9 @@ export function StudioPlannerSection({
   const [bpHooks, setBpHooks] = useState("");
   const [bpContinuity, setBpContinuity] = useState("");
   const [bpStatus, setBpStatus] = useState<BlueprintStatus>("planned");
+  const [bpWritingMode, setBpWritingMode] = useState<ChapterWritingMode>("standard");
   const [bpBeats, setBpBeats] = useState<SceneBeat[]>([]);
+  const [finaleChecklistOpen, setFinaleChecklistOpen] = useState(false);
 
   // Confirmation dialog state
   const [confirmState, setConfirmState] = useState<
@@ -817,6 +862,7 @@ export function StudioPlannerSection({
     setBpHooks(bp.mustIncludeHooks);
     setBpContinuity(bp.continuityNotes);
     setBpStatus(bp.status);
+    setBpWritingMode(bp.writingMode === "scene-by-scene" ? "scene-by-scene" : "standard");
     setBpBeats(
       bp.sceneBeats.length > 0
         ? bp.sceneBeats
@@ -841,6 +887,7 @@ export function StudioPlannerSection({
           sceneBeats: bpBeats,
           mustIncludeHooks: bpHooks,
           continuityNotes: bpContinuity,
+          writingMode: bpWritingMode,
           status: bpStatus,
         }),
       });
@@ -932,12 +979,16 @@ export function StudioPlannerSection({
             <button
               type="button"
               disabled={busy || !dbConnected}
-              onClick={() =>
-                setConfirmState({
-                  kind: "toggle-finale",
-                  nextStatus: novelStatus === "Hoàn thành" ? "Đang ra" : "Hoàn thành",
-                })
-              }
+              onClick={() => {
+                if (novelStatus === "Hoàn thành") {
+                  setConfirmState({
+                    kind: "toggle-finale",
+                    nextStatus: "Đang ra",
+                  });
+                } else {
+                  setFinaleChecklistOpen(true);
+                }
+              }}
               className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-surface disabled:opacity-50 cursor-pointer"
             >
               <Flag className="h-3.5 w-3.5" />
@@ -1288,6 +1339,11 @@ export function StudioPlannerSection({
                       <span className="text-[11px] text-muted">
                         ({bp.sceneBeats.length} phân cảnh)
                       </span>
+                      {bp.writingMode === "scene-by-scene" && (
+                        <span className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-800 dark:text-sky-300">
+                          Từng cảnh
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       <button
@@ -1455,6 +1511,24 @@ export function StudioPlannerSection({
                         ))}
                       </div>
 
+                      <div className="rounded border border-hairline bg-surface p-2.5">
+                        <label className="inline-flex items-center gap-2 font-medium text-ink cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={bpWritingMode === "scene-by-scene"}
+                            onChange={(e) =>
+                              setBpWritingMode(
+                                e.target.checked ? "scene-by-scene" : "standard"
+                              )
+                            }
+                          />
+                          <span>Chương then chốt (Viết từng cảnh)</span>
+                        </label>
+                        <p className="mt-1 text-[11px] text-muted">
+                          Sinh riêng từng cảnh trong Beat Sheet và nối 300 chữ cuối cảnh trước (có resume nếu dừng giữa chừng). Tốn ~1 lượt LLM / cảnh (thường 4–5 lượt/chương) — chỉ nên bật cho chương cao trào, mở Arc hoặc kết truyện.
+                        </p>
+                      </div>
+
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                         <div>
                           <label className="mb-1 block text-[11px] text-muted">
@@ -1495,6 +1569,18 @@ export function StudioPlannerSection({
           </div>
         )}
       </section>
+
+      <StudioFinaleChecklistModal
+        open={finaleChecklistOpen}
+        novelSlug={novelSlug}
+        novelTitle={novelTitle}
+        busy={busy}
+        onClose={() => setFinaleChecklistOpen(false)}
+        onConfirm={() => {
+          setFinaleChecklistOpen(false);
+          void handleToggleNovelStatus("Hoàn thành");
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(confirmState)}

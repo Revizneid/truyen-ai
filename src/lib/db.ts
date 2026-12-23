@@ -353,6 +353,7 @@ async function initSchemaAndSeed(): Promise<void> {
         continuity_notes TEXT NOT NULL DEFAULT '',
         pinned_context_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
         excluded_context_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+        writing_mode TEXT NOT NULL DEFAULT 'standard',
         status TEXT NOT NULL DEFAULT 'planned',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -362,6 +363,7 @@ async function initSchemaAndSeed(): Promise<void> {
 
     await tx`ALTER TABLE chapter_blueprints ADD COLUMN IF NOT EXISTS pinned_context_ids JSONB NOT NULL DEFAULT '[]'::jsonb`;
     await tx`ALTER TABLE chapter_blueprints ADD COLUMN IF NOT EXISTS excluded_context_ids JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await tx`ALTER TABLE chapter_blueprints ADD COLUMN IF NOT EXISTS writing_mode TEXT NOT NULL DEFAULT 'standard'`;
 
     await tx`
       CREATE INDEX IF NOT EXISTS chapter_blueprints_novel_idx

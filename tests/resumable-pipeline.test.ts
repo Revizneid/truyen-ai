@@ -178,5 +178,206 @@ describe("resumable cloud factory pipeline & task telemetry", () => {
     assert.equal(fresh.stage, "draft_done");
     assert.equal(fresh.payload.draftText, "Bản hiện tại");
   });
+
+  it("resumes scene-by-scene chapter generation without re-running completed scenes", async () => {
+    const callLog: Array<{ taskType: string; promptSnippet: string }> = [];
+    let failOnScene2 = true;
+
+    const stubProvider: LlmProvider = {
+      async generate(prompt: string, options: LlmGenerateOptions): Promise<string> {
+        const task = options.taskType ?? "unknown";
+        callLog.push({ taskType: task, promptSnippet: prompt.slice(0, 80) });
+        if (task === "scene_writer") {
+          if (prompt.includes("Yêu cầu riêng cho Cảnh 1:")) {
+            return "Ngọn đèn dầu chao đảo trên bàn gỗ lim cũ. ".repeat(35);
+          }
+          if (prompt.includes("Yêu cầu riêng cho Cảnh 2:")) {
+            if (failOnScene2) {
+              throw new Error("Simulated timeout at scene 2");
+            }
+            return "Tiếng bước chân dội lại từ hành lang đá ẩm. ".repeat(35);
+          }
+          if (prompt.includes("Yêu cầu riêng cho Cảnh 3:")) {
+            return "Bức thư mật được giấu dưới chân lư hương đồng. ".repeat(35);
+          }
+        }
+        if (task === "summary") {
+          return JSON.stringify({
+            summary:
+              "Ba phân cảnh liên hoàn khép lại tại gian từ đường khi bức thư mật được phát hiện dưới chân lư hương đồng.",
+            keyEvents: "Tìm thấy thư mật.",
+            characterStates: "Nhân vật chính giữ kín bằng chứng.",
+          });
+        }
+        return "";
+      },
+      getLastUsedModel: () => "stub-model",
+      getLastUsedKeyLabel: () => "stub-key",
+    };
+
+    const persisted: {
+      stage: FactoryJobStage;
+      payload: FactoryJobStagePayload;
+      submittedContent: string;
+    } = {
+      stage: "queued",
+      payload: {},
+      submittedContent: "",
+    };
+
+    const baseJob: ClaimedFactoryJob = {
+      id: 99,
+      novelSlug: "vox-famiglia",
+      targetChapter: 20,
+      promptUsed: "Ngữ cảnh thử nghiệm scene-by-scene.",
+      scheduledPublishAt: null,
+      runner: "cloud",
+      workerId: "worker-scene",
+      targetWords: 900,
+      minWords: 600,
+      maxWords: 2000,
+      productionMode: "economy",
+      enableCritic: false,
+      enableContextCache: false,
+      structureGuide: "## 1, ## 2, ## 3",
+      stage: "queued",
+      stagePayload: {},
+      promptVersion: CURRENT_PROMPT_VERSION,
+      writingMode: "scene-by-scene",
+      workingTitle: "Đêm Từ Đường",
+      sceneBeats: [
+        { sceneNumber: 1, title: "Mở cửa", summary: "Thắp đèn dầu", targetWords: 300 },
+        { sceneNumber: 2, title: "Lắng nghe", summary: "Nghe bước chân", targetWords: 300 },
+        { sceneNumber: 3, title: "Phát hiện", summary: "Tìm thấy thư mật", targetWords: 300 },
+      ],
+    };
+
+    const deps = {
+      writerProvider: stubProvider,
+      utilityProvider: stubProvider,
+      async saveStage(
+        _jobId: number,
+        _workerId: string,
+        stage: FactoryJobStage,
+        payload: FactoryJobStagePayload
+      ) {
+        persisted.stage = stage;
+        persisted.payload = payload;
+      },
+      async submitResult(_jobId: number, input: { content: string }) {
+        persisted.submittedContent = input.content;
+        return {
+          status: "qa_review" as const,
+          qaScore: 94,
+          qaNotes: "Đạt QA",
+          chapterInserted: false,
+          idempotent: false,
+        };
+      },
+    };
+
+    const controller = new AbortController();
+    await assert.rejects(
+      () =>
+        executeCloudJobPipeline(baseJob, deps, {
+          providerType: "gemini",
+          signal: controller.signal,
+          timeoutMs: 10_000,
+        }),
+      /Simulated timeout at scene 2/
+    );
+
+    assert.equal(persisted.stage, "outline_done");
+    assert.equal(persisted.payload.writingMode, "scene-by-scene");
+    assert.equal(persisted.payload.completedScenes, 1);
+    assert.equal(persisted.payload.totalScenes, 3);
+    assert.deepEqual(
+      callLog.map((c) => c.taskType),
+      ["scene_writer", "scene_writer"]
+    );
+
+    // Resume: must skip scene 1 and generate ONLY scenes 2 and 3 + summary!
+    callLog.length = 0;
+    failOnScene2 = false;
+    const resumed = await executeCloudJobPipeline(
+      { ...baseJob, stage: persisted.stage, stagePayload: persisted.payload },
+      deps,
+      { providerType: "gemini", signal: controller.signal, timeoutMs: 10_000 }
+    );
+
+    assert.equal(resumed.status, "qa_review");
+    assert.equal(resumed.stage, "summary_done");
+    assert.deepEqual(
+      callLog.map((c) => c.taskType),
+      ["scene_writer", "scene_writer", "summary"]
+    );
+    assert.ok(persisted.submittedContent.includes("## 1"));
+    assert.ok(persisted.submittedContent.includes("## 2"));
+    assert.ok(persisted.submittedContent.includes("## 3"));
+  });
+
+  it("falls back to standard single-pass writer when scene-by-scene blueprint has fewer than 2 scenes", async () => {
+    const tasks: string[] = [];
+    const stubProvider: LlmProvider = {
+      async generate(_prompt: string, options: LlmGenerateOptions): Promise<string> {
+        tasks.push(options.taskType ?? "unknown");
+        if (options.taskType === "writer") {
+          return "# Chương 21: Đơn Cảnh\n\n" + "Câu văn liền mạch giữ đúng nhịp truyện. ".repeat(120);
+        }
+        if (options.taskType === "summary") {
+          return JSON.stringify({
+            summary: "Tóm tắt chương đơn cảnh đầy đủ thông tin.",
+            keyEvents: "Sự kiện chính.",
+            characterStates: "Bình ổn.",
+          });
+        }
+        return "";
+      },
+      getLastUsedModel: () => "stub-model",
+      getLastUsedKeyLabel: () => "stub-key",
+    };
+
+    const result = await executeCloudJobPipeline(
+      {
+        id: 100,
+        novelSlug: "vox-famiglia",
+        targetChapter: 21,
+        promptUsed: "Ngữ cảnh đơn.",
+        scheduledPublishAt: null,
+        runner: "cloud",
+        workerId: "w-1",
+        targetWords: 1200,
+        minWords: 800,
+        maxWords: 2000,
+        productionMode: "economy",
+        enableCritic: false,
+        enableContextCache: false,
+        structureGuide: "",
+        stage: "queued",
+        stagePayload: {},
+        promptVersion: CURRENT_PROMPT_VERSION,
+        writingMode: "scene-by-scene",
+        sceneBeats: [{ sceneNumber: 1, title: "Chỉ 1 cảnh", summary: "Tóm tắt", targetWords: 1000 }],
+      },
+      {
+        writerProvider: stubProvider,
+        utilityProvider: stubProvider,
+        async saveStage() {},
+        async submitResult() {
+          return {
+            status: "qa_review" as const,
+            qaScore: 90,
+            qaNotes: "OK",
+            chapterInserted: false,
+            idempotent: false,
+          };
+        },
+      },
+      { providerType: "gemini", signal: new AbortController().signal, timeoutMs: 10_000 }
+    );
+
+    assert.equal(result.status, "qa_review");
+    assert.deepEqual(tasks, ["writer", "summary"]);
+  });
 });
 

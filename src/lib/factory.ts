@@ -1082,4 +1082,72 @@ export function mergeDraftQaJson(input: {
   return next;
 }
 
+/**
+ * Extracts up to `maxWords` trailing words from a scene/chapter, preferring paragraph boundaries.
+ */
+export function extractTrailingWords(text: string, maxWords = 300): string {
+  const clean = text.trim();
+  if (!clean) return "";
+  const limit = Math.max(40, Math.floor(maxWords));
+  const words = clean.split(/\s+/);
+  if (words.length <= limit) return clean;
+  return words.slice(words.length - limit).join(" ");
+}
+
+/**
+ * Builds a focused prompt for generating a single scene inside a scene-by-scene key chapter.
+ */
+export function buildSceneDraftPrompt(input: {
+  targetChapter: number;
+  workingTitle?: string;
+  contextPrompt: string;
+  allScenes: Array<{ sceneNumber: number; title: string; summary: string; targetWords: number }>;
+  currentScene: { sceneNumber: number; title: string; summary: string; targetWords: number };
+  previousSceneTail?: string;
+  promptVersion?: string;
+}): string {
+  const totalScenes = input.allScenes.length;
+  const idx = input.allScenes.findIndex((s) => s.sceneNumber === input.currentScene.sceneNumber);
+  const isFirst = idx <= 0;
+  const isLast = idx >= totalScenes - 1;
+
+  const baseContext = input.contextPrompt
+    .replace(/\n\n## Lưu ý chế độ viết[\s\S]*$/m, "")
+    .trim();
+
+  const { promptTargetWords } = calibrateWordTargetForPrompt({
+    targetWords: Math.max(300, input.currentScene.targetWords || 800),
+    minWords: Math.max(250, Math.round((input.currentScene.targetWords || 800) * 0.85)),
+    maxWords: Math.max(600, Math.round((input.currentScene.targetWords || 800) * 1.4)),
+    promptVersion: input.promptVersion ?? CURRENT_PROMPT_VERSION,
+  });
+
+  const outlineLines = input.allScenes
+    .map(
+      (s) =>
+        `${s.sceneNumber === input.currentScene.sceneNumber ? "▶" : "-"} Cảnh ${s.sceneNumber}: ${s.title} (~${s.targetWords.toLocaleString("vi-VN")} chữ)${s.sceneNumber === input.currentScene.sceneNumber ? " [CẢNH CẦN VIẾT NGAY]" : ""}`
+    )
+    .join("\n");
+
+  const sections = [
+    baseContext,
+    `## Chế độ viết theo từng cảnh — Chương ${input.targetChapter}${input.workingTitle ? `: ${input.workingTitle}` : ""}`,
+    `### Lộ trình toàn bộ ${totalScenes} phân cảnh của chương\n${outlineLines}`,
+    `### Yêu cầu riêng cho Cảnh ${input.currentScene.sceneNumber}: ${input.currentScene.title}\n- Diễn biến trọng tâm: ${input.currentScene.summary}\n- Độ dài mục tiêu của cảnh này: khoảng ${promptTargetWords.toLocaleString("vi-VN")} chữ.\n- ${isLast ? "Đây là cảnh CUỐI của chương: tạo dư âm hoặc móc nối tự nhiên sang chương sau." : "Đây CHƯA phải cảnh cuối: tuyệt đối KHÔNG kết thúc chương hay giải quyết sớm nút thắt của các cảnh sau."}`,
+  ];
+
+  if (!isFirst && input.previousSceneTail?.trim()) {
+    sections.push(
+      `### Đoạn kết cảnh trước (~300 chữ để nối nhịp và xưng hô mượt mà)\n${input.previousSceneTail.trim()}`
+    );
+  }
+
+  sections.push(
+    `### Quy cách đầu ra bắt buộc\n- CHỈ trả về văn xuôi tiếng Việt của Cảnh ${input.currentScene.sceneNumber}.\n- KHÔNG viết tiêu đề \`# Chương ...\` và KHÔNG viết \`## ${input.currentScene.sceneNumber}\` (hệ thống sẽ tự ghép).\n- KHÔNG viết lời chào, lời giải thích hay cảnh kế tiếp.`
+  );
+
+  return sections.join("\n\n");
+}
+
+
 

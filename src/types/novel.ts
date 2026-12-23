@@ -163,6 +163,7 @@ export type FactoryJobStage =
 export type FactoryTaskType =
   | "outline"
   | "writer"
+  | "scene_writer"
   | "word_count"
   | "summary"
   | "critic"
@@ -192,6 +193,15 @@ export interface ProseLintConfig {
   wordCountToleranceRatio?: number;
 }
 
+export type ChapterWritingMode = "standard" | "scene-by-scene";
+
+export interface SceneDraftCheckpoint {
+  sceneNumber: number;
+  title: string;
+  text: string;
+  wordCount: number;
+}
+
 export interface FactoryJobStagePayload {
   promptVersion?: string;
   outline?: string;
@@ -203,6 +213,10 @@ export interface FactoryJobStagePayload {
   keyEvents?: string;
   characterStates?: string;
   lintIssues?: LintIssue[];
+  writingMode?: ChapterWritingMode;
+  sceneDrafts?: SceneDraftCheckpoint[];
+  completedScenes?: number;
+  totalScenes?: number;
   updatedAt?: string;
 }
 
@@ -373,6 +387,7 @@ export interface ChapterBlueprint {
   sceneBeats: SceneBeat[];
   mustIncludeHooks: string;
   continuityNotes: string;
+  writingMode?: ChapterWritingMode;
   pinnedContextIds?: string[];
   excludedContextIds?: string[];
   status: BlueprintStatus;
@@ -457,6 +472,8 @@ export interface StudioWeeklyAnalytics {
 
 export interface FactoryScheduleEntry {
   kind: "chapter" | "job";
+  jobId?: number;
+  status?: FactoryJobStatus;
   novelSlug: string;
   chapterNumber: number;
   title: string;

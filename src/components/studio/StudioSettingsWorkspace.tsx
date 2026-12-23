@@ -345,6 +345,7 @@ export function StudioSettingsWorkspace({
         novelSlug={novelSlug}
         initialDays={initialScheduleDays}
         dbConnected={dbConnected}
+        publishTimeLocal={publishTimeLocal}
       />
 
       {/* Export Box */}

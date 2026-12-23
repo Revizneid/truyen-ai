@@ -1,6 +1,7 @@
 "use client";
 
 import { KeyPoolSection } from "@/components/admin/KeyPoolSection";
+import { StudioCapacityCard } from "@/components/studio/StudioCapacityCard";
 import { useStudioToast } from "@/components/studio/StudioToastProvider";
 
 export function StudioKeysClient({ dbConnected }: { dbConnected: boolean }) {
@@ -16,6 +17,7 @@ export function StudioKeysClient({ dbConnected }: { dbConnected: boolean }) {
           Quản lý Gemini Key Pool đa tài khoản và theo dõi sản lượng / token 14 ngày gần nhất.
         </p>
       </div>
+      <StudioCapacityCard dbConnected={dbConnected} onNotice={showNotice} />
       <KeyPoolSection dbConnected={dbConnected} onNotice={showNotice} />
     </div>
   );

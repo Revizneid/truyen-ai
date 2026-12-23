@@ -46,7 +46,7 @@ async function listAllArcsAndBlueprintsForMap(): Promise<{
     `,
     sql<ChapterBlueprintRow[]>`
       SELECT id, novel_slug, chapter_number, arc_id, working_title, scene_beats,
-             must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids,
+             must_include_hooks, continuity_notes, writing_mode, pinned_context_ids, excluded_context_ids,
              status, created_at, updated_at
       FROM chapter_blueprints
       ORDER BY chapter_number ASC
@@ -158,9 +158,9 @@ export async function loadStudioNovelWorkspaceData(slug: string) {
   };
 }
 
-export async function loadStudioQueueSchedule(slug: string) {
+export async function loadStudioQueueSchedule(slug: string, days = 14) {
   await requireAdminSession();
-  const schedule = await getFactoryScheduleDb(slug).catch(() => null);
+  const schedule = await getFactoryScheduleDb(slug, new Date(), days).catch(() => null);
   return schedule ? schedule.days : [];
 }
 

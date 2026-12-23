@@ -25,6 +25,15 @@ import {
   type RawAnalyticsLog,
 } from "./studio-analytics.ts";
 import {
+  evaluateFinaleChecklist,
+  type FinaleChecklistReport,
+} from "./studio-finale.ts";
+import {
+  computeStudioCapacity,
+  type StudioCapacityReport,
+} from "./studio-capacity.ts";
+import { listApiKeysForAdminDb } from "./key-pool-repo.ts";
+import {
   mapChapterBlueprintRow,
   mapStoryArcRow,
   type ChapterBlueprintRow,
@@ -35,6 +44,7 @@ import type {
   AiKeyTier,
   ChapterBlueprint,
   ChapterSummary,
+  ChapterWritingMode,
   ContextBlockPreview,
   ContinuityCriticReport,
   ContinuityLedgerItem,
@@ -54,6 +64,7 @@ import type {
   PronounRule,
   ProseLintConfig,
   RecentChaptersContextMode,
+  SceneBeat,
   StoryArc,
   StoryBible,
   StructuredEntity,
@@ -807,7 +818,7 @@ export async function enqueueFactoryJobsDb(
     `;
     const blueprintRows = await tx<ChapterBlueprintRow[]>`
       SELECT id, novel_slug, chapter_number, arc_id, working_title, scene_beats,
-             must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids,
+             must_include_hooks, continuity_notes, writing_mode, pinned_context_ids, excluded_context_ids,
              status, created_at, updated_at
       FROM chapter_blueprints
       WHERE novel_slug = ${slug}
@@ -1029,6 +1040,9 @@ export interface ClaimedFactoryJob {
   stagePayload: FactoryJobStagePayload;
   promptVersion: string;
   lintConfig?: ProseLintConfig;
+  writingMode?: ChapterWritingMode;
+  workingTitle?: string;
+  sceneBeats?: SceneBeat[];
 }
 
 export async function saveFactoryJobStageDb(
@@ -1190,7 +1204,7 @@ export async function claimFactoryJobDb(
     `,
     sql<ChapterBlueprintRow[]>`
       SELECT id, novel_slug, chapter_number, arc_id, working_title, scene_beats,
-             must_include_hooks, continuity_notes, pinned_context_ids, excluded_context_ids,
+             must_include_hooks, continuity_notes, writing_mode, pinned_context_ids, excluded_context_ids,
              status, created_at, updated_at
       FROM chapter_blueprints
       WHERE novel_slug = ${job.novel_slug} AND chapter_number = ${job.target_chapter}
@@ -1293,6 +1307,9 @@ export async function claimFactoryJobDb(
     stagePayload: parseStagePayload(job.stage_payload),
     promptVersion: job.prompt_version || CURRENT_PROMPT_VERSION,
     lintConfig: parseLintConfig(pipelineRows[0]?.lint_config),
+    writingMode: chapterBlueprint?.writingMode ?? "standard",
+    workingTitle: chapterBlueprint?.workingTitle ?? "",
+    sceneBeats: chapterBlueprint?.sceneBeats ?? [],
   };
 }
 
@@ -2268,11 +2285,13 @@ export type { FactoryScheduleDay, FactoryScheduleEntry };
 
 export async function getFactoryScheduleDb(
   novelSlug: string,
-  now = new Date()
-): Promise<{ from: string; to: string; days: FactoryScheduleDay[] }> {
+  now = new Date(),
+  daysCount = 7
+): Promise<{ from: string; to: string; daysCount: number; days: FactoryScheduleDay[] }> {
   if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
   await ensureSchema();
   const sql = getSql();
+  const clampedDays = Math.max(1, Math.min(30, Math.floor(Number(daysCount) || 7)));
 
   const vnParts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Ho_Chi_Minh",
@@ -2291,12 +2310,12 @@ export async function getFactoryScheduleDb(
     0
   );
   const dayKeys: string[] = [];
-  for (let i = 0; i < 7; i += 1) {
+  for (let i = 0; i < clampedDays; i += 1) {
     dayKeys.push(new Date(startDateUtc + i * 24 * 60 * 60 * 1000).toISOString().slice(0, 10));
   }
 
   const fromUtc = new Date(startDateUtc - 7 * 60 * 60 * 1000).toISOString();
-  const toUtc = new Date(startDateUtc + 7 * 24 * 60 * 60 * 1000 - 7 * 60 * 60 * 1000).toISOString();
+  const toUtc = new Date(startDateUtc + clampedDays * 24 * 60 * 60 * 1000 - 7 * 60 * 60 * 1000).toISOString();
 
   const chapterRows = await sql<Array<{ novel_slug: string; number: number; title: string; publish_at: string }>>`
     SELECT novel_slug, number, title, publish_at
@@ -2308,8 +2327,8 @@ export async function getFactoryScheduleDb(
     ORDER BY publish_at::timestamptz ASC, number ASC
   `;
 
-  const jobRows = await sql<Array<{ novel_slug: string; target_chapter: number; scheduled_publish_at: string }>>`
-    SELECT novel_slug, target_chapter, scheduled_publish_at
+  const jobRows = await sql<Array<{ id: number; novel_slug: string; target_chapter: number; status: string; scheduled_publish_at: string }>>`
+    SELECT id, novel_slug, target_chapter, status, scheduled_publish_at
     FROM factory_jobs
     WHERE novel_slug = ${novelSlug}
       AND status IN ('pending', 'running', 'qa_review')
@@ -2329,6 +2348,8 @@ export async function getFactoryScheduleDb(
     })),
     ...jobRows.map((row) => ({
       kind: "job" as const,
+      jobId: row.id,
+      status: row.status as FactoryJobStatus,
       novelSlug: row.novel_slug,
       chapterNumber: row.target_chapter,
       title: `Chương ${row.target_chapter}`,
@@ -2354,7 +2375,64 @@ export async function getFactoryScheduleDb(
     return { date, entries: dayEntries, empty: dayEntries.length === 0 };
   });
 
-  return { from: fromUtc, to: toUtc, days };
+  return { from: fromUtc, to: toUtc, daysCount: clampedDays, days };
+}
+
+export async function updateScheduledJobDb(
+  jobId: number,
+  publishAt: string,
+  now = new Date()
+): Promise<{ novelSlug: string; targetChapter: number; publishAt: string }> {
+  await ensureSchema();
+  const sql = getSql();
+  const normalized = new Date(publishAt);
+  if (!Number.isFinite(normalized.getTime())) throw new FactoryJobConflictError("publishAt không hợp lệ.");
+  if (normalized.getTime() <= now.getTime()) throw new FactoryJobConflictError("Không thể đặt lịch trong quá khứ.");
+
+  return sql.begin(async (tx) => {
+    const [job] = await tx<Array<{ id: number; novel_slug: string; target_chapter: number; status: string }>>`
+      SELECT id, novel_slug, target_chapter, status
+      FROM factory_jobs
+      WHERE id = ${jobId}
+      FOR UPDATE
+    `;
+    if (!job) throw new FactoryJobConflictError("Job không tồn tại.");
+    if (!["pending", "running", "qa_review"].includes(job.status)) {
+      throw new FactoryJobConflictError("Chỉ có thể đổi lịch cho job đang chờ, đang chạy hoặc chờ duyệt QA.");
+    }
+
+    const collisionChapter = await tx<Array<{ number: number }>>`
+      SELECT number FROM chapters
+      WHERE novel_slug = ${job.novel_slug}
+        AND publish_at IS NOT NULL
+        AND publish_at::timestamptz = ${normalized.toISOString()}::timestamptz
+      LIMIT 1
+    `;
+    if (collisionChapter.length > 0) throw new FactoryJobConflictError("Slot xuất bản đã có chương khác.");
+
+    const collisionJob = await tx<Array<{ id: number }>>`
+      SELECT id FROM factory_jobs
+      WHERE novel_slug = ${job.novel_slug}
+        AND id <> ${jobId}
+        AND status IN ('pending', 'running', 'qa_review')
+        AND scheduled_publish_at IS NOT NULL
+        AND scheduled_publish_at::timestamptz = ${normalized.toISOString()}::timestamptz
+      LIMIT 1
+    `;
+    if (collisionJob.length > 0) throw new FactoryJobConflictError("Slot xuất bản đã có job khác.");
+
+    await tx`
+      UPDATE factory_jobs
+      SET scheduled_publish_at = ${normalized.toISOString()}, updated_at = NOW()
+      WHERE id = ${jobId}
+    `;
+
+    return {
+      novelSlug: job.novel_slug,
+      targetChapter: job.target_chapter,
+      publishAt: normalized.toISOString(),
+    };
+  });
 }
 
 export async function updateScheduledChapterDb(
@@ -2671,5 +2749,288 @@ export async function getStudioAnalyticsDb(options?: {
     jobs,
     keyTierById,
   });
+}
+
+export async function getGlobalQaPendingCountDb(): Promise<number> {
+  if (!isDatabaseConfigured()) return 0;
+  await ensureSchema();
+  const sql = getSql();
+  const [row] = await sql<Array<{ count: number }>>`
+    SELECT COUNT(*)::int AS count
+    FROM factory_jobs
+    WHERE status = 'qa_review'
+  `;
+  return Number(row?.count) || 0;
+}
+
+export async function getFinaleChecklistDb(novelSlug: string): Promise<{
+  status: NovelStatus;
+  checklist: FinaleChecklistReport;
+}> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
+  await ensureSchema();
+  const sql = getSql();
+  const [novelRows, chapterCountRows, pipelineRows, bibleRows, jobRows] =
+    await Promise.all([
+      sql<Array<{ slug: string; status: string }>>`
+        SELECT slug, status FROM novels WHERE slug = ${novelSlug}
+      `,
+      sql<Array<{ count: number }>>`
+        SELECT COUNT(*)::int AS count FROM chapters WHERE novel_slug = ${novelSlug}
+      `,
+      sql<Array<{ planned_chapters: number | null }>>`
+        SELECT planned_chapters FROM factory_pipelines WHERE novel_slug = ${novelSlug}
+      `,
+      sql<Array<{ continuity_ledger: unknown }>>`
+        SELECT continuity_ledger FROM story_bibles WHERE novel_slug = ${novelSlug}
+      `,
+      sql<Array<{ status: string }>>`
+        SELECT status FROM factory_jobs WHERE novel_slug = ${novelSlug}
+      `,
+    ]);
+
+  if (!novelRows[0]) {
+    throw new FactoryJobConflictError(`Không tìm thấy truyện "${novelSlug}".`);
+  }
+
+  const checklist = evaluateFinaleChecklist({
+    novelSlug,
+    chaptersCount: Number(chapterCountRows[0]?.count) || 0,
+    plannedChapters: Number(pipelineRows[0]?.planned_chapters) || 0,
+    jobs: jobRows.map((r) => ({ status: r.status as FactoryJobStatus })),
+    continuityLedger: bibleRows[0]
+      ? parseContinuityLedger(bibleRows[0].continuity_ledger)
+      : [],
+  });
+
+  return {
+    status: novelRows[0].status === "Hoàn thành" ? "Hoàn thành" : "Đang ra",
+    checklist,
+  };
+}
+
+export async function getStudioCapacityDb(options?: {
+  days?: number;
+  rpdPerKey?: number;
+}): Promise<StudioCapacityReport> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
+  await ensureSchema();
+  const sql = getSql();
+  const days = Math.max(1, Math.min(30, Math.floor(options?.days ?? 14)));
+
+  const [logRows, completedJobRows, pipelineRows, keyList] = await Promise.all([
+    sql<
+      Array<{
+        novel_slug: string | null;
+        job_id: number | null;
+        task_type: string;
+        status_code: number;
+        prompt_tokens: number;
+        output_tokens: number;
+      }>
+    >`
+      SELECT novel_slug, job_id, task_type, status_code, prompt_tokens, output_tokens
+      FROM ai_usage_logs
+      WHERE created_at >= NOW() - make_interval(days => ${days + 1})
+    `,
+    sql<Array<{ id: number; novel_slug: string }>>`
+      SELECT id, novel_slug
+      FROM factory_jobs
+      WHERE status = 'completed'
+        AND finished_at IS NOT NULL
+        AND finished_at >= NOW() - make_interval(days => ${days + 1})
+    `,
+    sql<
+      Array<{
+        novel_slug: string;
+        title: string;
+        status: string;
+        production_mode: string | null;
+      }>
+    >`
+      SELECT p.novel_slug, n.title, n.status, p.production_mode
+      FROM factory_pipelines p
+      JOIN novels n ON n.slug = p.novel_slug
+    `,
+    listApiKeysForAdminDb(),
+  ]);
+
+  const geminiKeys = keyList.keys.filter((k) => k.provider === "gemini" && k.enabled);
+  const activeKeys = geminiKeys.filter((k) => k.status !== "invalid").length;
+
+  return computeStudioCapacity({
+    days,
+    rpdPerKey: options?.rpdPerKey,
+    activeKeys,
+    totalKeys: geminiKeys.length,
+    logs: logRows.map((r) => ({
+      novelSlug: r.novel_slug,
+      jobId: r.job_id,
+      taskType: r.task_type,
+      statusCode: Number(r.status_code) || 0,
+      promptTokens: Number(r.prompt_tokens) || 0,
+      outputTokens: Number(r.output_tokens) || 0,
+    })),
+    completedJobs: completedJobRows.map((j) => ({
+      id: j.id,
+      novelSlug: j.novel_slug,
+    })),
+    pipelines: pipelineRows.map((p) => ({
+      novelSlug: p.novel_slug,
+      title: p.title,
+      status: p.status,
+      productionMode:
+        p.production_mode === "studio-quality" ? "studio-quality" : "economy",
+    })),
+  });
+}
+
+export interface FactoryJobConsoleData {
+  job: {
+    id: number;
+    novelSlug: string;
+    targetChapter: number;
+    status: FactoryJobStatus;
+    stage: FactoryJobStage;
+    promptVersion: string;
+    runner: "local" | "cloud";
+    workerId: string | null;
+    attempts: number;
+    qaScore: number | null;
+    qaNotes: string | null;
+    lastError: string | null;
+    updatedAt: string;
+    finishedAt: string | null;
+  };
+  stageSummary: {
+    writingMode: ChapterWritingMode;
+    completedScenes: number;
+    totalScenes: number;
+    outlineChars: number;
+    wordCount: number;
+    hasDraft: boolean;
+    hasSummary: boolean;
+    updatedAt: string | null;
+  };
+  logs: Array<{
+    id: number;
+    taskType: string;
+    model: string;
+    keyLabel: string;
+    statusCode: number;
+    promptTokens: number;
+    outputTokens: number;
+    durationMs: number;
+    promptVersion: string;
+    errorMessage: string | null;
+    createdAt: string;
+  }>;
+}
+
+export async function getFactoryJobLogsDb(
+  jobId: number
+): Promise<FactoryJobConsoleData | null> {
+  if (!isDatabaseConfigured()) throw new Error("DATABASE_URL is not configured");
+  await ensureSchema();
+  const sql = getSql();
+  const [jobRow] = await sql<
+    Array<{
+      id: number;
+      novel_slug: string;
+      target_chapter: number;
+      status: string;
+      stage: string | null;
+      stage_payload: unknown;
+      prompt_version: string | null;
+      runner: string;
+      worker_id: string | null;
+      attempts: number;
+      qa_score: number | null;
+      qa_notes: string | null;
+      last_error: string | null;
+      updated_at: Date | string;
+      finished_at: Date | string | null;
+    }>
+  >`
+    SELECT id, novel_slug, target_chapter, status, stage, stage_payload, prompt_version,
+           runner, worker_id, attempts, qa_score, qa_notes, last_error, updated_at, finished_at
+    FROM factory_jobs
+    WHERE id = ${jobId}
+  `;
+  if (!jobRow) return null;
+
+  const logRows = await sql<
+    Array<{
+      id: number;
+      task_type: string;
+      model: string;
+      key_label: string;
+      status_code: number;
+      prompt_tokens: number;
+      output_tokens: number;
+      duration_ms: number;
+      prompt_version: string | null;
+      error_message: string | null;
+      created_at: Date | string;
+    }>
+  >`
+    SELECT id, task_type, model, key_label, status_code, prompt_tokens, output_tokens,
+           duration_ms, prompt_version, error_message, created_at
+    FROM ai_usage_logs
+    WHERE job_id = ${jobId}
+    ORDER BY created_at ASC, id ASC
+    LIMIT 100
+  `;
+
+  const payload = parseStagePayload(jobRow.stage_payload);
+  const sceneDrafts = Array.isArray(payload.sceneDrafts) ? payload.sceneDrafts : [];
+  const toIso = (d: Date | string | null) =>
+    d ? (d instanceof Date ? d.toISOString() : String(d)) : null;
+
+  return {
+    job: {
+      id: jobRow.id,
+      novelSlug: jobRow.novel_slug,
+      targetChapter: jobRow.target_chapter,
+      status: jobRow.status as FactoryJobStatus,
+      stage: (jobRow.stage as FactoryJobStage) || "queued",
+      promptVersion: jobRow.prompt_version || CURRENT_PROMPT_VERSION,
+      runner: jobRow.runner === "cloud" ? "cloud" : "local",
+      workerId: jobRow.worker_id,
+      attempts: Number(jobRow.attempts) || 0,
+      qaScore: jobRow.qa_score,
+      qaNotes: jobRow.qa_notes,
+      lastError: jobRow.last_error,
+      updatedAt: toIso(jobRow.updated_at) ?? "",
+      finishedAt: toIso(jobRow.finished_at),
+    },
+    stageSummary: {
+      writingMode:
+        payload.writingMode === "scene-by-scene" ? "scene-by-scene" : "standard",
+      completedScenes:
+        typeof payload.completedScenes === "number"
+          ? payload.completedScenes
+          : sceneDrafts.length,
+      totalScenes: typeof payload.totalScenes === "number" ? payload.totalScenes : 0,
+      outlineChars: typeof payload.outline === "string" ? payload.outline.length : 0,
+      wordCount: Number(payload.wordCount) || 0,
+      hasDraft: Boolean(payload.draftText && payload.draftText.trim().length > 0),
+      hasSummary: Boolean(payload.summary && payload.summary.trim().length > 0),
+      updatedAt: typeof payload.updatedAt === "string" ? payload.updatedAt : null,
+    },
+    logs: logRows.map((l) => ({
+      id: Number(l.id),
+      taskType: l.task_type,
+      model: l.model,
+      keyLabel: l.key_label,
+      statusCode: Number(l.status_code) || 0,
+      promptTokens: Number(l.prompt_tokens) || 0,
+      outputTokens: Number(l.output_tokens) || 0,
+      durationMs: Number(l.duration_ms) || 0,
+      promptVersion: l.prompt_version || CURRENT_PROMPT_VERSION,
+      errorMessage: l.error_message,
+      createdAt: toIso(l.created_at) ?? "",
+    })),
+  };
 }
 

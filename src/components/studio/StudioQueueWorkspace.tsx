@@ -6,12 +6,15 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   ExternalLink,
   FileText,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import { apiFetch, formatApiErrorMessage } from "@/lib/api-fetch";
 import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
 import { StudioDraftReviewPanel } from "@/components/studio/StudioDraftReviewPanel";
+import { StudioJobConsoleDrawer } from "@/components/studio/StudioJobConsoleDrawer";
 import { StudioJobPromptBox } from "@/components/studio/StudioJobPromptBox";
+import { StudioPreRunPreviewDrawer } from "@/components/studio/StudioPreRunPreviewDrawer";
 import { StudioQueueProductionBar } from "@/components/studio/StudioQueueProductionBar";
 import { StudioScheduleCard } from "@/components/studio/StudioScheduleCard";
 import { useStudioToast } from "@/components/studio/StudioToastProvider";
@@ -50,12 +53,14 @@ export function StudioQueueWorkspace({
   novel,
   initialJobs,
   provider,
+  publishTimeLocal = "20:00",
   dbConnected,
   scheduleDays,
 }: {
   novel: Novel;
   initialJobs: FactoryJob[];
   provider: FactoryProvider;
+  publishTimeLocal?: string;
   dbConnected: boolean;
   scheduleDays: FactoryScheduleDay[];
 }) {
@@ -69,6 +74,8 @@ export function StudioQueueWorkspace({
   const [busy, setBusy] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [promptJobId, setPromptJobId] = useState<number | null>(null);
+  const [consoleJobId, setConsoleJobId] = useState<number | null>(null);
+  const [preRunPreviewOpen, setPreRunPreviewOpen] = useState(false);
 
   const derivedRunner = provider === "zai-web" ? "local" : "cloud";
 
@@ -245,6 +252,7 @@ export function StudioQueueWorkspace({
     <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
       <StudioQueueProductionBar
         novelSlug={novel.slug}
+        novelStatus={novel.status}
         provider={provider}
         dbConnected={dbConnected}
         busy={busy}
@@ -256,6 +264,7 @@ export function StudioQueueWorkspace({
         onRunBatch={() => void handleBatchCloud()}
         onEnqueue={() => void handleEnqueue()}
         onRefresh={() => void refreshQueue()}
+        onPreviewPrompt={() => setPreRunPreviewOpen(true)}
       />
 
       {/* Open Draft Review Panel or Prompt Preview */}
@@ -370,6 +379,14 @@ export function StudioQueueWorkspace({
                       </button>
                     </>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setConsoleJobId(job.id)}
+                    className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-2.5 py-1 text-ink hover:bg-surface cursor-pointer"
+                  >
+                    <Terminal className="h-3.5 w-3.5" />
+                    <span>Console</span>
+                  </button>
                   {job.status !== "qa_review" && (
                     <button
                       type="button"
@@ -433,6 +450,18 @@ export function StudioQueueWorkspace({
         novelSlug={novel.slug}
         initialDays={scheduleDays}
         dbConnected={dbConnected}
+        publishTimeLocal={publishTimeLocal}
+      />
+
+      <StudioJobConsoleDrawer
+        jobId={consoleJobId}
+        onClose={() => setConsoleJobId(null)}
+      />
+
+      <StudioPreRunPreviewDrawer
+        open={preRunPreviewOpen}
+        novelSlug={novel.slug}
+        onClose={() => setPreRunPreviewOpen(false)}
       />
 
       <ConfirmDialog

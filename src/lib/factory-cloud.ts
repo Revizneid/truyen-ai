@@ -2,12 +2,15 @@ import {
   buildChapterOutlinePrompt,
   buildChapterSummaryPrompt,
   buildDraftPolishPrompt,
+  buildSceneDraftPrompt,
   buildStoryBibleSyncPrompt,
   buildWordCountRevisionPrompt,
   calibrateWordTargetForPrompt,
+  cleanGeneratedProse,
   countVietnameseWords,
   CURRENT_PROMPT_VERSION,
   evaluateWordCountDiscipline,
+  extractTrailingWords,
   FACTORY_WRITER_SYSTEM_INSTRUCTION,
   hasReachedFactoryStage,
   isCorruptedChapterSummary,
@@ -45,6 +48,7 @@ import type {
   FactoryJobStagePayload,
   FactoryJobStatus,
   FactoryProvider,
+  SceneDraftCheckpoint,
 } from "../types/novel.ts";
 
 export function classifyCloudErrorCode(error: unknown): string {
@@ -144,56 +148,165 @@ export async function executeCloudJobPipeline(
     await deps.saveStage(job.id, job.workerId, stage, payload);
   }
 
-  // Step 2: Writer — generates full chapter using multi-tier context (+ optional Gemini Context Cache).
+  // Step 2: Writer — supports both standard single-pass and resumable scene-by-scene mode.
   if (!hasReachedFactoryStage(stage, "draft_done") || !payload.draftText) {
-    const outline = payload.outline ?? "";
-    const { promptTargetWords } = calibrateWordTargetForPrompt({
-      targetWords: job.targetWords,
-      minWords: job.minWords,
-      maxWords: job.maxWords,
-      promptVersion: CURRENT_PROMPT_VERSION,
-    });
-    const writerTail = outline.trim()
-      ? `\n\n## Dàn ý phân cảnh bắt buộc cho Chương ${job.targetChapter}\n${outline.trim()}`
-      : `\n\n## Lưu ý chế độ viết\nTuân thủ ${job.structureGuide || "cấu trúc phân cảnh của truyện"}, đạt khoảng ${promptTargetWords.toLocaleString("vi-VN")} chữ (${job.minWords.toLocaleString("vi-VN")}–${job.maxWords.toLocaleString("vi-VN")} chữ).`;
+    const useSceneByScene =
+      job.writingMode === "scene-by-scene" &&
+      Array.isArray(job.sceneBeats) &&
+      job.sceneBeats.length >= 2;
 
-    const writerPrompt = `${job.promptUsed}${writerTail}`;
+    if (useSceneByScene) {
+      const sortedScenes = [...(job.sceneBeats ?? [])].sort(
+        (a, b) => a.sceneNumber - b.sceneNumber
+      );
+      const savedMap = new Map<number, SceneDraftCheckpoint>();
+      for (const existing of payload.sceneDrafts ?? []) {
+        if (existing && typeof existing.text === "string" && existing.text.trim()) {
+          savedMap.set(existing.sceneNumber, existing);
+        }
+      }
 
-    const rawChapter = await deps.writerProvider.generate(writerPrompt, {
-      signal: options.signal,
-      timeoutMs: options.timeoutMs,
-      systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
-      temperature: 0.7,
-      maxOutputTokens: 16384,
-      thinkingBudget: 1024,
-      taskType: "writer",
-      promptVersion: CURRENT_PROMPT_VERSION,
-      cacheContext:
-        options.providerType === "gemini" &&
-        job.enableContextCache &&
-        job.staticCachePrefix &&
-        job.dynamicPromptSuffix
-          ? {
-              prefixText: job.staticCachePrefix,
-              dynamicSuffix: `${job.dynamicPromptSuffix}${writerTail}`,
-              displayName: `mocvan-${job.novelSlug}`,
-            }
-          : undefined,
-    });
+      let previousSceneTail = "";
+      for (const scene of sortedScenes) {
+        const existing = savedMap.get(scene.sceneNumber);
+        if (existing) {
+          previousSceneTail = extractTrailingWords(existing.text, 300);
+          continue;
+        }
 
-    const chapterText = normalizeFactoryChapterOutput(rawChapter, job.targetChapter) || rawChapter;
-    const parsed = parseFactoryChapter(chapterText, job.targetChapter);
-    const wordCount = countVietnameseWords(parsed?.content.join("\n\n") ?? chapterText);
+        const scenePrompt = buildSceneDraftPrompt({
+          targetChapter: job.targetChapter,
+          workingTitle: job.workingTitle,
+          contextPrompt: job.promptUsed,
+          allScenes: sortedScenes,
+          currentScene: scene,
+          previousSceneTail,
+          promptVersion: CURRENT_PROMPT_VERSION,
+        });
 
-    stage = "draft_done";
-    payload = {
-      ...payload,
-      draftText: chapterText,
-      title: parsed?.title,
-      paragraphs: parsed?.content,
-      wordCount,
-    };
-    await deps.saveStage(job.id, job.workerId, stage, payload);
+        const rawScene = await deps.writerProvider.generate(scenePrompt, {
+          signal: options.signal,
+          timeoutMs: options.timeoutMs,
+          systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
+          temperature: 0.7,
+          maxOutputTokens: 8192,
+          thinkingBudget: 768,
+          taskType: "scene_writer",
+          promptVersion: CURRENT_PROMPT_VERSION,
+        });
+
+        const cleanedScene = cleanGeneratedProse(rawScene)
+          .replace(/^#\s*Chương\s+\d+[^\n]*\n*/i, "")
+          .replace(/^##\s*\d+[^\n]*\n*/i, "")
+          .trim();
+        const sceneText = cleanedScene || rawScene.trim();
+        const sceneWords = countVietnameseWords(sceneText);
+
+        savedMap.set(scene.sceneNumber, {
+          sceneNumber: scene.sceneNumber,
+          title: scene.title,
+          text: sceneText,
+          wordCount: sceneWords,
+        });
+        previousSceneTail = extractTrailingWords(sceneText, 300);
+
+        const nextDrafts = sortedScenes
+          .map((s) => savedMap.get(s.sceneNumber))
+          .filter((item): item is SceneDraftCheckpoint => Boolean(item));
+
+        payload = {
+          ...payload,
+          writingMode: "scene-by-scene",
+          sceneDrafts: nextDrafts,
+          completedScenes: nextDrafts.length,
+          totalScenes: sortedScenes.length,
+        };
+        // Persist checkpoint while staying in outline_done until all scenes are finished.
+        await deps.saveStage(job.id, job.workerId, "outline_done", payload);
+      }
+
+      const orderedDrafts = sortedScenes
+        .map((s) => savedMap.get(s.sceneNumber))
+        .filter((item): item is SceneDraftCheckpoint => Boolean(item));
+      const chapterHeading = job.workingTitle?.trim()
+        ? `# Chương ${job.targetChapter}: ${job.workingTitle.trim()}`
+        : `# Chương ${job.targetChapter}`;
+      const assembled = [
+        chapterHeading,
+        ...orderedDrafts.map(
+          (d, idx) => `## ${idx + 1}\n\n${d.text.trim()}`
+        ),
+      ].join("\n\n");
+
+      const chapterText =
+        normalizeFactoryChapterOutput(assembled, job.targetChapter) || assembled;
+      const parsed = parseFactoryChapter(chapterText, job.targetChapter);
+      const wordCount = countVietnameseWords(
+        parsed?.content.join("\n\n") ?? chapterText
+      );
+
+      stage = "draft_done";
+      payload = {
+        ...payload,
+        writingMode: "scene-by-scene",
+        completedScenes: orderedDrafts.length,
+        totalScenes: sortedScenes.length,
+        draftText: chapterText,
+        title: parsed?.title ?? job.workingTitle,
+        paragraphs: parsed?.content,
+        wordCount,
+      };
+      await deps.saveStage(job.id, job.workerId, stage, payload);
+    } else {
+      const outline = payload.outline ?? "";
+      const { promptTargetWords } = calibrateWordTargetForPrompt({
+        targetWords: job.targetWords,
+        minWords: job.minWords,
+        maxWords: job.maxWords,
+        promptVersion: CURRENT_PROMPT_VERSION,
+      });
+      const writerTail = outline.trim()
+        ? `\n\n## Dàn ý phân cảnh bắt buộc cho Chương ${job.targetChapter}\n${outline.trim()}`
+        : `\n\n## Lưu ý chế độ viết\nTuân thủ ${job.structureGuide || "cấu trúc phân cảnh của truyện"}, đạt khoảng ${promptTargetWords.toLocaleString("vi-VN")} chữ (${job.minWords.toLocaleString("vi-VN")}–${job.maxWords.toLocaleString("vi-VN")} chữ).`;
+
+      const writerPrompt = `${job.promptUsed}${writerTail}`;
+
+      const rawChapter = await deps.writerProvider.generate(writerPrompt, {
+        signal: options.signal,
+        timeoutMs: options.timeoutMs,
+        systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
+        temperature: 0.7,
+        maxOutputTokens: 16384,
+        thinkingBudget: 1024,
+        taskType: "writer",
+        promptVersion: CURRENT_PROMPT_VERSION,
+        cacheContext:
+          options.providerType === "gemini" &&
+          job.enableContextCache &&
+          job.staticCachePrefix &&
+          job.dynamicPromptSuffix
+            ? {
+                prefixText: job.staticCachePrefix,
+                dynamicSuffix: `${job.dynamicPromptSuffix}${writerTail}`,
+                displayName: `mocvan-${job.novelSlug}`,
+              }
+            : undefined,
+      });
+
+      const chapterText = normalizeFactoryChapterOutput(rawChapter, job.targetChapter) || rawChapter;
+      const parsed = parseFactoryChapter(chapterText, job.targetChapter);
+      const wordCount = countVietnameseWords(parsed?.content.join("\n\n") ?? chapterText);
+
+      stage = "draft_done";
+      payload = {
+        ...payload,
+        draftText: chapterText,
+        title: parsed?.title,
+        paragraphs: parsed?.content,
+        wordCount,
+      };
+      await deps.saveStage(job.id, job.workerId, stage, payload);
+    }
   }
 
   // Step 3: Word-count discipline pass only when outside configurable ±10% tolerance band.

@@ -16,6 +16,8 @@ async function PlanContent({ params }: { params: Promise<{ slug: string }> }) {
       plannedChapters={data.pipeline?.plannedChapters ?? 0}
       preferredProvider={data.pipeline?.provider ?? "gemini"}
       productionMode={data.pipeline?.productionMode ?? "economy"}
+      initialBlueprints={data.blueprints}
+      initialJobs={data.jobs}
       dbConnected={data.dbConnected}
     />
   );

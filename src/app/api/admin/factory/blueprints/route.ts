@@ -7,7 +7,7 @@ import {
   listStudioPlansDb,
   upsertChapterBlueprintDb,
 } from "@/lib/studio-repo";
-import type { BlueprintStatus, FactoryProvider, SceneBeat } from "@/types/novel";
+import type { BlueprintStatus, ChapterWritingMode, FactoryProvider, SceneBeat } from "@/types/novel";
 
 export const maxDuration = 120;
 
@@ -65,6 +65,7 @@ export async function POST(req: Request) {
       sceneBeats?: SceneBeat[];
       mustIncludeHooks?: string;
       continuityNotes?: string;
+      writingMode?: ChapterWritingMode;
       pinnedContextIds?: string[];
       excludedContextIds?: string[];
       status?: BlueprintStatus;
@@ -104,6 +105,9 @@ export async function POST(req: Request) {
       sceneBeats: Array.isArray(body.sceneBeats) ? body.sceneBeats : [],
       mustIncludeHooks: body.mustIncludeHooks,
       continuityNotes: body.continuityNotes,
+      ...(body.writingMode === "scene-by-scene" || body.writingMode === "standard"
+        ? { writingMode: body.writingMode }
+        : {}),
       ...(Array.isArray(body.pinnedContextIds) ? { pinnedContextIds: body.pinnedContextIds } : {}),
       ...(Array.isArray(body.excludedContextIds) ? { excludedContextIds: body.excludedContextIds } : {}),
       status,
@@ -135,6 +139,7 @@ export async function PATCH(req: Request) {
       sceneBeats?: SceneBeat[];
       mustIncludeHooks?: string;
       continuityNotes?: string;
+      writingMode?: ChapterWritingMode;
       pinnedContextIds?: string[];
       excludedContextIds?: string[];
       status?: BlueprintStatus;
@@ -158,6 +163,9 @@ export async function PATCH(req: Request) {
       sceneBeats: Array.isArray(body.sceneBeats) ? body.sceneBeats : [],
       mustIncludeHooks: body.mustIncludeHooks,
       continuityNotes: body.continuityNotes,
+      ...(body.writingMode === "scene-by-scene" || body.writingMode === "standard"
+        ? { writingMode: body.writingMode }
+        : {}),
       ...(Array.isArray(body.pinnedContextIds) ? { pinnedContextIds: body.pinnedContextIds } : {}),
       ...(Array.isArray(body.excludedContextIds) ? { excludedContextIds: body.excludedContextIds } : {}),
       status,

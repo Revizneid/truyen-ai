@@ -367,6 +367,7 @@ export interface ChapterBlueprintRow {
   scene_beats: unknown;
   must_include_hooks: string;
   continuity_notes: string;
+  writing_mode?: string | null;
   pinned_context_ids?: unknown;
   excluded_context_ids?: unknown;
   status: string;
@@ -432,6 +433,7 @@ export function mapChapterBlueprintRow(row: ChapterBlueprintRow): ChapterBluepri
     sceneBeats: normalizeSceneBeats(parsedBeats),
     mustIncludeHooks: row.must_include_hooks,
     continuityNotes: row.continuity_notes,
+    writingMode: row.writing_mode === "scene-by-scene" ? "scene-by-scene" : "standard",
     pinnedContextIds: parseIdList(row.pinned_context_ids),
     excludedContextIds: parseIdList(row.excluded_context_ids),
     status,

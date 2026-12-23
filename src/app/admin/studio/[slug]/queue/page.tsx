@@ -20,6 +20,7 @@ async function QueueContent({ params }: { params: Promise<{ slug: string }> }) {
       novel={data.novel}
       initialJobs={data.jobs}
       provider={data.pipeline?.provider ?? "gemini"}
+      publishTimeLocal={data.pipeline?.publishTimeLocal ?? "20:00"}
       dbConnected={data.dbConnected}
       scheduleDays={scheduleDays}
     />
