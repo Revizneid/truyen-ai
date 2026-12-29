@@ -285,6 +285,8 @@ export class CloudflareWorkersAiImageProvider implements MangaImageGenerator {
   async generatePanelImage(
     input: MangaImageGenInput
   ): Promise<MangaImageGenResult> {
+    const gatewayUrl = (process.env.CLOUDFLARE_AI_GATEWAY_URL ?? "").trim();
+    const gatewaySecret = (process.env.CLOUDFLARE_AI_GATEWAY_SECRET ?? "").trim();
     const accountId = (
       process.env.CLOUDFLARE_ACCOUNT_ID ??
       process.env.R2_ACCOUNT_ID ??
@@ -292,9 +294,10 @@ export class CloudflareWorkersAiImageProvider implements MangaImageGenerator {
     ).trim();
     const apiToken = (process.env.CLOUDFLARE_API_TOKEN ?? "").trim();
 
-    if (!accountId || !apiToken) {
+    const useGateway = Boolean(gatewayUrl && gatewaySecret);
+    if (!useGateway && (!accountId || !apiToken)) {
       throw new Error(
-        "Chưa cấu hình CLOUDFLARE_ACCOUNT_ID hoặc CLOUDFLARE_API_TOKEN cho Cloudflare Workers AI."
+        "Chưa cấu hình CLOUDFLARE_AI_GATEWAY_URL / CLOUDFLARE_AI_GATEWAY_SECRET hoặc CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN cho Cloudflare Workers AI."
       );
     }
 
@@ -303,25 +306,28 @@ export class CloudflareWorkersAiImageProvider implements MangaImageGenerator {
       "@cf/black-forest-labs/flux-1-schnell";
     const { width, height } = dimensionsForAspectRatio(input.aspectRatio);
 
-    const res = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          prompt: input.prompt.slice(0, 2048),
-          num_steps: 4,
-          width,
-          height,
-        }),
-        signal: input.signal
-          ? AbortSignal.any([input.signal, AbortSignal.timeout(55_000)])
-          : AbortSignal.timeout(55_000),
-      }
-    );
+    const endpoint = useGateway
+      ? gatewayUrl
+      : `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`;
+    const authToken = useGateway ? gatewaySecret : apiToken;
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${authToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        ...(useGateway ? { model } : {}),
+        prompt: input.prompt.slice(0, 2048),
+        num_steps: 4,
+        width,
+        height,
+      }),
+      signal: input.signal
+        ? AbortSignal.any([input.signal, AbortSignal.timeout(55_000)])
+        : AbortSignal.timeout(55_000),
+    });
 
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
