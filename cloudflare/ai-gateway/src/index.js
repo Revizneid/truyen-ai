@@ -20,12 +20,20 @@ const worker = {
           ? body.model.trim()
           : "@cf/black-forest-labs/flux-1-schnell";
 
-      const result = await env.AI.run(model, {
-        prompt: String(body.prompt || "").slice(0, 2048),
-        num_steps: Number(body.num_steps) || 4,
-        width: Number(body.width) || 768,
-        height: Number(body.height) || 1024,
-      });
+      const steps = Math.max(1, Math.min(8, Number(body.steps || body.num_steps) || 4));
+      const aiInput = model.includes("flux")
+        ? {
+            prompt: String(body.prompt || "").slice(0, 2048),
+            steps,
+          }
+        : {
+            prompt: String(body.prompt || "").slice(0, 2048),
+            num_steps: steps,
+            ...(body.width ? { width: Number(body.width) } : {}),
+            ...(body.height ? { height: Number(body.height) } : {}),
+          };
+
+      const result = await env.AI.run(model, aiInput);
 
       if (result instanceof ReadableStream || result instanceof Uint8Array || result instanceof ArrayBuffer) {
         return new Response(result, {

@@ -304,7 +304,6 @@ export class CloudflareWorkersAiImageProvider implements MangaImageGenerator {
     const model =
       process.env.CLOUDFLARE_IMAGE_MODEL?.trim() ||
       "@cf/black-forest-labs/flux-1-schnell";
-    const { width, height } = dimensionsForAspectRatio(input.aspectRatio);
 
     const endpoint = useGateway
       ? gatewayUrl
@@ -320,9 +319,7 @@ export class CloudflareWorkersAiImageProvider implements MangaImageGenerator {
       body: JSON.stringify({
         ...(useGateway ? { model } : {}),
         prompt: input.prompt.slice(0, 2048),
-        num_steps: 4,
-        width,
-        height,
+        steps: 4,
       }),
       signal: input.signal
         ? AbortSignal.any([input.signal, AbortSignal.timeout(55_000)])
