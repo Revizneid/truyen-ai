@@ -80,7 +80,7 @@ export function StudioSettingsWorkspace({
     (initialPipeline?.lintConfig?.customCliches ?? []).join("\n")
   );
   const [tolerancePct, setTolerancePct] = useState(
-    Math.round((initialPipeline?.lintConfig?.wordCountToleranceRatio ?? 0.1) * 100)
+    Math.round((initialPipeline?.lintConfig?.wordCountToleranceRatio ?? 0) * 100)
   );
 
   const toggleLintRule = (ruleId: LintRuleId) => {

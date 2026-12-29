@@ -1,14 +1,17 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildAutoScenePlan,
   buildChapterOutlinePrompt,
   buildChapterSummaryPrompt,
   buildDraftPolishPrompt,
   buildFactoryPrompt,
+  buildSceneExpansionPrompt,
   buildStoryBibleSyncPrompt,
   buildWordCountRevisionPrompt,
   calibrateWordTargetForPrompt,
   cleanGeneratedProse,
+  computeChapterMaxOutputTokens,
   computeScheduledPublishAt,
   assertFactoryJobTransition,
   computeNextPublishSlot,
@@ -24,6 +27,8 @@ import {
   parseChapterSummaryOutput,
   parseFactoryChapter,
   parseStoryBibleSyncOutput,
+  reassembleSectionsToChapter,
+  splitDraftIntoSections,
   stripRecentFullChaptersSection,
   formatVietnamDateKey,
   parseVietnamLocalInput,
@@ -613,6 +618,53 @@ describe("factory job state and worker helpers", () => {
         .promptTargetWords,
       2875
     );
+  });
+
+  it("enforces strict floor by default and scales auto-scene chunking for 3000-5000+ words", () => {
+    const strict3000 = evaluateWordCountDiscipline({
+      wordCount: 2600,
+      minWords: 2700,
+      maxWords: 3600,
+      targetWords: 3000,
+    });
+    assert.equal(strict3000.softMinWords, 2700);
+    assert.equal(strict3000.shouldRevise, true);
+
+    const cal5000 = calibrateWordTargetForPrompt({
+      targetWords: 5000,
+      minWords: 4500,
+      maxWords: 5200,
+    });
+    assert.equal(cal5000.promptTargetWords, 6000);
+    assert.equal(computeChapterMaxOutputTokens(5000), 16048);
+
+    const scenes3000 = buildAutoScenePlan({ targetWords: 3000 });
+    assert.equal(scenes3000.length, 3);
+
+    const scenes5000 = buildAutoScenePlan({
+      targetWords: 5000,
+      outline: "## 1: Mở đầu\nGặp lại cố nhân.\n## 2: Xung đột\nGiao đấu.\n## 3: Lật kèo\nPhản đòn.\n## 4: Kết\nRời đi.",
+    });
+    assert.equal(scenes5000.length, 4);
+    const totalBudget = scenes5000.reduce((sum, s) => sum + s.targetWords, 0);
+    assert.ok(totalBudget >= 5000);
+
+    const sampleChapter = "# Chương 10: Bão đêm\n\n## 1\n\nĐoạn một ngắn.\n\n## 2\n\nĐoạn hai dài hơn một chút để kiểm tra tách cảnh.";
+    const split = splitDraftIntoSections(sampleChapter);
+    assert.equal(split.headingLine, "# Chương 10: Bão đêm");
+    assert.equal(split.sections.length, 2);
+    const rebuilt = reassembleSectionsToChapter(split.headingLine, split.sections);
+    assert.equal(rebuilt.includes("## 1"), true);
+    assert.equal(rebuilt.includes("## 2"), true);
+
+    const expPrompt = buildSceneExpansionPrompt({
+      targetChapter: 10,
+      sectionMarker: "## 1",
+      sectionText: "Đoạn một ngắn.",
+      currentSectionWords: 4,
+      desiredSectionWords: 1200,
+    });
+    assert.equal(expPrompt.includes("1.200"), true);
   });
 });
 

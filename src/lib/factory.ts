@@ -11,7 +11,8 @@ import { formatBlueprintForWriterPrompt } from "./studio.ts";
 
 export const CURRENT_PROMPT_VERSION = "v2.0";
 export const LEGACY_PROMPT_VERSION = "v1";
-export const DEFAULT_WORD_COUNT_TOLERANCE_RATIO = 0.1;
+export const DEFAULT_WORD_COUNT_TOLERANCE_RATIO = 0;
+export const AUTO_SCENE_CHUNKING_MIN_WORDS = 2800;
 
 export const FACTORY_JOB_STAGE_ORDER: readonly FactoryJobStage[] = [
   "queued",
@@ -75,6 +76,12 @@ export function resolveEffectiveStageState(input: {
   };
 }
 
+export function computeChapterMaxOutputTokens(targetWords: number): number {
+  const safeWords = Math.max(500, Math.round(targetWords || 2500));
+  // Vietnamese words average ~2.0-2.4 tokens plus thinking/formatting overhead
+  return Math.min(24_576, Math.max(8_192, Math.round(safeWords * 2.8) + 2_048));
+}
+
 export function calibrateWordTargetForPrompt(input: {
   targetWords: number;
   minWords?: number;
@@ -85,14 +92,16 @@ export function calibrateWordTargetForPrompt(input: {
   if (input.promptVersion === LEGACY_PROMPT_VERSION) {
     return { promptTargetWords: baseTarget, calibrated: false };
   }
+  const boostFactor = baseTarget >= 3000 ? 1.2 : 1.15;
   const boosted = Math.max(
-    Math.round(baseTarget * 1.15),
+    Math.round(baseTarget * boostFactor),
     input.minWords ? Math.round(input.minWords * 1.15) : 0
   );
-  const capped =
-    input.maxWords && input.maxWords > 0
-      ? Math.min(input.maxWords, boosted)
-      : boosted;
+  const softPromptCap = Math.max(
+    input.maxWords && input.maxWords > 0 ? input.maxWords : 0,
+    Math.round(baseTarget * 1.25)
+  );
+  const capped = Math.min(softPromptCap, boosted);
   return {
     promptTargetWords: Math.max(baseTarget, capped),
     calibrated: capped !== baseTarget,
@@ -113,6 +122,7 @@ export function evaluateWordCountDiscipline(input: {
   wordCount: number;
   minWords: number;
   maxWords: number;
+  targetWords?: number;
   toleranceRatio?: number;
 }): {
   shouldRevise: boolean;
@@ -121,8 +131,10 @@ export function evaluateWordCountDiscipline(input: {
   softWarning: string | null;
 } {
   const tolerance = resolveWordCountToleranceRatio(input.toleranceRatio);
-  const softMinWords = Math.max(1, Math.floor(input.minWords * (1 - tolerance)));
-  const softMaxWords = Math.ceil(input.maxWords * (1 + tolerance));
+  const effectiveMinWords = input.minWords;
+  const softMinWords = Math.max(1, Math.floor(effectiveMinWords * (1 - tolerance)));
+  const upperTolerance = Math.max(tolerance, 0.15);
+  const softMaxWords = Math.ceil(input.maxWords * (1 + upperTolerance));
   if (input.wordCount <= 0) {
     return { shouldRevise: false, softMinWords, softMaxWords, softWarning: null };
   }
@@ -134,12 +146,12 @@ export function evaluateWordCountDiscipline(input: {
       softWarning: null,
     };
   }
-  if (input.wordCount < input.minWords || input.wordCount > input.maxWords) {
+  if (input.wordCount < effectiveMinWords || input.wordCount > input.maxWords) {
     return {
       shouldRevise: false,
       softMinWords,
       softMaxWords,
-      softWarning: `Số chữ ${input.wordCount} lệch nhẹ khỏi ${input.minWords}-${input.maxWords} nhưng nằm trong dải dung sai ±${Math.round(tolerance * 100)}% (${softMinWords}-${softMaxWords}), giữ nguyên không gọi thêm lượt AI.`,
+      softWarning: `Số chữ ${input.wordCount} lệch nhẹ khỏi ${effectiveMinWords}-${input.maxWords} nhưng nằm trong dải dung sai ±${Math.round(tolerance * 100)}% (${softMinWords}-${softMaxWords}), giữ nguyên không gọi thêm lượt AI.`,
     };
   }
   return { shouldRevise: false, softMinWords, softMaxWords, softWarning: null };
@@ -1147,6 +1159,155 @@ export function buildSceneDraftPrompt(input: {
   );
 
   return sections.join("\n\n");
+}
+
+export interface AutoScenePlanItem {
+  sceneNumber: number;
+  title: string;
+  summary: string;
+  targetWords: number;
+}
+
+export function buildAutoScenePlan(input: {
+  targetWords: number;
+  outline?: string;
+}): AutoScenePlanItem[] {
+  const safeTarget = Math.max(1500, Math.round(input.targetWords || 3000));
+  const desiredScenes = safeTarget >= 4200 ? 4 : 3;
+  const totalBudget = Math.round(safeTarget * 1.05);
+  const perScene = Math.round(totalBudget / desiredScenes);
+
+  const outline = (input.outline ?? "").trim();
+  if (outline) {
+    const markerRe = /(?:^|\n)\s*(?:#{1,3}\s*(?:Cảnh\s*)?(\d+)|(?:Cảnh|Phân cảnh)\s+(\d+))\s*[:.\-–—]?\s*([^\n]*)/gi;
+    const matches: Array<{ num: number; title: string; index: number; end: number }> = [];
+    let m: RegExpExecArray | null;
+    while ((m = markerRe.exec(outline)) !== null) {
+      const num = Number(m[1] || m[2]);
+      const title = (m[3] || "").trim() || `Cảnh ${num}`;
+      matches.push({
+        num: Number.isFinite(num) && num > 0 ? num : matches.length + 1,
+        title,
+        index: m.index,
+        end: m.index + m[0].length,
+      });
+    }
+    if (matches.length >= 2) {
+      const sliced = matches.slice(0, 5);
+      const count = sliced.length;
+      const evenBudget = Math.round(totalBudget / count);
+      return sliced.map((item, idx) => {
+        const nextIdx = idx + 1 < sliced.length ? sliced[idx + 1].index : outline.length;
+        const summary = outline.slice(item.end, nextIdx).trim() || item.title;
+        return {
+          sceneNumber: idx + 1,
+          title: item.title,
+          summary,
+          targetWords: evenBudget,
+        };
+      });
+    }
+  }
+
+  const defaultFrames =
+    desiredScenes === 4
+      ? [
+          { title: "Mở màn & Nối mạch", summary: "Tiếp nối trực tiếp cuối chương trước, thiết lập không gian và áp lực ban đầu." },
+          { title: "Triển khai & Va chạm", summary: "Đẩy xung đột hoặc khám phá manh mối qua hành động và đối thoại có chiều sâu." },
+          { title: "Cao trào & Bước ngoặt", summary: "Tình huống lên đỉnh điểm, nhân vật buộc phải đưa ra lựa chọn có cái giá." },
+          { title: "Dư âm & Móc nối", summary: "Giải quyết hậu quả trước mắt, gieo câu hỏi hoặc nguy cơ cho chương tiếp theo." },
+        ]
+      : [
+          { title: "Mở màn & Nối mạch", summary: "Tiếp nối trực tiếp cuối chương trước, thiết lập bối cảnh và mục tiêu cảnh." },
+          { title: "Phát triển & Xung đột", summary: "Xung đột leo thang qua đối thoại, hành động và chuyển biến tâm lý nhân vật." },
+          { title: "Cao trào & Móc nối", summary: "Đỉnh điểm chương và dư âm mở sang chương kế tiếp." },
+        ];
+
+  return defaultFrames.map((frame, idx) => ({
+    sceneNumber: idx + 1,
+    title: frame.title,
+    summary: frame.summary,
+    targetWords: perScene,
+  }));
+}
+
+export interface DraftSectionSlice {
+  marker: string;
+  body: string;
+  wordCount: number;
+}
+
+export function splitDraftIntoSections(chapterText: string): {
+  headingLine: string;
+  sections: DraftSectionSlice[];
+} {
+  const lines = chapterText.replace(/\r\n/g, "\n").split("\n");
+  let headingLine = "";
+  const bodyLines = [...lines];
+  if (bodyLines[0] && /^#\s*Chương\s+\d+/i.test(bodyLines[0].trim())) {
+    headingLine = bodyLines.shift()!.trim();
+  }
+
+  const sections: DraftSectionSlice[] = [];
+  let currentMarker = "";
+  let currentLines: string[] = [];
+
+  for (const line of bodyLines) {
+    if (/^##\s+\d+/.test(line.trim())) {
+      if (currentMarker || currentLines.some((l) => l.trim().length > 0)) {
+        const body = currentLines.join("\n").trim();
+        if (body) {
+          sections.push({
+            marker: currentMarker || "## 1",
+            body,
+            wordCount: countVietnameseWords(body),
+          });
+        }
+      }
+      currentMarker = line.trim();
+      currentLines = [];
+    } else {
+      currentLines.push(line);
+    }
+  }
+
+  const tailBody = currentLines.join("\n").trim();
+  if (tailBody) {
+    sections.push({
+      marker: currentMarker || `## ${sections.length + 1}`,
+      body: tailBody,
+      wordCount: countVietnameseWords(tailBody),
+    });
+  }
+
+  return { headingLine, sections };
+}
+
+export function reassembleSectionsToChapter(
+  headingLine: string,
+  sections: DraftSectionSlice[]
+): string {
+  const parts: string[] = [];
+  if (headingLine.trim()) parts.push(headingLine.trim());
+  for (const sec of sections) {
+    parts.push(`${sec.marker}\n\n${sec.body.trim()}`);
+  }
+  return parts.join("\n\n").trim();
+}
+
+export function buildSceneExpansionPrompt(options: {
+  targetChapter: number;
+  sectionMarker: string;
+  sectionText: string;
+  currentSectionWords: number;
+  desiredSectionWords: number;
+}): string {
+  const addedWords = Math.max(200, options.desiredSectionWords - options.currentSectionWords);
+  return [
+    `Phân cảnh "${options.sectionMarker}" của Chương ${options.targetChapter} hiện mới có ${options.currentSectionWords.toLocaleString("vi-VN")} chữ, cần được mở rộng lên khoảng ${options.desiredSectionWords.toLocaleString("vi-VN")} chữ (tăng thêm khoảng ${addedWords.toLocaleString("vi-VN")} chữ).`,
+    `Nguyên tắc mở rộng BẮT BUỘC:\n- GIỮ NGUYÊN toàn bộ cốt truyện, sự kiện, tên nhân vật và móc nối đầu/cuối phân cảnh.\n- Bồi đắp thêm chiều sâu tâm lý, chi tiết giác quan (không khí, ánh sáng, động tác nhỏ), đối thoại ngầm ý và nhịp hành động.\n- Viết tiếng Việt thuần túy, súc tích, câu văn ngắn gọn; không lặp ý, không chêm từ tiếng Anh.\n- CHỈ trả về toàn bộ nội dung phân cảnh đã mở rộng (KHÔNG viết \`# Chương ...\`, KHÔNG viết \`${options.sectionMarker}\`, KHÔNG viết lời giải thích).`,
+    `## Nội dung phân cảnh hiện tại\n${options.sectionText.trim()}`,
+  ].join("\n\n");
 }
 
 

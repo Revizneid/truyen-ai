@@ -1,12 +1,16 @@
 import {
+  AUTO_SCENE_CHUNKING_MIN_WORDS,
+  buildAutoScenePlan,
   buildChapterOutlinePrompt,
   buildChapterSummaryPrompt,
   buildDraftPolishPrompt,
   buildSceneDraftPrompt,
+  buildSceneExpansionPrompt,
   buildStoryBibleSyncPrompt,
   buildWordCountRevisionPrompt,
   calibrateWordTargetForPrompt,
   cleanGeneratedProse,
+  computeChapterMaxOutputTokens,
   countVietnameseWords,
   CURRENT_PROMPT_VERSION,
   evaluateWordCountDiscipline,
@@ -18,7 +22,9 @@ import {
   parseChapterSummaryOutput,
   parseFactoryChapter,
   parseStoryBibleSyncOutput,
+  reassembleSectionsToChapter,
   resolveEffectiveStageState,
+  splitDraftIntoSections,
 } from "./factory.ts";
 import { ensureSchema, getSql } from "./db.ts";
 import {
@@ -148,15 +154,27 @@ export async function executeCloudJobPipeline(
     await deps.saveStage(job.id, job.workerId, stage, payload);
   }
 
-  // Step 2: Writer — supports both standard single-pass and resumable scene-by-scene mode.
+  // Step 2: Writer — supports both standard single-pass and resumable scene-by-scene mode
+  // (automatically enabled for chapters >= 2,800 words so 3,000-5,000+ word chapters hit target reliably).
   if (!hasReachedFactoryStage(stage, "draft_done") || !payload.draftText) {
-    const useSceneByScene =
-      job.writingMode === "scene-by-scene" &&
-      Array.isArray(job.sceneBeats) &&
-      job.sceneBeats.length >= 2;
+    const effectiveScenes =
+      Array.isArray(job.sceneBeats) && job.sceneBeats.length >= 2
+        ? job.sceneBeats
+        : job.targetWords >= AUTO_SCENE_CHUNKING_MIN_WORDS
+          ? buildAutoScenePlan({
+              targetWords: job.targetWords,
+              outline: payload.outline,
+            })
+          : null;
+    const useSceneByScene = Boolean(
+      effectiveScenes &&
+        effectiveScenes.length >= 2 &&
+        (job.writingMode === "scene-by-scene" ||
+          job.targetWords >= AUTO_SCENE_CHUNKING_MIN_WORDS)
+    );
 
-    if (useSceneByScene) {
-      const sortedScenes = [...(job.sceneBeats ?? [])].sort(
+    if (useSceneByScene && effectiveScenes) {
+      const sortedScenes = [...effectiveScenes].sort(
         (a, b) => a.sceneNumber - b.sceneNumber
       );
       const savedMap = new Map<number, SceneDraftCheckpoint>();
@@ -276,7 +294,7 @@ export async function executeCloudJobPipeline(
         timeoutMs: options.timeoutMs,
         systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
         temperature: 0.7,
-        maxOutputTokens: 16384,
+        maxOutputTokens: computeChapterMaxOutputTokens(job.targetWords),
         thinkingBudget: 1024,
         taskType: "writer",
         promptVersion: CURRENT_PROMPT_VERSION,
@@ -309,7 +327,8 @@ export async function executeCloudJobPipeline(
     }
   }
 
-  // Step 3: Word-count discipline pass only when outside configurable ±10% tolerance band.
+  // Step 3: Word-count discipline — enforce floor without silent -10% drop,
+  // using targeted scene expansion first for long chapters, then full revision if needed.
   if (!hasReachedFactoryStage(stage, "length_checked")) {
     let chapterText = payload.draftText ?? "";
     let parsed = parseFactoryChapter(chapterText, job.targetChapter);
@@ -321,10 +340,74 @@ export async function executeCloudJobPipeline(
       wordCount: currentWords,
       minWords: job.minWords,
       maxWords: job.maxWords,
+      targetWords: job.targetWords,
       toleranceRatio: job.lintConfig?.wordCountToleranceRatio,
     });
 
-    if (!options.signal.aborted && discipline.shouldRevise) {
+    if (!options.signal.aborted && discipline.shouldRevise && currentWords < discipline.softMinWords) {
+      const { headingLine, sections } = splitDraftIntoSections(chapterText);
+      if (sections.length >= 2) {
+        const rankedIndices = sections
+          .map((sec, idx) => ({ idx, words: sec.wordCount }))
+          .sort((a, b) => a.words - b.words)
+          .slice(0, 2)
+          .map((item) => item.idx);
+
+        for (const secIdx of rankedIndices) {
+          if (options.signal.aborted || currentWords >= discipline.softMinWords) break;
+          const targetSec = sections[secIdx];
+          const deficit = Math.max(250, job.targetWords - currentWords);
+          const desiredSectionWords = targetSec.wordCount + Math.round(deficit * 1.15);
+
+          const expansionPrompt = buildSceneExpansionPrompt({
+            targetChapter: job.targetChapter,
+            sectionMarker: targetSec.marker,
+            sectionText: targetSec.body,
+            currentSectionWords: targetSec.wordCount,
+            desiredSectionWords,
+          });
+
+          const rawExpanded = await deps.writerProvider
+            .generate(expansionPrompt, {
+              signal: options.signal,
+              timeoutMs: Math.min(options.timeoutMs, 90_000),
+              systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
+              temperature: 0.6,
+              maxOutputTokens: computeChapterMaxOutputTokens(desiredSectionWords),
+              thinkingBudget: 512,
+              taskType: "word_count",
+              promptVersion: CURRENT_PROMPT_VERSION,
+            })
+            .catch(() => "");
+
+          const cleanedExpanded = cleanGeneratedProse(rawExpanded)
+            .replace(/^#\s*Chương\s+\d+[^\n]*\n*/i, "")
+            .replace(/^##\s*\d+[^\n]*\n*/i, "")
+            .trim();
+          const expandedWords = countVietnameseWords(cleanedExpanded);
+          if (cleanedExpanded && expandedWords > targetSec.wordCount) {
+            sections[secIdx] = {
+              ...targetSec,
+              body: cleanedExpanded,
+              wordCount: expandedWords,
+            };
+            const reassembled = reassembleSectionsToChapter(headingLine, sections);
+            const reParsed = parseFactoryChapter(reassembled, job.targetChapter);
+            if (reParsed) {
+              chapterText = reassembled;
+              parsed = reParsed;
+              currentWords = countVietnameseWords(reParsed.content.join("\n\n"));
+            }
+          }
+        }
+      }
+    }
+
+    if (
+      !options.signal.aborted &&
+      discipline.shouldRevise &&
+      (currentWords < discipline.softMinWords || currentWords > discipline.softMaxWords)
+    ) {
       const revisionPrompt = buildWordCountRevisionPrompt({
         targetChapter: job.targetChapter,
         currentWordCount: currentWords,
@@ -333,13 +416,13 @@ export async function executeCloudJobPipeline(
         maxWords: job.maxWords,
         draftText: chapterText,
       });
-      const revisedRaw = await deps.utilityProvider
+      const revisedRaw = await deps.writerProvider
         .generate(revisionPrompt, {
           signal: options.signal,
-          timeoutMs: Math.min(options.timeoutMs, 90_000),
+          timeoutMs: Math.min(options.timeoutMs, 120_000),
           systemInstruction: FACTORY_WRITER_SYSTEM_INSTRUCTION,
           temperature: 0.5,
-          maxOutputTokens: 16384,
+          maxOutputTokens: computeChapterMaxOutputTokens(job.targetWords),
           thinkingBudget: 512,
           taskType: "word_count",
           promptVersion: CURRENT_PROMPT_VERSION,
