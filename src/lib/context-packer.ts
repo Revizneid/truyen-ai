@@ -368,7 +368,7 @@ export function packStudioContext(input: PackStudioContextInput): PackedStudioCo
         matchesSearchCorpus(searchCorpus, terms) ||
         (ent.status !== "inactive" && ent.status !== "deceased" && matchedEntities.length < 6);
       const inc = isIncluded(blockId, relevant);
-      const line = `- **${ent.name}**${ent.aliases?.length ? ` (${ent.aliases.join(", ")})` : ""}${ent.role ? ` [${ent.role}]` : ""}: ${ent.currentState || ent.status || "đang hoạt động"}${ent.voiceNote ? ` · Khẩu khí: ${ent.voiceNote}` : ""}`;
+      const line = `- **${ent.name}**${ent.aliases?.length ? ` (${ent.aliases.join(", ")})` : ""}${ent.role ? ` [${ent.role}]` : ""}: ${ent.currentState || ent.status || "đang hoạt động"}${ent.desire ? ` · Mục tiêu: ${ent.desire}` : ""}${ent.flaw ? ` · Điểm yếu: ${ent.flaw}` : ""}${ent.secret ? ` · Bí mật: ${ent.secret}` : ""}${ent.relationships ? ` · Quan hệ: ${ent.relationships}` : ""}${ent.voiceNote ? ` · Khẩu khí: ${ent.voiceNote}` : ""}`;
       blocks.push({
         id: blockId,
         category: "entities",
@@ -388,7 +388,7 @@ export function packStudioContext(input: PackStudioContextInput): PackedStudioCo
     if (matchedEntities.length > 0) {
       const lines = matchedEntities.map(
         (ent) =>
-          `- **${ent.name}**${ent.aliases?.length ? ` (${ent.aliases.join(", ")})` : ""}${ent.role ? ` [${ent.role}]` : ""}: ${ent.currentState || ent.status || "đang hoạt động"}${ent.voiceNote ? ` · Khẩu khí: ${ent.voiceNote}` : ""}`
+          `- **${ent.name}**${ent.aliases?.length ? ` (${ent.aliases.join(", ")})` : ""}${ent.role ? ` [${ent.role}]` : ""}: ${ent.currentState || ent.status || "đang hoạt động"}${ent.desire ? ` · Mục tiêu: ${ent.desire}` : ""}${ent.flaw ? ` · Điểm yếu: ${ent.flaw}` : ""}${ent.secret ? ` · Bí mật: ${ent.secret}` : ""}${ent.relationships ? ` · Quan hệ: ${ent.relationships}` : ""}${ent.voiceNote ? ` · Khẩu khí: ${ent.voiceNote}` : ""}`
       );
       sections.push(`## Thực thể & Nhân vật liên quan cảnh\n${lines.join("\n")}`);
     }
@@ -475,6 +475,29 @@ export function packStudioContext(input: PackStudioContextInput): PackedStudioCo
           .join("\n")}`
       );
     }
+  }
+
+  // 4b. Plot Threads (tuyến truyện chính-phụ đang chạy)
+  const activePlotThreads = (bible?.plotThreads ?? []).filter(
+    (t) => t.status !== "resolved"
+  );
+  if (activePlotThreads.length > 0) {
+    const bpThreadSet = new Set(chapterBlueprint?.plotThreadIds ?? []);
+    const prioritized = [
+      ...activePlotThreads.filter((t) => bpThreadSet.has(t.id)),
+      ...activePlotThreads.filter((t) => !bpThreadSet.has(t.id)),
+    ].slice(0, 8);
+    const threadLines = prioritized.map(
+      (t) =>
+        `- [${t.kind} · ${t.status}] **${t.title}**${t.summary ? `: ${t.summary}` : ""}${t.focusCharacters ? ` (Nhân vật: ${t.focusCharacters})` : ""}`
+    );
+    pushBlock(
+      "plot-threads",
+      "ledger",
+      `Tuyến mạch Chính–Phụ (${prioritized.length})`,
+      `## Tuyến mạch Chính – Phụ đang chạy\n${threadLines.join("\n")}`,
+      { selectable: true, included: isIncluded("plot-threads", true) }
+    );
   }
 
   // 5. Recent Full Chapters vs Tail Switch

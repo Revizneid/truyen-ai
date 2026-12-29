@@ -7,7 +7,14 @@ import {
   listStudioPlansDb,
   upsertChapterBlueprintDb,
 } from "@/lib/studio-repo";
-import type { BlueprintStatus, ChapterWritingMode, FactoryProvider, SceneBeat } from "@/types/novel";
+import type {
+  BlueprintStatus,
+  ChapterRole,
+  ChapterWritingMode,
+  FactoryProvider,
+  PacingMode,
+  SceneBeat,
+} from "@/types/novel";
 
 export const maxDuration = 120;
 
@@ -65,6 +72,10 @@ export async function POST(req: Request) {
       sceneBeats?: SceneBeat[];
       mustIncludeHooks?: string;
       continuityNotes?: string;
+      chapterRole?: ChapterRole;
+      tensionScore?: number;
+      pacingMode?: PacingMode;
+      plotThreadIds?: string[];
       writingMode?: ChapterWritingMode;
       pinnedContextIds?: string[];
       excludedContextIds?: string[];
@@ -105,6 +116,10 @@ export async function POST(req: Request) {
       sceneBeats: Array.isArray(body.sceneBeats) ? body.sceneBeats : [],
       mustIncludeHooks: body.mustIncludeHooks,
       continuityNotes: body.continuityNotes,
+      chapterRole: body.chapterRole,
+      tensionScore: body.tensionScore,
+      pacingMode: body.pacingMode,
+      ...(Array.isArray(body.plotThreadIds) ? { plotThreadIds: body.plotThreadIds } : {}),
       ...(body.writingMode === "scene-by-scene" || body.writingMode === "standard"
         ? { writingMode: body.writingMode }
         : {}),
@@ -139,6 +154,10 @@ export async function PATCH(req: Request) {
       sceneBeats?: SceneBeat[];
       mustIncludeHooks?: string;
       continuityNotes?: string;
+      chapterRole?: ChapterRole;
+      tensionScore?: number;
+      pacingMode?: PacingMode;
+      plotThreadIds?: string[];
       writingMode?: ChapterWritingMode;
       pinnedContextIds?: string[];
       excludedContextIds?: string[];
@@ -163,6 +182,10 @@ export async function PATCH(req: Request) {
       sceneBeats: Array.isArray(body.sceneBeats) ? body.sceneBeats : [],
       mustIncludeHooks: body.mustIncludeHooks,
       continuityNotes: body.continuityNotes,
+      chapterRole: body.chapterRole,
+      tensionScore: body.tensionScore,
+      pacingMode: body.pacingMode,
+      ...(Array.isArray(body.plotThreadIds) ? { plotThreadIds: body.plotThreadIds } : {}),
       ...(body.writingMode === "scene-by-scene" || body.writingMode === "standard"
         ? { writingMode: body.writingMode }
         : {}),

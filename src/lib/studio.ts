@@ -1,9 +1,60 @@
+import { formatReferencePatternsForPrompt } from "./reference-corpus.ts";
 import type {
   ChapterBlueprint,
+  ChapterRole,
+  PacingMode,
+  PlotThread,
+  ReferencePattern,
   SceneBeat,
   StoryArc,
   StoryBible,
 } from "../types/novel.ts";
+
+export const CHAPTER_ROLE_LABELS: Record<ChapterRole, string> = {
+  setup: "Gieo mầm (Setup)",
+  escalation: "Leo thang (Escalation)",
+  twist: "Lật kèo (Twist)",
+  climax: "Cao trào (Climax)",
+  aftermath: "Lắng & Chuyển (Aftermath)",
+};
+
+export const PACING_MODE_LABELS: Record<PacingMode, string> = {
+  "fast-action": "Nhanh · Hành động",
+  balanced: "Cân bằng",
+  "slow-burn": "Chậm · Đào sâu tâm lý",
+};
+
+const VALID_CHAPTER_ROLES = new Set<ChapterRole>([
+  "setup",
+  "escalation",
+  "twist",
+  "climax",
+  "aftermath",
+]);
+
+const VALID_PACING_MODES = new Set<PacingMode>([
+  "fast-action",
+  "balanced",
+  "slow-burn",
+]);
+
+export function normalizeChapterRole(raw: unknown): ChapterRole {
+  return typeof raw === "string" && VALID_CHAPTER_ROLES.has(raw as ChapterRole)
+    ? (raw as ChapterRole)
+    : "setup";
+}
+
+export function normalizePacingMode(raw: unknown): PacingMode {
+  return typeof raw === "string" && VALID_PACING_MODES.has(raw as PacingMode)
+    ? (raw as PacingMode)
+    : "balanced";
+}
+
+export function normalizeTensionScore(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 5;
+  return Math.min(10, Math.max(1, Math.round(n)));
+}
 
 function stripJsonFence(rawText: string): string {
   const trimmed = rawText.trim();
@@ -32,6 +83,7 @@ export interface ProjectWizardPromptInput {
   desiredArcCount?: number;
   targetWords: number;
   structureTemplate?: string;
+  referencePatterns?: ReferencePattern[];
 }
 
 export interface ArcScaleSuggestion {
@@ -133,6 +185,9 @@ export function buildProjectWizardPrompt(input: ProjectWizardPromptInput): strin
     arcCount >= 12
       ? "Mỗi Arc viết súc tích 1–2 câu cho goal, keyConflicts, resolutionTarget để JSON đầy đủ và không bị cắt."
       : "Mỗi Arc nêu rõ bước tiến cảnh giới/cốt truyện, xung đột trung tâm và đích giải quyết cuối Arc.";
+  const referenceBlock = formatReferencePatternsForPrompt(
+    input.referencePatterns ?? []
+  );
 
   return [
     `Bạn là tổng biên tập tiểu thuyết chuyên nghiệp của Mộc Văn Studio. Hãy xây dựng ĐỀ ÁN TRUYỆN HOÀN CHỈNH bằng tiếng Việt từ ý tưởng hạt nhân dưới đây.`,
@@ -154,8 +209,11 @@ export function buildProjectWizardPrompt(input: ProjectWizardPromptInput): strin
     ]
       .filter(Boolean)
       .join("\n"),
+    referenceBlock,
     `Trả về DUY NHẤT một JSON hợp lệ (không giải thích ngoài JSON) theo đúng schema sau (mảng "arcs" phải có ĐÚNG ${arcCount} phần tử với arcIndex từ 1 đến ${arcCount}):\n{\n  "title": "Tên bộ truyện",\n  "synopsis": "Văn án giới thiệu hấp dẫn 2-4 câu để hiển thị cho độc giả",\n  "tags": ["tag1", "tag2", "tag3"],\n  "worldRules": "Thiết lập thế giới, hệ thống quy tắc, địa danh, cấm kỵ cốt lõi",\n  "characters": "Hồ sơ nhân vật chính/phụ, quan hệ và cách xưng hô cố định",\n  "plotOutline": "Xương sống cốt truyện từ đầu đến cuối qua ${planned.toLocaleString("vi-VN")} chương",\n  "styleGuide": "Chuẩn văn phong, nhịp kể, ngôi kể và quy cách ## 1, ## 2, ## 3",\n  "currentArc": "Mô tả trọng tâm Arc 1",\n  "arcs": [\n    {\n      "arcIndex": 1,\n      "title": "Tên Arc 1",\n      "startChapter": 1,\n      "endChapter": ${chaptersPerArc},\n      "goal": "Mục tiêu chính của Arc 1",\n      "keyConflicts": "Xung đột & phản diện trọng tâm",\n      "resolutionTarget": "Nút thắt được giải quyết ở cuối Arc 1"\n    }\n  ]\n}`,
-  ].join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 export function parseProjectWizardOutput(
@@ -229,6 +287,10 @@ export interface GeneratedChapterBlueprintPlan {
   sceneBeats: SceneBeat[];
   mustIncludeHooks: string;
   continuityNotes: string;
+  chapterRole: ChapterRole;
+  tensionScore: number;
+  pacingMode: PacingMode;
+  plotThreadIds: string[];
 }
 
 export function buildBeatSheetBatchPrompt(options: {
@@ -305,8 +367,18 @@ export function buildBeatSheetBatchPrompt(options: {
     }
   }
 
+  if (options.bible?.plotThreads && options.bible.plotThreads.length > 0) {
+    const activeThreads = options.bible.plotThreads
+      .filter((t) => t.status !== "resolved")
+      .slice(0, 8)
+      .map((t) => `- [${t.id}] (${t.kind} / ${t.status}) ${t.title}${t.summary ? `: ${t.summary}` : ""}`);
+    if (activeThreads.length > 0) {
+      sections.push(`## Tuyến mạch Chính – Phụ đang mở\n${activeThreads.join("\n")}`);
+    }
+  }
+
   sections.push(
-    `Trả về DUY NHẤT JSON hợp lệ theo mẫu:\n{\n  "blueprints": [\n    {\n      "chapterNumber": ${start},\n      "workingTitle": "Tên chương dự kiến",\n      "sceneBeats": [\n        { "sceneNumber": 1, "title": "Mở cảnh...", "summary": "Diễn biến & đối thoại cụ thể 2-3 câu", "targetWords": ${Math.round(targetWords * 0.35)} },\n        { "sceneNumber": 2, "title": "Biến chuyển...", "summary": "Diễn biến trọng tâm", "targetWords": ${Math.round(targetWords * 0.4)} },\n        { "sceneNumber": 3, "title": "Dư âm / móc nối...", "summary": "Cao trào nhỏ hoặc câu mở cho chương sau", "targetWords": ${Math.round(targetWords * 0.25)} }\n      ],\n      "mustIncludeHooks": "Chi tiết, vật chứng hoặc nút thắt bắt buộc cài cắm",\n      "continuityNotes": "Lưu ý xưng hô, thời gian, bối cảnh nối với chương trước"\n    }\n  ]\n}`
+    `Trả về DUY NHẤT JSON hợp lệ theo mẫu (giữ nhịp căng thẳng biến thiên hợp lý, không đẩy cao trào 10/10 liên tiếp nhiều chương):\n{\n  "blueprints": [\n    {\n      "chapterNumber": ${start},\n      "workingTitle": "Tên chương dự kiến",\n      "chapterRole": "setup | escalation | twist | climax | aftermath",\n      "tensionScore": 6,\n      "pacingMode": "fast-action | balanced | slow-burn",\n      "plotThreadIds": ["id-tuyen-chinh"],\n      "sceneBeats": [\n        { "sceneNumber": 1, "title": "Mở cảnh...", "summary": "Diễn biến & đối thoại cụ thể 2-3 câu", "targetWords": ${Math.round(targetWords * 0.35)} },\n        { "sceneNumber": 2, "title": "Biến chuyển...", "summary": "Diễn biến trọng tâm", "targetWords": ${Math.round(targetWords * 0.4)} },\n        { "sceneNumber": 3, "title": "Dư âm / móc nối...", "summary": "Cao trào nhỏ hoặc câu mở cho chương sau", "targetWords": ${Math.round(targetWords * 0.25)} }\n      ],\n      "mustIncludeHooks": "Chi tiết, vật chứng hoặc nút thắt bắt buộc cài cắm",\n      "continuityNotes": "Lưu ý xưng hô, thời gian, bối cảnh nối với chương trước"\n    }\n  ]\n}`
   );
 
   return sections.join("\n\n");
@@ -372,6 +444,10 @@ export function parseBeatSheetBatchOutput(
             typeof item.continuityNotes === "string"
               ? item.continuityNotes.trim()
               : "",
+          chapterRole: normalizeChapterRole(item.chapterRole),
+          tensionScore: normalizeTensionScore(item.tensionScore),
+          pacingMode: normalizePacingMode(item.pacingMode),
+          plotThreadIds: parseIdList(item.plotThreadIds),
         };
       })
       .filter((bp) => bp.sceneBeats.length > 0 || bp.workingTitle.length > 0)
@@ -407,9 +483,22 @@ export function formatBlueprintForWriterPrompt(options: {
       (b) =>
         `  ${b.sceneNumber}. **${b.title}** (~${b.targetWords.toLocaleString("vi-VN")} chữ): ${b.summary}`
     );
+    const roleLabel = bp.chapterRole ? CHAPTER_ROLE_LABELS[bp.chapterRole] : "";
+    const pacingLabel = bp.pacingMode ? PACING_MODE_LABELS[bp.pacingMode] : "";
+    const tensionLine =
+      bp.chapterRole || bp.tensionScore || bp.pacingMode
+        ? `- Nhịp & vai trò chương: ${[
+            roleLabel,
+            bp.tensionScore ? `Căng thẳng ${bp.tensionScore}/10` : "",
+            pacingLabel ? `Nhịp ${pacingLabel}` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}`
+        : "";
     parts.push(
       [
         bp.workingTitle ? `- Tên chương định hướng: ${bp.workingTitle}` : "",
+        tensionLine,
         beatLines.length > 0 ? `- Kịch bản từng phân cảnh:\n${beatLines.join("\n")}` : "",
         bp.mustIncludeHooks ? `- Nút thắt / chi tiết bắt buộc cài cắm: ${bp.mustIncludeHooks}` : "",
         bp.continuityNotes ? `- Lưu ý liên tục mạch: ${bp.continuityNotes}` : "",
@@ -447,6 +536,10 @@ export interface ChapterBlueprintRow {
   scene_beats: unknown;
   must_include_hooks: string;
   continuity_notes: string;
+  chapter_role?: string | null;
+  tension_score?: number | null;
+  pacing_mode?: string | null;
+  plot_thread_ids?: unknown;
   writing_mode?: string | null;
   pinned_context_ids?: unknown;
   excluded_context_ids?: unknown;
@@ -513,6 +606,10 @@ export function mapChapterBlueprintRow(row: ChapterBlueprintRow): ChapterBluepri
     sceneBeats: normalizeSceneBeats(parsedBeats),
     mustIncludeHooks: row.must_include_hooks,
     continuityNotes: row.continuity_notes,
+    chapterRole: normalizeChapterRole(row.chapter_role),
+    tensionScore: normalizeTensionScore(row.tension_score),
+    pacingMode: normalizePacingMode(row.pacing_mode),
+    plotThreadIds: parseIdList(row.plot_thread_ids),
     writingMode: row.writing_mode === "scene-by-scene" ? "scene-by-scene" : "standard",
     pinnedContextIds: parseIdList(row.pinned_context_ids),
     excludedContextIds: parseIdList(row.excluded_context_ids),
@@ -645,5 +742,87 @@ export function parseStoryArcRefineOutput(rawText: string): StoryArcRefineResult
   } catch {
     return null;
   }
+}
+
+export interface PacingWaveformWarning {
+  code: "high_tension_streak" | "low_tension_streak" | "neglected_thread";
+  severity: "warning" | "info";
+  message: string;
+  chapters?: number[];
+  threadId?: string;
+}
+
+export function analyzePacingWaveform(
+  blueprints: ChapterBlueprint[],
+  plotThreads: PlotThread[] = []
+): PacingWaveformWarning[] {
+  const sorted = [...blueprints].sort((a, b) => a.chapterNumber - b.chapterNumber);
+  const warnings: PacingWaveformWarning[] = [];
+
+  let highStreak: number[] = [];
+  let lowStreak: number[] = [];
+
+  const flushHigh = () => {
+    if (highStreak.length >= 4) {
+      warnings.push({
+        code: "high_tension_streak",
+        severity: "warning",
+        chapters: [...highStreak],
+        message: `Cảnh báo bội thực cao trào: ${highStreak.length} chương liên tiếp (Ch.${highStreak[0]}–Ch.${highStreak[highStreak.length - 1]}) đều có độ căng thẳng ≥ 8/10. Nên chèn 1 chương Lắng & Chuyển (aftermath).`,
+      });
+    }
+    highStreak = [];
+  };
+
+  const flushLow = () => {
+    if (lowStreak.length >= 4) {
+      warnings.push({
+        code: "low_tension_streak",
+        severity: "info",
+        chapters: [...lowStreak],
+        message: `Nhịp truyện dễ bị tụt: ${lowStreak.length} chương liên tiếp (Ch.${lowStreak[0]}–Ch.${lowStreak[lowStreak.length - 1]}) có độ căng thẳng ≤ 3/10. Nên đẩy xung đột hoặc cài nút thắt mới.`,
+      });
+    }
+    lowStreak = [];
+  };
+
+  for (const bp of sorted) {
+    const score = normalizeTensionScore(bp.tensionScore);
+    if (score >= 8) {
+      highStreak.push(bp.chapterNumber);
+    } else {
+      flushHigh();
+    }
+    if (score <= 3) {
+      lowStreak.push(bp.chapterNumber);
+    } else {
+      flushLow();
+    }
+  }
+  flushHigh();
+  flushLow();
+
+  if (sorted.length >= 8 && plotThreads.length > 0) {
+    const recentWindow = sorted.slice(-10);
+    const mentionedIds = new Set<string>();
+    for (const bp of recentWindow) {
+      for (const tid of bp.plotThreadIds ?? []) {
+        mentionedIds.add(tid);
+      }
+    }
+    for (const thread of plotThreads) {
+      if (thread.status !== "active" && thread.status !== "climax") continue;
+      if (!mentionedIds.has(thread.id)) {
+        warnings.push({
+          code: "neglected_thread",
+          severity: "info",
+          threadId: thread.id,
+          message: `Tuyến "${thread.title}" đang ở trạng thái ${thread.status} nhưng chưa được gắn vào 10 Beat Sheet gần nhất.`,
+        });
+      }
+    }
+  }
+
+  return warnings;
 }
 

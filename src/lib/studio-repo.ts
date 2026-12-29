@@ -3,6 +3,7 @@ import { isCorruptedChapterSummary } from "./factory.ts";
 import { pickAvailableCloudProvider } from "./factory-cloud.ts";
 import { getNovelFromStore } from "./novel-repo.ts";
 import { ACCENT_TONES, generateMonogram, slugifyTitle } from "./novels.ts";
+import { listReferenceCorpusDb } from "./reference-repo.ts";
 import {
   buildBeatSheetBatchPrompt,
   buildProjectWizardPrompt,
@@ -23,10 +24,12 @@ import {
 import type {
   BlueprintStatus,
   ChapterBlueprint,
+  ChapterRole,
   ChapterWritingMode,
   FactoryProductionMode,
   FactoryProvider,
   Novel,
+  PacingMode,
   SceneBeat,
   StoryArc,
   StoryArcStatus,
@@ -54,7 +57,8 @@ export async function listStudioPlansDb(novelSlug: string): Promise<{
     `,
     sql<ChapterBlueprintRow[]>`
       SELECT id, novel_slug, chapter_number, arc_id, working_title, scene_beats,
-             must_include_hooks, continuity_notes, writing_mode, pinned_context_ids, excluded_context_ids,
+             must_include_hooks, continuity_notes, chapter_role, tension_score, pacing_mode, plot_thread_ids,
+             writing_mode, pinned_context_ids, excluded_context_ids,
              status, created_at, updated_at
       FROM chapter_blueprints
       WHERE novel_slug = ${novelSlug}
@@ -149,6 +153,10 @@ export async function upsertChapterBlueprintDb(input: {
   sceneBeats: SceneBeat[];
   mustIncludeHooks?: string;
   continuityNotes?: string;
+  chapterRole?: ChapterRole;
+  tensionScore?: number;
+  pacingMode?: PacingMode;
+  plotThreadIds?: string[];
   writingMode?: ChapterWritingMode;
   pinnedContextIds?: string[];
   excludedContextIds?: string[];
@@ -160,6 +168,24 @@ export async function upsertChapterBlueprintDb(input: {
   const chapterNumber = Math.max(1, Math.floor(input.chapterNumber));
   const status: BlueprintStatus =
     input.status === "drafted" || input.status === "approved" ? input.status : "planned";
+  const chapterRole: ChapterRole =
+    input.chapterRole === "escalation" ||
+    input.chapterRole === "twist" ||
+    input.chapterRole === "climax" ||
+    input.chapterRole === "aftermath"
+      ? input.chapterRole
+      : "setup";
+  const tensionScore =
+    typeof input.tensionScore === "number" && Number.isFinite(input.tensionScore)
+      ? Math.min(10, Math.max(1, Math.round(input.tensionScore)))
+      : 5;
+  const pacingMode: PacingMode =
+    input.pacingMode === "fast-action" || input.pacingMode === "slow-burn"
+      ? input.pacingMode
+      : "balanced";
+  const plotThreadIds = Array.isArray(input.plotThreadIds)
+    ? Array.from(new Set(input.plotThreadIds.map((s) => String(s).trim()).filter(Boolean)))
+    : null;
   const writingMode: ChapterWritingMode | null =
     input.writingMode === "scene-by-scene"
       ? "scene-by-scene"
@@ -177,12 +203,14 @@ export async function upsertChapterBlueprintDb(input: {
   const [saved] = await sql<ChapterBlueprintRow[]>`
     INSERT INTO chapter_blueprints (
       novel_slug, chapter_number, arc_id, working_title, scene_beats,
-      must_include_hooks, continuity_notes, writing_mode, pinned_context_ids, excluded_context_ids, status
+      must_include_hooks, continuity_notes, chapter_role, tension_score, pacing_mode, plot_thread_ids,
+      writing_mode, pinned_context_ids, excluded_context_ids, status
     )
     VALUES (
       ${input.novelSlug}, ${chapterNumber}, ${input.arcId ?? null},
       ${input.workingTitle?.trim() ?? ""}, ${sql.json(normalizedBeats)},
       ${input.mustIncludeHooks?.trim() ?? ""}, ${input.continuityNotes?.trim() ?? ""},
+      ${chapterRole}, ${tensionScore}, ${pacingMode}, ${sql.json(plotThreadIds ?? [])},
       ${writingMode ?? "standard"},
       ${sql.json(pinnedIds ?? [])}, ${sql.json(excludedIds ?? [])},
       ${status}
@@ -193,6 +221,10 @@ export async function upsertChapterBlueprintDb(input: {
       scene_beats = EXCLUDED.scene_beats,
       must_include_hooks = EXCLUDED.must_include_hooks,
       continuity_notes = EXCLUDED.continuity_notes,
+      chapter_role = EXCLUDED.chapter_role,
+      tension_score = EXCLUDED.tension_score,
+      pacing_mode = EXCLUDED.pacing_mode,
+      plot_thread_ids = COALESCE(${plotThreadIds ? sql.json(plotThreadIds) : null}, chapter_blueprints.plot_thread_ids),
       writing_mode = COALESCE(${writingMode}, chapter_blueprints.writing_mode),
       pinned_context_ids = COALESCE(${pinnedIds ? sql.json(pinnedIds) : null}, chapter_blueprints.pinned_context_ids),
       excluded_context_ids = COALESCE(${excludedIds ? sql.json(excludedIds) : null}, chapter_blueprints.excluded_context_ids),
@@ -258,6 +290,7 @@ export async function generateProjectWizardDraftWithCloud(input: {
   desiredArcCount?: number;
   targetWords: number;
   structureTemplate?: string;
+  referencePatternIds?: number[];
   preferredProvider?: FactoryProvider;
   signal: AbortSignal;
 }): Promise<{
@@ -274,6 +307,13 @@ export async function generateProjectWizardDraftWithCloud(input: {
     throw new Error("Chưa cấu hình API key cloud (Gemini hoặc Z.ai API).");
   }
 
+  let referencePatterns: Awaited<ReturnType<typeof listReferenceCorpusDb>>["patterns"] = [];
+  if (input.referencePatternIds && input.referencePatternIds.length > 0) {
+    const idSet = new Set(input.referencePatternIds);
+    const corpus = await listReferenceCorpusDb();
+    referencePatterns = corpus.patterns.filter((p) => idSet.has(p.id));
+  }
+
   const prompt = buildProjectWizardPrompt({
     titleHint: input.titleHint,
     genre: input.genre,
@@ -284,6 +324,7 @@ export async function generateProjectWizardDraftWithCloud(input: {
     desiredArcCount: input.desiredArcCount,
     targetWords: input.targetWords,
     structureTemplate: input.structureTemplate,
+    referencePatterns,
   });
 
   const effectiveArcCount = input.desiredArcCount ?? (input.plannedChapters > 80 ? 12 : 5);
@@ -331,6 +372,7 @@ export async function createNovelFromWizardDb(input: {
   provider?: FactoryProvider;
   productionMode?: FactoryProductionMode;
   bannedPhrases?: string[];
+  referencePatternIds?: number[];
   arcs: GeneratedStoryArcPlan[];
 }): Promise<{
   novel: Novel;
@@ -403,9 +445,18 @@ export async function createNovelFromWizardDb(input: {
       characterVoices: [] as Array<{ character: string; voice: string }>,
     };
 
+    const referencePatternIds = Array.from(
+      new Set(
+        (input.referencePatternIds ?? [])
+          .map((id) => Number(id))
+          .filter((id) => Number.isInteger(id) && id !== 0)
+      )
+    ).slice(0, 12);
+
     await tx`
       INSERT INTO story_bibles (
-        novel_slug, world_rules, characters, plot_outline, style_guide, current_arc, style_pack, target_words, updated_at
+        novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
+        reference_pattern_ids, style_pack, target_words, updated_at
       )
       VALUES (
         ${finalSlug},
@@ -414,6 +465,7 @@ export async function createNovelFromWizardDb(input: {
         ${input.plotOutline.trim()},
         ${input.styleGuide.trim()},
         ${input.currentArc.trim()},
+        ${tx.json(referencePatternIds)},
         ${tx.json(initialStylePack)},
         ${targetWords},
         NOW()
@@ -627,6 +679,10 @@ export async function generateBeatSheetsWithCloud(options: {
       sceneBeats: item.sceneBeats,
       mustIncludeHooks: item.mustIncludeHooks,
       continuityNotes: item.continuityNotes,
+      chapterRole: item.chapterRole,
+      tensionScore: item.tensionScore,
+      pacingMode: item.pacingMode,
+      plotThreadIds: item.plotThreadIds,
       status: "planned",
     });
     generatedChapters.push(item.chapterNumber);

@@ -438,6 +438,47 @@ async function initSchemaAndSeed(): Promise<void> {
       CREATE INDEX IF NOT EXISTS chapter_blueprints_novel_idx
       ON chapter_blueprints(novel_slug, chapter_number)
     `;
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS reference_works (
+        id SERIAL PRIMARY KEY,
+        title TEXT NOT NULL,
+        author_or_source TEXT NOT NULL DEFAULT '',
+        source_type TEXT NOT NULL DEFAULT 'manual',
+        source_url TEXT NOT NULL DEFAULT '',
+        genre TEXT NOT NULL DEFAULT '',
+        tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+        summary_notes TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS reference_patterns (
+        id SERIAL PRIMARY KEY,
+        work_id INTEGER NOT NULL REFERENCES reference_works(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        genre TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        structured_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+        quality_rating INTEGER NOT NULL DEFAULT 4,
+        usage_count INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await tx`
+      CREATE INDEX IF NOT EXISTS reference_patterns_genre_kind_idx
+      ON reference_patterns(genre, kind)
+    `;
+
+    await tx`ALTER TABLE story_bibles ADD COLUMN IF NOT EXISTS reference_pattern_ids JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await tx`ALTER TABLE story_bibles ADD COLUMN IF NOT EXISTS plot_threads JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await tx`ALTER TABLE chapter_blueprints ADD COLUMN IF NOT EXISTS chapter_role TEXT NOT NULL DEFAULT 'setup'`;
+    await tx`ALTER TABLE chapter_blueprints ADD COLUMN IF NOT EXISTS tension_score INTEGER NOT NULL DEFAULT 5`;
+    await tx`ALTER TABLE chapter_blueprints ADD COLUMN IF NOT EXISTS pacing_mode TEXT NOT NULL DEFAULT 'balanced'`;
+    await tx`ALTER TABLE chapter_blueprints ADD COLUMN IF NOT EXISTS plot_thread_ids JSONB NOT NULL DEFAULT '[]'::jsonb`;
   }).catch((error) => {
     console.warn("Factory Sprint 2 schema migration warning:", error instanceof Error ? error.message : "unknown migration error");
   });

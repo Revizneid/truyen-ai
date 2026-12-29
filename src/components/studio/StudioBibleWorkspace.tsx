@@ -9,6 +9,7 @@ import { isCorruptedChapterSummary } from "@/lib/factory";
 import { StudioContextPackerCard } from "@/components/studio/StudioContextPackerCard";
 import { StudioEntitiesCard } from "@/components/studio/StudioEntitiesCard";
 import { StudioLedgerCard } from "@/components/studio/StudioLedgerCard";
+import { StudioPlotThreadsCard } from "@/components/studio/StudioPlotThreadsCard";
 import { StudioStylePackCard } from "@/components/studio/StudioStylePackCard";
 import { useStudioToast } from "@/components/studio/StudioToastProvider";
 import type {
@@ -16,6 +17,7 @@ import type {
   ChapterSummary,
   ContinuityLedgerItem,
   FactoryProvider,
+  PlotThread,
   PronounRule,
   StoryBible,
   StructuredEntity,
@@ -58,6 +60,9 @@ export function StudioBibleWorkspace({
   const [continuityLedger, setContinuityLedger] = useState<ContinuityLedgerItem[]>(
     initialBible?.continuityLedger ?? []
   );
+  const [plotThreads, setPlotThreads] = useState<PlotThread[]>(
+    initialBible?.plotThreads ?? []
+  );
   const [stylePack, setStylePack] = useState<StylePack>(
     initialBible?.stylePack ?? {
       exemplars: [],
@@ -92,6 +97,7 @@ export function StudioBibleWorkspace({
           structuredEntities,
           pronounMatrix,
           continuityLedger,
+          plotThreads,
           stylePack: {
             ...stylePack,
             exemplars: stylePack.exemplars.map((s) => s.trim()).filter(Boolean),
@@ -336,6 +342,14 @@ export function StudioBibleWorkspace({
         busy={busy}
         dbConnected={dbConnected}
         onChange={setContinuityLedger}
+        onSave={() => void persistBible()}
+      />
+
+      <StudioPlotThreadsCard
+        threads={plotThreads}
+        busy={busy}
+        dbConnected={dbConnected}
+        onChange={setPlotThreads}
         onSave={() => void persistBible()}
       />
 

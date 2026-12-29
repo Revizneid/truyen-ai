@@ -651,8 +651,15 @@ Hãy thẳng thắn, sắc sảo, không khen sáo rỗng, phản biện như m�
       .slice(0, 30)
       .map(
         (e) =>
-          `- ${e.name}${e.role ? ` (${e.role})` : ""} [${e.status ?? "active"}]${e.currentState ? `: ${e.currentState}` : ""}`
+          `- ${e.name}${e.role ? ` (${e.role})` : ""} [${e.status ?? "active"}]${e.currentState ? `: ${e.currentState}` : ""}${e.desire ? ` · Mục tiêu: ${e.desire}` : ""}${e.flaw ? ` · Điểm yếu: ${e.flaw}` : ""}${e.secret ? ` · Bí mật: ${e.secret}` : ""}${e.voiceNote ? ` · Khẩu khí: ${e.voiceNote}` : ""}`
       );
+    const threadLines = (input.bible.plotThreads ?? [])
+      .filter((t) => t.status !== "resolved")
+      .slice(0, 12)
+      .map((t) => `- [${t.kind} · ${t.status}] ${t.title}${t.summary ? `: ${t.summary}` : ""}`);
+    if (threadLines.length > 0) {
+      sections.push(`## Tuyến mạch Chính – Phụ đang mở\n${threadLines.join("\n")}`);
+    }
     const pronounLines = (input.bible.pronounMatrix ?? [])
       .slice(0, 25)
       .map(

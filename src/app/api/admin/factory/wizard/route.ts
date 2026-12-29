@@ -55,6 +55,7 @@ export async function POST(req: Request) {
       provider?: FactoryProvider;
       productionMode?: FactoryProductionMode;
       bannedPhrases?: string[];
+      referencePatternIds?: number[];
       arcs?: GeneratedStoryArcPlan[];
     };
 
@@ -88,6 +89,9 @@ export async function POST(req: Request) {
         desiredArcCount,
         targetWords: Math.max(800, Math.min(6000, Number(body.targetWords) || 2500)),
         structureTemplate: body.structureTemplate?.slice(0, 500),
+        referencePatternIds: Array.isArray(body.referencePatternIds)
+          ? body.referencePatternIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id !== 0)
+          : undefined,
         preferredProvider:
           body.provider === "gemini" || body.provider === "zai-api"
             ? body.provider
@@ -126,6 +130,9 @@ export async function POST(req: Request) {
       productionMode: body.productionMode,
       bannedPhrases: Array.isArray(body.bannedPhrases)
         ? body.bannedPhrases.map((p) => String(p ?? "").trim()).filter(Boolean)
+        : undefined,
+      referencePatternIds: Array.isArray(body.referencePatternIds)
+        ? body.referencePatternIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id !== 0)
         : undefined,
       arcs: Array.isArray(body.arcs) ? body.arcs : [],
     });

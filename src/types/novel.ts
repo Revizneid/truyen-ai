@@ -60,8 +60,25 @@ export interface StructuredEntity {
   aliases?: string[];
   role?: string;
   voiceNote?: string;
+  desire?: string;
+  flaw?: string;
+  secret?: string;
+  relationships?: string;
   currentState?: string;
   status?: "active" | "inactive" | "deceased";
+}
+
+export type PlotThreadKind = "main" | "subplot" | "character_arc" | "mystery";
+export type PlotThreadStatus = "planted" | "active" | "climax" | "resolved" | "parked";
+
+export interface PlotThread {
+  id: string;
+  kind: PlotThreadKind;
+  title: string;
+  summary?: string;
+  status: PlotThreadStatus;
+  focusCharacters?: string;
+  lastMentionedChapter?: number;
 }
 
 export interface PronounRule {
@@ -136,6 +153,8 @@ export interface StoryBible {
   structuredEntities?: StructuredEntity[];
   pronounMatrix?: PronounRule[];
   continuityLedger?: ContinuityLedgerItem[];
+  plotThreads?: PlotThread[];
+  referencePatternIds?: number[];
   stylePack?: StylePack;
   targetWords: number;
   updatedAt: string;
@@ -171,7 +190,8 @@ export type FactoryTaskType =
   | "utility"
   | "sync_memory"
   | "regression"
-  | "audit";
+  | "audit"
+  | "corpus";
 
 export type LintRuleId =
   | "repeated-phrase"
@@ -521,6 +541,15 @@ export interface StoryArc {
 
 export type BlueprintStatus = "planned" | "drafted" | "approved";
 
+export type ChapterRole =
+  | "setup"
+  | "escalation"
+  | "twist"
+  | "climax"
+  | "aftermath";
+
+export type PacingMode = "fast-action" | "balanced" | "slow-burn";
+
 export interface SceneBeat {
   sceneNumber: number;
   title: string;
@@ -537,6 +566,10 @@ export interface ChapterBlueprint {
   sceneBeats: SceneBeat[];
   mustIncludeHooks: string;
   continuityNotes: string;
+  chapterRole?: ChapterRole;
+  tensionScore?: number;
+  pacingMode?: PacingMode;
+  plotThreadIds?: string[];
   writingMode?: ChapterWritingMode;
   pinnedContextIds?: string[];
   excludedContextIds?: string[];
@@ -634,4 +667,57 @@ export interface FactoryScheduleDay {
   date: string;
   entries: FactoryScheduleEntry[];
   empty: boolean;
+}
+
+export type ReferenceWorkSourceType =
+  | "upload"
+  | "url"
+  | "manual"
+  | "builtin"
+  | "ai_discovery";
+
+export type ReferencePatternKind =
+  | "pacing_pattern"
+  | "beat_template"
+  | "character_archetype"
+  | "world_motif"
+  | "style_fingerprint";
+
+export interface ReferenceWork {
+  id: number;
+  title: string;
+  authorOrSource: string;
+  sourceType: ReferenceWorkSourceType;
+  sourceUrl: string;
+  genre: string;
+  tags: string[];
+  summaryNotes: string;
+  createdAt: string;
+}
+
+export interface ReferencePattern {
+  id: number;
+  workId: number;
+  workTitle?: string;
+  kind: ReferencePatternKind;
+  genre: string;
+  title: string;
+  description: string;
+  structuredPayload: Record<string, unknown>;
+  qualityRating: number;
+  usageCount: number;
+  createdAt: string;
+}
+
+export interface CorpusDiscoveryCandidate {
+  title: string;
+  authorOrSource: string;
+  genre: string;
+  tags: string[];
+  whyAcclaimed: string;
+  reviewHighlights: string;
+  pacingStructure: string;
+  characterDynamics: string;
+  worldMotifs: string;
+  proseStyle: string;
 }

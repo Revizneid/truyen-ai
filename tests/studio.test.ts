@@ -1,7 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { packStudioContext } from "../src/lib/context-packer.ts";
+import { buildDeepContinuityAuditPrompt } from "../src/lib/continuity-auditor.ts";
 import { buildFactoryPrompt } from "../src/lib/factory.ts";
+import { BUILTIN_REFERENCE_PATTERNS } from "../src/lib/reference-corpus.ts";
 import {
+  analyzePacingWaveform,
   buildBeatSheetBatchPrompt,
   buildProjectWizardPrompt,
   buildStoryArcRefinePrompt,
@@ -286,6 +290,166 @@ describe("story studio helpers", () => {
     assert.equal(parsed.title, "Hải Ngoại Tinh Vực: Tàn Tích Cổ");
     assert.equal(parsed.resolutionTarget, "Thu hồi lõi cổ.");
     assert.equal(parseStoryArcRefineOutput("invalid json"), null);
+  });
+
+  it("detects pacing fatigue, low-tension streaks, and neglected plot threads", () => {
+    const makeBp = (chapterNumber: number, tensionScore: number, plotThreadIds: string[] = []) =>
+      mapChapterBlueprintRow({
+        id: chapterNumber,
+        novel_slug: "test",
+        chapter_number: chapterNumber,
+        arc_id: null,
+        working_title: `Ch ${chapterNumber}`,
+        scene_beats: [],
+        must_include_hooks: "",
+        continuity_notes: "",
+        chapter_role: tensionScore >= 8 ? "climax" : "setup",
+        tension_score: tensionScore,
+        pacing_mode: tensionScore >= 8 ? "fast-action" : "balanced",
+        plot_thread_ids: plotThreadIds,
+        status: "planned",
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      });
+
+    const blueprints = [
+      makeBp(1, 8, ["t-main"]),
+      makeBp(2, 9, ["t-main"]),
+      makeBp(3, 8, ["t-main"]),
+      makeBp(4, 10, ["t-main"]),
+      makeBp(5, 2, ["t-main"]),
+      makeBp(6, 3, ["t-main"]),
+      makeBp(7, 2, ["t-main"]),
+      makeBp(8, 3, ["t-main"]),
+    ];
+
+    const warnings = analyzePacingWaveform(blueprints, [
+      { id: "t-main", kind: "main", title: "Tuyến chính", status: "active" },
+      { id: "t-sub", kind: "subplot", title: "Tuyến sư tỷ", status: "active" },
+    ]);
+
+    assert.equal(warnings.some((w) => w.code === "high_tension_streak"), true);
+    assert.equal(warnings.some((w) => w.code === "low_tension_streak"), true);
+    assert.equal(
+      warnings.some((w) => w.code === "neglected_thread" && w.threadId === "t-sub"),
+      true
+    );
+  });
+
+  it("injects character psychology and active plot threads into packed context", () => {
+    const packed = packStudioContext({
+      novelTitle: "Kiếm Phổ",
+      targetChapter: 12,
+      bible: {
+        novelSlug: "kiem-pho",
+        worldRules: "Giang hồ cổ phong.",
+        characters: "Trần Mặc.",
+        plotOutline: "Truy tìm tàn phổ.",
+        styleGuide: "Ngắn gọn, súc tích.",
+        currentArc: "Arc 1",
+        structuredEntities: [
+          {
+            id: "ent-1",
+            name: "Trần Mặc",
+            role: "Nhân vật chính",
+            desire: "Tìm lại thanh kiếm của sư phụ",
+            flaw: "Cố chấp, không chịu nhờ người khác",
+            secret: "Mang huyết mạch cựu triều",
+            relationships: "Nghi ngờ Chu Hằng",
+            status: "active",
+          },
+        ],
+        plotThreads: [
+          {
+            id: "th-1",
+            kind: "mystery",
+            title: "Bí mật thanh gươm gãy",
+            summary: "Vết khắc trên chuôi kiếm chỉ về Bắc Thành.",
+            status: "active",
+            focusCharacters: "Trần Mặc",
+          },
+        ],
+        targetWords: 2500,
+        updatedAt: "2026-12-01T00:00:00Z",
+      },
+      chapterBlueprint: mapChapterBlueprintRow({
+        id: 1,
+        novel_slug: "kiem-pho",
+        chapter_number: 12,
+        arc_id: null,
+        working_title: "Đêm Bắc Thành",
+        scene_beats: [
+          { sceneNumber: 1, title: "Vào thành", summary: "Trần Mặc tìm quán trọ.", targetWords: 800 },
+        ],
+        must_include_hooks: "",
+        continuity_notes: "",
+        chapter_role: "escalation",
+        tension_score: 7,
+        pacing_mode: "slow-burn",
+        plot_thread_ids: ["th-1"],
+        status: "planned",
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      }),
+    });
+
+    assert.equal(packed.promptUsed.includes("Tìm lại thanh kiếm của sư phụ"), true);
+    assert.equal(packed.promptUsed.includes("Cố chấp, không chịu nhờ người khác"), true);
+    assert.equal(packed.promptUsed.includes("Mang huyết mạch cựu triều"), true);
+    assert.equal(packed.promptUsed.includes("Bí mật thanh gươm gãy"), true);
+    assert.equal(packed.promptUsed.includes("Căng thẳng 7/10"), true);
+  });
+
+  it("injects Reference Corpus patterns into Project Wizard v3 and psychology/threads into Auditor", () => {
+    const wizardPrompt = buildProjectWizardPrompt({
+      genre: "Huyền Huyễn",
+      premise: "Một tán tu nhặt được ngọc giản cổ từ di tích.",
+      plannedChapters: 120,
+      targetWords: 2800,
+      referencePatterns: BUILTIN_REFERENCE_PATTERNS.slice(0, 2),
+    });
+    assert.equal(wizardPrompt.includes("Mẫu Cấu Trúc Tham Chiếu"), true);
+    assert.equal(wizardPrompt.includes(BUILTIN_REFERENCE_PATTERNS[0].title), true);
+
+    const auditPrompt = buildDeepContinuityAuditPrompt({
+      novelTitle: "Tán Tu Ký",
+      startChapter: 1,
+      endChapter: 10,
+      lens: "full_editor",
+      bible: {
+        novelSlug: "tan-tu-ky",
+        worldRules: "Tu chân giới.",
+        characters: "Lý Thanh.",
+        plotOutline: "Tích lũy đột phá.",
+        styleGuide: "Chặt chẽ.",
+        currentArc: "Arc 1",
+        structuredEntities: [
+          {
+            id: "e1",
+            name: "Lý Thanh",
+            desire: "Bảo toàn tính mạng",
+            flaw: "Đa nghi",
+            secret: "Giữ ngọc giản cổ",
+            status: "active",
+          },
+        ],
+        plotThreads: [
+          {
+            id: "pt1",
+            kind: "mystery",
+            title: "Nguồn gốc ngọc giản",
+            status: "active",
+          },
+        ],
+        targetWords: 2800,
+        updatedAt: "2026-12-01T00:00:00Z",
+      },
+      arcs: [],
+      summaries: [],
+      chapters: [{ number: 1, title: "Mở đầu", content: ["Một đoạn ngắn."] }],
+    });
+    assert.equal(auditPrompt.includes("Bảo toàn tính mạng"), true);
+    assert.equal(auditPrompt.includes("Nguồn gốc ngọc giản"), true);
   });
 });
 

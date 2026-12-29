@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeft, Bot, FlaskConical, KeyRound, Map } from "lucide-react";
+import { ArrowLeft, BookMarked, Bot, FlaskConical, KeyRound, Map } from "lucide-react";
 
 export function StudioShellHeader({
   dbConnected,
@@ -14,6 +14,7 @@ export function StudioShellHeader({
   const pathname = usePathname();
   const isKeys = pathname.startsWith("/admin/studio/keys");
   const isRegression = pathname.startsWith("/admin/studio/regression");
+  const isCorpus = pathname.startsWith("/admin/studio/corpus");
   const isMap = pathname === "/admin/studio";
 
   return (
@@ -78,6 +79,17 @@ export function StudioShellHeader({
           >
             <FlaskConical className="h-3.5 w-3.5" />
             <span>Hồi quy</span>
+          </Link>
+          <Link
+            href="/admin/studio/corpus"
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${
+              isCorpus
+                ? "bg-accent text-accent-contrast"
+                : "text-muted hover:bg-page hover:text-ink"
+            }`}
+          >
+            <BookMarked className="h-3.5 w-3.5" />
+            <span>Kho mẫu</span>
           </Link>
         </nav>
       </div>

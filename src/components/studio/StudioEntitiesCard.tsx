@@ -228,6 +228,72 @@ export function StudioEntitiesCard({
                     placeholder="Trạng thái / vị trí hiện tại..."
                     className="w-full rounded border border-hairline bg-surface px-2 py-1 text-[11px] text-ink"
                   />
+                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                    <input
+                      type="text"
+                      aria-label={`Mục tiêu ${ent.name}`}
+                      value={ent.desire ?? ""}
+                      onChange={(e) =>
+                        onChangeEntities(
+                          entities.map((item) =>
+                            item.id === ent.id
+                              ? { ...item, desire: e.target.value }
+                              : item
+                          )
+                        )
+                      }
+                      placeholder="Mục tiêu (Desire)..."
+                      className="rounded border border-hairline bg-surface px-2 py-1 text-[11px] text-ink"
+                    />
+                    <input
+                      type="text"
+                      aria-label={`Điểm yếu ${ent.name}`}
+                      value={ent.flaw ?? ""}
+                      onChange={(e) =>
+                        onChangeEntities(
+                          entities.map((item) =>
+                            item.id === ent.id
+                              ? { ...item, flaw: e.target.value }
+                              : item
+                          )
+                        )
+                      }
+                      placeholder="Điểm yếu / Chấp niệm (Flaw)..."
+                      className="rounded border border-hairline bg-surface px-2 py-1 text-[11px] text-ink"
+                    />
+                    <input
+                      type="text"
+                      aria-label={`Bí mật ${ent.name}`}
+                      value={ent.secret ?? ""}
+                      onChange={(e) =>
+                        onChangeEntities(
+                          entities.map((item) =>
+                            item.id === ent.id
+                              ? { ...item, secret: e.target.value }
+                              : item
+                          )
+                        )
+                      }
+                      placeholder="Bí mật đang giữ..."
+                      className="rounded border border-hairline bg-surface px-2 py-1 text-[11px] text-ink"
+                    />
+                    <input
+                      type="text"
+                      aria-label={`Quan hệ ${ent.name}`}
+                      value={ent.relationships ?? ""}
+                      onChange={(e) =>
+                        onChangeEntities(
+                          entities.map((item) =>
+                            item.id === ent.id
+                              ? { ...item, relationships: e.target.value }
+                              : item
+                          )
+                        )
+                      }
+                      placeholder="Quan hệ / Xung đột..."
+                      className="rounded border border-hairline bg-surface px-2 py-1 text-[11px] text-ink"
+                    />
+                  </div>
                 </div>
                 <button
                   type="button"

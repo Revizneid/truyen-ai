@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   CheckCircle2,
   Download,
   Flag,
@@ -19,21 +20,27 @@ import { ConfirmDialog, useModalAccessibility } from "@/components/admin/Confirm
 import { StudioFinaleChecklistModal } from "@/components/studio/StudioFinaleChecklistModal";
 import { STUDIO_GENRE_PRESETS, type StudioGenrePreset } from "@/lib/studio-presets";
 import {
+  CHAPTER_ROLE_LABELS,
   MAX_PLANNED_CHAPTERS,
   MAX_WIZARD_ARC_COUNT,
   MIN_PLANNED_CHAPTERS,
   MIN_WIZARD_ARC_COUNT,
+  PACING_MODE_LABELS,
+  analyzePacingWaveform,
   suggestArcPlanForChapters,
   type GeneratedStoryArcPlan,
 } from "@/lib/studio";
 import type {
   BlueprintStatus,
   ChapterBlueprint,
+  ChapterRole,
   ChapterWritingMode,
   FactoryProductionMode,
   FactoryProvider,
   Novel,
   NovelStatus,
+  PacingMode,
+  ReferencePattern,
   SceneBeat,
   StoryArc,
   StoryArcStatus,
@@ -98,8 +105,37 @@ export function ProjectWizardModal({
   const [metaBadge, setMetaBadge] = useState("");
   const [selectedPresetId, setSelectedPresetId] = useState<string>("");
   const [presetBannedPhrases, setPresetBannedPhrases] = useState<string[]>([]);
+  const [corpusPatterns, setCorpusPatterns] = useState<ReferencePattern[]>([]);
+  const [selectedPatternIds, setSelectedPatternIds] = useState<number[]>([]);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const modalRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open || corpusPatterns.length > 0) return;
+    let active = true;
+    apiFetch<{ patterns?: ReferencePattern[] }>("/api/admin/factory/corpus")
+      .then((data) => {
+        if (active && Array.isArray(data.patterns)) {
+          setCorpusPatterns(data.patterns);
+        }
+      })
+      .catch(() => {
+        // Corpus patterns are optional in Wizard
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, corpusPatterns.length]);
+
+  const togglePatternId = (id: number) => {
+    setSelectedPatternIds((prev) =>
+      prev.includes(id)
+        ? prev.filter((item) => item !== id)
+        : prev.length >= 4
+          ? prev
+          : [...prev, id]
+    );
+  };
 
   const arcSuggestion = useMemo(
     () => suggestArcPlanForChapters(plannedChapters),
@@ -190,6 +226,7 @@ export function ProjectWizardModal({
           desiredArcCount: effectiveArcCount,
           targetWords,
           structureTemplate,
+          referencePatternIds: selectedPatternIds,
           provider: wizardProvider,
         }),
         nextAction: "Kiểm tra API key của nguồn AI đã chọn và thử lại.",
@@ -258,6 +295,7 @@ export function ProjectWizardModal({
           provider: pipelineProvider,
           productionMode: defaultProductionMode,
           bannedPhrases: presetBannedPhrases.length > 0 ? presetBannedPhrases : undefined,
+          referencePatternIds: selectedPatternIds.length > 0 ? selectedPatternIds : undefined,
           arcs,
         }),
       });
@@ -500,6 +538,44 @@ export function ProjectWizardModal({
                 </div>
               </div>
             </div>
+            {corpusPatterns.length > 0 && (
+              <div className="space-y-1.5 sm:col-span-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-ink">
+                    Mẫu Cấu Trúc Tham Chiếu từ Kho mẫu (chọn tối đa 4 · đã chọn {selectedPatternIds.length})
+                  </span>
+                  {selectedPatternIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPatternIds([])}
+                      className="text-muted underline hover:text-ink cursor-pointer"
+                    >
+                      Bỏ chọn
+                    </button>
+                  )}
+                </div>
+                <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto rounded border border-hairline bg-page p-2">
+                  {corpusPatterns.map((p) => {
+                    const active = selectedPatternIds.includes(p.id);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => togglePatternId(p.id)}
+                        title={p.description}
+                        className={`rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
+                          active
+                            ? "border-accent bg-accent text-accent-contrast"
+                            : "border-hairline bg-surface text-muted hover:text-ink"
+                        }`}
+                      >
+                        [{p.genre}] {p.title}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 sm:col-span-2">
               <div className="flex items-center gap-2">
                 <span className="text-[11px] text-muted">AI lập đề án:</span>
@@ -878,8 +954,16 @@ export function StudioPlannerSection({
   const [bpContinuity, setBpContinuity] = useState("");
   const [bpStatus, setBpStatus] = useState<BlueprintStatus>("planned");
   const [bpWritingMode, setBpWritingMode] = useState<ChapterWritingMode>("standard");
+  const [bpRole, setBpRole] = useState<ChapterRole>("setup");
+  const [bpTension, setBpTension] = useState<number>(5);
+  const [bpPacingMode, setBpPacingMode] = useState<PacingMode>("balanced");
   const [bpBeats, setBpBeats] = useState<SceneBeat[]>([]);
   const [finaleChecklistOpen, setFinaleChecklistOpen] = useState(false);
+
+  const pacingWarnings = useMemo(
+    () => analyzePacingWaveform(blueprints),
+    [blueprints]
+  );
 
   // Confirmation dialog state
   const [confirmState, setConfirmState] = useState<
@@ -1154,6 +1238,9 @@ export function StudioPlannerSection({
     setBpContinuity(bp.continuityNotes);
     setBpStatus(bp.status);
     setBpWritingMode(bp.writingMode === "scene-by-scene" ? "scene-by-scene" : "standard");
+    setBpRole(bp.chapterRole ?? "setup");
+    setBpTension(bp.tensionScore ?? 5);
+    setBpPacingMode(bp.pacingMode ?? "balanced");
     setBpBeats(
       bp.sceneBeats.length > 0
         ? bp.sceneBeats
@@ -1178,6 +1265,9 @@ export function StudioPlannerSection({
           sceneBeats: bpBeats,
           mustIncludeHooks: bpHooks,
           continuityNotes: bpContinuity,
+          chapterRole: bpRole,
+          tensionScore: bpTension,
+          pacingMode: bpPacingMode,
           writingMode: bpWritingMode,
           status: bpStatus,
         }),
@@ -1613,6 +1703,74 @@ export function StudioPlannerSection({
           </div>
         </div>
 
+        {blueprints.length > 0 && (
+          <div className="mb-4 rounded-md border border-hairline bg-page p-3 text-xs space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-medium text-ink">
+                <Activity className="h-3.5 w-3.5 text-ink" />
+                <span>Biểu đồ Nhịp truyện (Pacing Waveform · {blueprints.length} chương)</span>
+              </div>
+              <span className="text-[11px] text-muted">
+                Căng thẳng 1–10 · Nên xen kẽ Cao trào &amp; Lắng
+              </span>
+            </div>
+            <div className="flex items-end gap-1.5 overflow-x-auto pb-1">
+              {[...blueprints]
+                .sort((a, b) => a.chapterNumber - b.chapterNumber)
+                .slice(-24)
+                .map((bp) => {
+                  const score = Math.min(10, Math.max(1, bp.tensionScore ?? 5));
+                  const barColor =
+                    score >= 8
+                      ? "bg-red-500/80"
+                      : score >= 6
+                        ? "bg-amber-500/80"
+                        : score <= 3
+                          ? "bg-sky-500/70"
+                          : "bg-emerald-500/75";
+                  return (
+                    <button
+                      key={bp.id}
+                      type="button"
+                      onClick={() => openBlueprintEditor(bp)}
+                      title={`Ch.${bp.chapterNumber}: ${bp.workingTitle || "Chưa đặt tên"} — ${CHAPTER_ROLE_LABELS[bp.chapterRole ?? "setup"]} · Căng thẳng ${score}/10`}
+                      className="flex min-w-[26px] flex-col items-center gap-1 cursor-pointer group"
+                    >
+                      <span className="font-mono text-[9px] text-muted group-hover:text-ink">
+                        {score}
+                      </span>
+                      <div className="flex h-12 w-4 items-end rounded-sm bg-surface overflow-hidden">
+                        <div
+                          className={`w-full rounded-sm transition-all ${barColor}`}
+                          style={{ height: `${score * 10}%` }}
+                        />
+                      </div>
+                      <span className="font-mono text-[9px] text-muted">
+                        {bp.chapterNumber}
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+            {pacingWarnings.length > 0 && (
+              <div className="space-y-1">
+                {pacingWarnings.map((w, idx) => (
+                  <p
+                    key={idx}
+                    className={`rounded px-2.5 py-1.5 text-[11px] ${
+                      w.severity === "warning"
+                        ? "border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                        : "border border-hairline bg-surface text-muted"
+                    }`}
+                  >
+                    {w.message}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {blueprints.length === 0 ? (
           <p className="py-4 text-xs text-muted">
             Chưa có Beat Sheet nào. Bấm <strong>Lập Beat Sheet bằng AI</strong> để sinh kịch bản 3–5 chương sắp tới chỉ với 1 lượt gọi Gemini Utility.
@@ -1648,6 +1806,11 @@ export function StudioPlannerSection({
                       <span className="text-[11px] text-muted">
                         ({bp.sceneBeats.length} phân cảnh)
                       </span>
+                      {bp.chapterRole && (
+                        <span className="rounded border border-hairline bg-surface px-1.5 py-0.5 text-[10px] text-muted">
+                          {CHAPTER_ROLE_LABELS[bp.chapterRole]} · {bp.tensionScore ?? 5}/10
+                        </span>
+                      )}
                       {bp.writingMode === "scene-by-scene" && (
                         <span className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-800 dark:text-sky-300">
                           Từng cảnh
@@ -1722,6 +1885,50 @@ export function StudioPlannerSection({
                             <option value="planned">Kế hoạch</option>
                             <option value="drafted">Đã viết nháp</option>
                             <option value="approved">Đã xuất bản</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div>
+                          <label className="mb-1 block text-[11px] text-muted">Vai trò chương</label>
+                          <select
+                            value={bpRole}
+                            onChange={(e) => setBpRole(e.target.value as ChapterRole)}
+                            className="w-full rounded border border-hairline bg-surface px-2 py-1.5 text-ink"
+                          >
+                            {(Object.keys(CHAPTER_ROLE_LABELS) as ChapterRole[]).map((role) => (
+                              <option key={role} value={role}>
+                                {CHAPTER_ROLE_LABELS[role]}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] text-muted">
+                            Căng thẳng ({bpTension}/10)
+                          </label>
+                          <input
+                            type="range"
+                            min={1}
+                            max={10}
+                            value={bpTension}
+                            onChange={(e) => setBpTension(Number(e.target.value) || 5)}
+                            className="w-full accent-ink cursor-pointer"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] text-muted">Nhịp kể (Pacing)</label>
+                          <select
+                            value={bpPacingMode}
+                            onChange={(e) => setBpPacingMode(e.target.value as PacingMode)}
+                            className="w-full rounded border border-hairline bg-surface px-2 py-1.5 text-ink"
+                          >
+                            {(Object.keys(PACING_MODE_LABELS) as PacingMode[]).map((mode) => (
+                              <option key={mode} value={mode}>
+                                {PACING_MODE_LABELS[mode]}
+                              </option>
+                            ))}
                           </select>
                         </div>
                       </div>

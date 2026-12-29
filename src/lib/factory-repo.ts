@@ -66,6 +66,7 @@ import type {
   HumanDecision,
   LintIssue,
   NovelStatus,
+  PlotThread,
   PostApproveSuggestions,
   PromptQualityStat,
   PronounRule,
@@ -90,6 +91,8 @@ interface StoryBibleDbRow {
   structured_entities?: unknown;
   pronoun_matrix?: unknown;
   continuity_ledger?: unknown;
+  plot_threads?: unknown;
+  reference_pattern_ids?: unknown;
   style_pack?: unknown;
   target_words: number;
   updated_at: Date | string;
@@ -121,6 +124,18 @@ function parseStructuredEntities(raw: unknown): StructuredEntity[] {
       ...(typeof item.role === "string" && item.role.trim() ? { role: item.role.trim() } : {}),
       ...(typeof item.voiceNote === "string" && item.voiceNote.trim()
         ? { voiceNote: item.voiceNote.trim() }
+        : {}),
+      ...(typeof item.desire === "string" && item.desire.trim()
+        ? { desire: item.desire.trim() }
+        : {}),
+      ...(typeof item.flaw === "string" && item.flaw.trim()
+        ? { flaw: item.flaw.trim() }
+        : {}),
+      ...(typeof item.secret === "string" && item.secret.trim()
+        ? { secret: item.secret.trim() }
+        : {}),
+      ...(typeof item.relationships === "string" && item.relationships.trim()
+        ? { relationships: item.relationships.trim() }
         : {}),
       ...(typeof item.currentState === "string" && item.currentState.trim()
         ? { currentState: item.currentState.trim() }
@@ -182,6 +197,56 @@ function parseContinuityLedger(raw: unknown): ContinuityLedgerItem[] {
     .filter((item) => item.title.length > 0);
 }
 
+function parsePlotThreads(raw: unknown): PlotThread[] {
+  const arr = parseJsonValue<unknown[]>(raw, []);
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item, idx) => {
+      const kind: PlotThread["kind"] =
+        item.kind === "subplot" ||
+        item.kind === "character_arc" ||
+        item.kind === "mystery"
+          ? item.kind
+          : "main";
+      const status: PlotThread["status"] =
+        item.status === "planted" ||
+        item.status === "climax" ||
+        item.status === "resolved" ||
+        item.status === "parked"
+          ? item.status
+          : "active";
+      return {
+        id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `thread-${idx + 1}`,
+        kind,
+        title: typeof item.title === "string" ? item.title.trim() : "",
+        ...(typeof item.summary === "string" && item.summary.trim()
+          ? { summary: item.summary.trim() }
+          : {}),
+        status,
+        ...(typeof item.focusCharacters === "string" && item.focusCharacters.trim()
+          ? { focusCharacters: item.focusCharacters.trim() }
+          : {}),
+        ...(typeof item.lastMentionedChapter === "number" && item.lastMentionedChapter > 0
+          ? { lastMentionedChapter: item.lastMentionedChapter }
+          : {}),
+      };
+    })
+    .filter((item) => item.title.length > 0);
+}
+
+function parseReferencePatternIds(raw: unknown): number[] {
+  const arr = parseJsonValue<unknown[]>(raw, []);
+  if (!Array.isArray(arr)) return [];
+  return Array.from(
+    new Set(
+      arr
+        .map((v) => Number(v))
+        .filter((n) => Number.isInteger(n) && n !== 0)
+    )
+  );
+}
+
 function parseStylePack(raw: unknown): StylePack {
   const obj = parseJsonValue<Record<string, unknown>>(raw, {});
   const exemplars = Array.isArray(obj.exemplars)
@@ -218,6 +283,8 @@ function mapStoryBibleRow(r: StoryBibleDbRow): StoryBible {
     structuredEntities: parseStructuredEntities(r.structured_entities),
     pronounMatrix: parsePronounMatrix(r.pronoun_matrix),
     continuityLedger: parseContinuityLedger(r.continuity_ledger),
+    plotThreads: parsePlotThreads(r.plot_threads),
+    referencePatternIds: parseReferencePatternIds(r.reference_pattern_ids),
     stylePack: parseStylePack(r.style_pack),
     targetWords: r.target_words,
     updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
@@ -398,7 +465,7 @@ export async function getFactoryOverviewFromStore(
   const [bibleRows, pipelineRows, jobRows, summaryRows] = await Promise.all([
     sql<StoryBibleDbRow[]>`
       SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
-             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, plot_threads, reference_pattern_ids, style_pack,
              target_words, updated_at
       FROM story_bibles
       WHERE (${novelSlug}::text IS NULL OR novel_slug = ${novelSlug})
@@ -546,13 +613,19 @@ export async function upsertStoryBibleDb(
     bible.continuityLedger !== undefined
       ? parseContinuityLedger(bible.continuityLedger)
       : null;
+  const plotThreads =
+    bible.plotThreads !== undefined ? parsePlotThreads(bible.plotThreads) : null;
+  const referencePatternIds =
+    bible.referencePatternIds !== undefined
+      ? parseReferencePatternIds(bible.referencePatternIds)
+      : null;
   const stylePack =
     bible.stylePack !== undefined ? parseStylePack(bible.stylePack) : null;
 
   await sql`
     INSERT INTO story_bibles (
       novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
-      lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+      lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, plot_threads, reference_pattern_ids, style_pack,
       target_words, updated_at
     )
     VALUES (
@@ -561,6 +634,8 @@ export async function upsertStoryBibleDb(
       ${sql.json(structuredEntities ?? [])},
       ${sql.json(pronounMatrix ?? [])},
       ${sql.json(continuityLedger ?? [])},
+      ${sql.json(plotThreads ?? [])},
+      ${sql.json(referencePatternIds ?? [])},
       ${sql.json(stylePack ?? { exemplars: [], bannedPhrases: [], characterVoices: [] })},
       ${bible.targetWords}, NOW()
     )
@@ -574,6 +649,8 @@ export async function upsertStoryBibleDb(
       structured_entities = COALESCE(${structuredEntities ? sql.json(structuredEntities) : null}, story_bibles.structured_entities),
       pronoun_matrix = COALESCE(${pronounMatrix ? sql.json(pronounMatrix) : null}, story_bibles.pronoun_matrix),
       continuity_ledger = COALESCE(${continuityLedger ? sql.json(continuityLedger) : null}, story_bibles.continuity_ledger),
+      plot_threads = COALESCE(${plotThreads ? sql.json(plotThreads) : null}, story_bibles.plot_threads),
+      reference_pattern_ids = COALESCE(${referencePatternIds ? sql.json(referencePatternIds) : null}, story_bibles.reference_pattern_ids),
       style_pack = COALESCE(${stylePack ? sql.json(stylePack) : null}, story_bibles.style_pack),
       target_words = EXCLUDED.target_words,
       updated_at = NOW()
@@ -789,7 +866,7 @@ export async function enqueueFactoryJobsDb(
 
     const [bibleRow] = await tx<StoryBibleDbRow[]>`
       SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
-             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, plot_threads, reference_pattern_ids, style_pack,
              target_words, updated_at
       FROM story_bibles
       WHERE novel_slug = ${slug}
@@ -1186,7 +1263,7 @@ export async function claimFactoryJobDb(
   const [bibleRows, pipelineRows, summaryRows, arcRows, blueprintRows] = await Promise.all([
     sql<StoryBibleDbRow[]>`
       SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
-             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, plot_threads, reference_pattern_ids, style_pack,
              target_words, updated_at
       FROM story_bibles
       WHERE novel_slug = ${job.novel_slug}
@@ -1348,7 +1425,7 @@ export async function getFactoryContextPreviewDb(
   const [bibleRows, pipelineRows, summaryRows, arcRows, blueprintRows] = await Promise.all([
     sql<StoryBibleDbRow[]>`
       SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
-             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, plot_threads, reference_pattern_ids, style_pack,
              target_words, updated_at
       FROM story_bibles
       WHERE novel_slug = ${novelSlug}
@@ -2211,7 +2288,7 @@ export async function getFactoryDraftContextDb(
     getNovelFromStore(row.novel_slug),
     sql<StoryBibleDbRow[]>`
       SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
-             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, plot_threads, reference_pattern_ids, style_pack,
              target_words, updated_at
       FROM story_bibles
       WHERE novel_slug = ${row.novel_slug}
@@ -2722,7 +2799,7 @@ export async function getNovelExportBundleDb(
     getNovelFromStore(novelSlug),
     sql<StoryBibleDbRow[]>`
       SELECT novel_slug, world_rules, characters, plot_outline, style_guide, current_arc,
-             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, style_pack,
+             lore_glossary, structured_entities, pronoun_matrix, continuity_ledger, plot_threads, reference_pattern_ids, style_pack,
              target_words, updated_at
       FROM story_bibles
       WHERE novel_slug = ${novelSlug}

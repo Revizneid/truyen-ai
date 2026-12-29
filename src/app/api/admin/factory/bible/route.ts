@@ -36,6 +36,12 @@ export async function POST(req: Request) {
       ...(body.continuityLedger !== undefined
         ? { continuityLedger: body.continuityLedger }
         : {}),
+      ...(body.plotThreads !== undefined
+        ? { plotThreads: body.plotThreads }
+        : {}),
+      ...(body.referencePatternIds !== undefined
+        ? { referencePatternIds: body.referencePatternIds }
+        : {}),
       ...(body.stylePack !== undefined ? { stylePack: body.stylePack } : {}),
       targetWords: Number(body.targetWords) || 2500,
     });
