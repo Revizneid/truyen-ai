@@ -744,3 +744,150 @@ export async function getPublishedMangaEpisodeWithPanelsDb(
   };
 }
 
+export async function claimPendingMangaPanelDb(novelSlug?: string): Promise<{
+  panel: MangaPanel;
+  episode: MangaEpisode;
+  config: MangaConfig;
+  characterSheets: MangaCharacterSheet[];
+} | null> {
+  if (!isDatabaseConfigured()) {
+    throw new Error("DATABASE_URL is not configured");
+  }
+  await ensureSchema();
+  const sql = getSql();
+
+  const claimed = await sql.begin(async (tx) => {
+    const candidateRows = novelSlug
+      ? await tx<MangaPanelRow[]>`
+          SELECT p.id, p.episode_id, p.panel_order, p.layout_type, p.camera_angle, p.aspect_ratio,
+                 p.visual_prompt, p.character_ids, p.image_url, p.storage_provider,
+                 p.image_status, p.error_message, p.bubbles_json, p.updated_at
+          FROM manga_panels p
+          JOIN manga_episodes e ON e.id = p.episode_id
+          WHERE p.image_status = 'pending'
+            AND e.novel_slug = ${novelSlug}
+          ORDER BY e.episode_number ASC, p.panel_order ASC
+          LIMIT 1
+          FOR UPDATE OF p SKIP LOCKED
+        `
+      : await tx<MangaPanelRow[]>`
+          SELECT p.id, p.episode_id, p.panel_order, p.layout_type, p.camera_angle, p.aspect_ratio,
+                 p.visual_prompt, p.character_ids, p.image_url, p.storage_provider,
+                 p.image_status, p.error_message, p.bubbles_json, p.updated_at
+          FROM manga_panels p
+          JOIN manga_episodes e ON e.id = p.episode_id
+          JOIN manga_configs c ON c.novel_slug = e.novel_slug
+          WHERE p.image_status = 'pending'
+            AND c.image_provider = 'comfyui-worker'
+          ORDER BY e.episode_number ASC, p.panel_order ASC
+          LIMIT 1
+          FOR UPDATE OF p SKIP LOCKED
+        `;
+
+    const row = candidateRows[0];
+    if (!row) return null;
+
+    const updatedRows = await tx<MangaPanelRow[]>`
+      UPDATE manga_panels
+      SET image_status = 'generating',
+          error_message = '',
+          updated_at = NOW()
+      WHERE id = ${row.id}
+      RETURNING id, episode_id, panel_order, layout_type, camera_angle, aspect_ratio,
+                visual_prompt, character_ids, image_url, storage_provider,
+                image_status, error_message, bubbles_json, updated_at
+    `;
+
+    const epRows = await tx<MangaEpisodeRow[]>`
+      UPDATE manga_episodes
+      SET status = 'generating',
+          updated_at = NOW()
+      WHERE id = ${row.episode_id}
+      RETURNING id, novel_slug, episode_number, source_chapter_from, source_chapter_to,
+                title, status, storyboard_json, publish_at, created_at, updated_at
+    `;
+
+    return {
+      panel: mapPanelRow(updatedRows[0]),
+      episode: mapEpisodeRow(epRows[0]),
+    };
+  });
+
+  if (!claimed) return null;
+
+  const [configRaw, characterSheets] = await Promise.all([
+    getMangaConfigDb(claimed.episode.novelSlug),
+    listMangaCharacterSheetsDb(claimed.episode.novelSlug),
+  ]);
+
+  return {
+    panel: claimed.panel,
+    episode: claimed.episode,
+    config: configRaw ?? buildDefaultMangaConfig(claimed.episode.novelSlug),
+    characterSheets,
+  };
+}
+
+export async function getMangaPanelWithEpisodeDb(panelId: number): Promise<{
+  panel: MangaPanel;
+  episode: MangaEpisode;
+  config: MangaConfig;
+} | null> {
+  if (!isDatabaseConfigured()) return null;
+  await ensureSchema();
+  const sql = getSql();
+  const panelRows = await sql<MangaPanelRow[]>`
+    SELECT id, episode_id, panel_order, layout_type, camera_angle, aspect_ratio,
+           visual_prompt, character_ids, image_url, storage_provider,
+           image_status, error_message, bubbles_json, updated_at
+    FROM manga_panels
+    WHERE id = ${panelId}
+    LIMIT 1
+  `;
+  const panelRow = panelRows[0];
+  if (!panelRow) return null;
+
+  const epRows = await sql<MangaEpisodeRow[]>`
+    SELECT id, novel_slug, episode_number, source_chapter_from, source_chapter_to,
+           title, status, storyboard_json, publish_at, created_at, updated_at
+    FROM manga_episodes
+    WHERE id = ${panelRow.episode_id}
+    LIMIT 1
+  `;
+  if (!epRows[0]) return null;
+  const episode = mapEpisodeRow(epRows[0]);
+  const configRaw = await getMangaConfigDb(episode.novelSlug);
+
+  return {
+    panel: mapPanelRow(panelRow),
+    episode,
+    config: configRaw ?? buildDefaultMangaConfig(episode.novelSlug),
+  };
+}
+
+export async function refreshMangaEpisodeGenerationStatusDb(
+  episodeId: number,
+  novelSlug: string
+): Promise<MangaEpisode | null> {
+  const data = await getMangaEpisodeWithPanelsDb(episodeId, novelSlug);
+  if (!data) return null;
+
+  const remainingPending = data.panels.filter(
+    (p) => p.imageStatus === "pending" || p.imageStatus === "generating"
+  ).length;
+  const anyFailed = data.panels.some((p) => p.imageStatus === "failed");
+
+  const nextStatus: MangaEpisodeStatus =
+    remainingPending === 0 && !anyFailed
+      ? "qa_review"
+      : remainingPending === 0 && anyFailed
+        ? "failed"
+        : "generating";
+
+  return updateMangaEpisodeStatusDb({
+    episodeId,
+    novelSlug,
+    status: nextStatus,
+  });
+}
+

@@ -28,6 +28,10 @@ import {
   getVisibleMangaEpisodes,
   isMangaEpisodeVisible,
 } from "../src/lib/manga-visibility.ts";
+import {
+  computeCanvasDimensions,
+  wrapVietnameseText,
+} from "../src/lib/manga-export.ts";
 import type { StructuredEntity } from "../src/types/novel.ts";
 
 function createMockDrivers(overrides?: Partial<MediaStorageDrivers>): {
@@ -371,6 +375,48 @@ describe("manga public visibility", () => {
       getVisibleMangaEpisodes(episodes, now).map((e) => e.id),
       [1, 2]
     );
+  });
+});
+
+describe("manga stage 5 export & full-color", () => {
+  it("wraps Vietnamese dialogue lines cleanly for Canvas export", () => {
+    const lines = wrapVietnameseText(
+      "Cơn mưa đầu mùa trút xuống mái ngói cổ Gia Định.",
+      18
+    );
+    assert.ok(lines.length >= 2);
+    for (const line of lines) {
+      assert.ok(line.length <= 18);
+    }
+  });
+
+  it("computes canvas dimensions from aspect ratio", () => {
+    assert.deepEqual(computeCanvasDimensions("16:9", 800), {
+      width: 800,
+      height: 450,
+    });
+    assert.deepEqual(computeCanvasDimensions("3:4", 900), {
+      width: 900,
+      height: 1200,
+    });
+  });
+
+  it("builds full_color webtoon prompt when colorMode is full_color", () => {
+    const prompt = buildMangaPanelImagePrompt({
+      panel: {
+        visualPrompt: "hero standing on neon rooftop",
+        cameraAngle: "wide_establishing",
+        aspectRatio: "16:9",
+        characterIds: [],
+      },
+      config: {
+        artStylePrompt: "full color korean webtoon style",
+        colorMode: "full_color",
+      },
+      characterSheets: [],
+    });
+    assert.ok(prompt.includes("full color webtoon illustration"));
+    assert.ok(!prompt.includes("NO color"));
   });
 });
 

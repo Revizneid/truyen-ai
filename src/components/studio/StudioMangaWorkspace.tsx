@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { apiFetch } from "@/lib/api-fetch";
 import {
+  FULL_COLOR_ART_STYLE_PRESETS,
   MANGA_ART_STYLE_PRESETS,
   type MangaCharacterSheet,
   type MangaColorMode,
@@ -465,10 +466,8 @@ export function StudioMangaWorkspace({
               }
               className="w-full rounded-md border border-hairline bg-page px-2.5 py-1.5 text-xs text-ink"
             >
-              <option value="monochrome">Manga Đen Trắng (MVP)</option>
-              <option value="full_color" disabled>
-                Full-Color Webtoon (Giai đoạn 5)
-              </option>
+              <option value="monochrome">Manga Đen Trắng (Monochrome)</option>
+              <option value="full_color">Full-Color Webtoon / Manhwa</option>
             </select>
           </label>
 
@@ -555,10 +554,14 @@ export function StudioMangaWorkspace({
         <div className="space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-muted">
-              Art Style Prompt (tiếng Anh — cố định nét vẽ đen trắng)
+              Art Style Prompt (tiếng Anh —{" "}
+              {config.colorMode === "full_color" ? "Full-color" : "Đen trắng"})
             </span>
             <div className="flex flex-wrap gap-1.5">
-              {MANGA_ART_STYLE_PRESETS.map((preset) => (
+              {(config.colorMode === "full_color"
+                ? FULL_COLOR_ART_STYLE_PRESETS
+                : MANGA_ART_STYLE_PRESETS
+              ).map((preset) => (
                 <button
                   key={preset.id}
                   type="button"

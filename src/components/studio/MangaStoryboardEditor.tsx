@@ -8,6 +8,7 @@ import {
   ArrowUp,
   BookOpen,
   CheckCircle2,
+  Download,
   Eye,
   LayoutGrid,
   MessageSquarePlus,
@@ -19,6 +20,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api-fetch";
+import { exportEpisodeAsStitchedPng } from "@/lib/manga-export";
 import { MangaBubbleOverlay } from "@/components/studio/MangaBubbleOverlay";
 import type {
   MangaBubble,
@@ -103,6 +105,7 @@ export function MangaStoryboardEditor({
   const [generatingAll, setGeneratingAll] = useState(false);
   const [generatingPanelId, setGeneratingPanelId] = useState<number | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const [exportingPng, setExportingPng] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -370,6 +373,28 @@ export function MangaStoryboardEditor({
     }
   }
 
+  async function handleExportFlattenedPng() {
+    setExportingPng(true);
+    setError(null);
+    try {
+      const blob = await exportEpisodeAsStitchedPng({
+        title,
+        panels,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${novelSlug}-manga-tap-${initialEpisode.episodeNumber}.png`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setNotice("Đã xuất file PNG gộp (ảnh + bong bóng thoại).");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Xuất PNG gộp lỗi");
+    } finally {
+      setExportingPng(false);
+    }
+  }
+
   const doneCount = panels.filter((p) => p.imageStatus === "done").length;
 
   return (
@@ -454,6 +479,17 @@ export function MangaStoryboardEditor({
           >
             <Save className="h-3.5 w-3.5" />
             <span>{saving ? "Đang lưu..." : "Lưu"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportFlattenedPng}
+            disabled={exportingPng || doneCount === 0}
+            title="Gộp toàn bộ ảnh và bong bóng thoại thành 1 file PNG"
+            className="inline-flex items-center gap-1.5 rounded border border-hairline bg-page px-3 py-1.5 text-xs font-medium text-ink hover:bg-elevated disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{exportingPng ? "Đang xuất..." : "Xuất PNG gộp"}</span>
           </button>
 
           <button

@@ -157,3 +157,28 @@ export const MANGA_ART_STYLE_PRESETS: Array<{
   },
 ];
 
+export const FULL_COLOR_ART_STYLE_PRESETS: Array<{
+  id: string;
+  label: string;
+  prompt: string;
+}> = [
+  {
+    id: "webtoon-modern",
+    label: "Webtoon Hiện đại (Đô thị / Tình cảm)",
+    prompt:
+      "full color korean webtoon style, clean digital lineart, soft cel shading, vibrant atmospheric lighting, cinematic framing",
+  },
+  {
+    id: "manhwa-fantasy",
+    label: "Manhwa Huyền huyễn (Tiên hiệp / Hành động)",
+    prompt:
+      "full color fantasy manhwa style, sharp dynamic lineart, glowing magic aura effects, dramatic rim lighting, rich painted backgrounds",
+  },
+  {
+    id: "anime-cinematic",
+    label: "Anime Điện ảnh (Chi tiết cao)",
+    prompt:
+      "full color cinematic anime illustration style, crisp lineart, Makoto Shinkai inspired lighting, detailed environment",
+  },
+];
+

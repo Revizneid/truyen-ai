@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node --test tests/*.test.ts",
-    "auto:zai": "node --env-file=.env.local scripts/auto-zai.mjs"
+    "auto:zai": "node --env-file=.env.local scripts/auto-zai.mjs",
+    "auto:manga": "node --env-file=.env.local scripts/auto-manga.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1198.0",
