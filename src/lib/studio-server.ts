@@ -8,6 +8,13 @@ import {
   getFactoryScheduleDb,
 } from "./factory-repo.ts";
 import { listStudioPlansDb } from "./studio-repo.ts";
+import {
+  buildDefaultMangaConfig,
+  getMangaEpisodeWithPanelsDb,
+  loadMangaWorkspaceDataDb,
+} from "./manga-repo.ts";
+import { getNovelFromStore } from "./novel-repo.ts";
+import { mediaStorage } from "./media-storage.ts";
 import { getCloudProviderStatusAsync } from "./llm-provider.ts";
 import { listAllNovelsMetaFromStore } from "./novel-repo.ts";
 import { assertAdminPageAccess } from "./studio-auth.ts";
@@ -199,5 +206,69 @@ export async function loadStudioWorkbenchData(slug: string, jobId: number) {
     context: ctx.context,
     provider: pipeline?.provider ?? ("gemini" as const),
     recentSummaries,
+  };
+}
+
+export async function loadStudioMangaWorkspaceData(slug: string) {
+  await requireAdminSession();
+
+  const [catalog, overview, mangaData] = await Promise.all([
+    listAllNovelsMetaFromStore(),
+    getFactoryOverviewFromStore({ novelSlug: slug, jobLimit: 1 }),
+    loadMangaWorkspaceDataDb(slug).catch(() => null),
+  ]);
+
+  const novel = catalog.novels.find((n) => n.slug === slug) ?? null;
+  if (!novel) {
+    return null;
+  }
+
+  const bible = overview.bibles.find((b) => b.novelSlug === slug) ?? null;
+  const storageHealth = mediaStorage.getHealth();
+
+  return {
+    dbConnected: catalog.dbConnected && overview.dbConnected,
+    novel,
+    structuredEntityCount: bible?.structuredEntities?.length ?? 0,
+    mangaConfig: mangaData?.config ?? null,
+    characterSheets: mangaData?.characterSheets ?? [],
+    episodes: mangaData?.episodes ?? [],
+    storageHealth,
+  };
+}
+
+export async function loadStudioMangaEpisodeData(
+  slug: string,
+  episodeId: number
+) {
+  await requireAdminSession();
+  if (!Number.isInteger(episodeId) || episodeId <= 0) return null;
+
+  const [novelRes, episodeData, mangaData] = await Promise.all([
+    getNovelFromStore(slug),
+    getMangaEpisodeWithPanelsDb(episodeId, slug),
+    loadMangaWorkspaceDataDb(slug).catch(() => null),
+  ]);
+
+  const novel = novelRes.novel;
+  if (!novel || !episodeData) {
+    return null;
+  }
+
+  const sourceChapters = novel.chapters.filter(
+    (ch) =>
+      ch.number >= episodeData.episode.sourceChapterFrom &&
+      ch.number <= episodeData.episode.sourceChapterTo
+  );
+
+  return {
+    dbConnected: novelRes.dbConnected,
+    novelTitle: novel.title,
+    novelSlug: novel.slug,
+    episode: episodeData.episode,
+    panels: episodeData.panels,
+    sourceChapters,
+    characterSheets: mangaData?.characterSheets ?? [],
+    mangaConfig: mangaData?.config ?? buildDefaultMangaConfig(slug),
   };
 }

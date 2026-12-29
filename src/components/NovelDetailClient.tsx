@@ -10,8 +10,10 @@ import {
   BookOpen,
   Clock,
   Download,
+  Image as ImageIcon,
   SlidersHorizontal,
 } from "lucide-react";
+import type { MangaEpisode } from "@/types/manga";
 import type { Novel } from "@/types/novel";
 import {
   buildPublicNovelDownloadText,
@@ -27,13 +29,16 @@ interface NovelDetailClientProps {
   slug: string;
   initialNovel?: Novel;
   dbConnected?: boolean;
+  mangaEpisodes?: MangaEpisode[];
 }
 
 export function NovelDetailClient({
   slug,
   initialNovel,
   dbConnected = false,
+  mangaEpisodes = [],
 }: NovelDetailClientProps) {
+  const [tocFormat, setTocFormat] = useState<"prose" | "manga">("prose");
   const [descending, setDescending] = useState(false);
   const [downloadPanelOpen, setDownloadPanelOpen] = useState(false);
   const [downloadMode, setDownloadMode] = useState<"all" | "range" | "select">("all");
@@ -253,6 +258,16 @@ export function NovelDetailClient({
                 </span>
               </Link>
 
+              {mangaEpisodes.length > 0 && (
+                <Link
+                  href={`/truyen/${encodeURIComponent(novel.slug)}/manga/${mangaEpisodes[0].episodeNumber}`}
+                  className="inline-flex items-center gap-2 rounded-md border border-hairline bg-elevated px-4 py-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface"
+                >
+                  <ImageIcon className="h-3.5 w-3.5" />
+                  <span>Đọc Manga (Tập {mangaEpisodes[0].episodeNumber})</span>
+                </Link>
+              )}
+
               <button
                 type="button"
                 onClick={() => toggleNovelBookmark(novel.slug)}
@@ -442,20 +457,82 @@ export function NovelDetailClient({
 
       {/* Table of Contents */}
       <section className="mt-8">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="font-serif text-lg font-semibold text-ink">
-            Mục lục ({novel.chapters.length} chương)
-          </h2>
-          <button
-            type="button"
-            onClick={() => setDescending((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted transition-colors hover:text-ink cursor-pointer"
-          >
-            <ArrowUpDown className="h-3 w-3" />
-            <span>{descending ? "Mới → Cũ" : "Cũ → Mới"}</span>
-          </button>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="font-serif text-lg font-semibold text-ink">
+              {tocFormat === "manga"
+                ? `Bản Manga (${mangaEpisodes.length} tập)`
+                : `Mục lục (${novel.chapters.length} chương)`}
+            </h2>
+            {mangaEpisodes.length > 0 && (
+              <div className="inline-flex rounded-md border border-hairline bg-page p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setTocFormat("prose")}
+                  className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                    tocFormat === "prose"
+                      ? "bg-accent text-accent-contrast"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  Truyện chữ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTocFormat("manga")}
+                  className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                    tocFormat === "manga"
+                      ? "bg-accent text-accent-contrast"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  Manga ({mangaEpisodes.length})
+                </button>
+              </div>
+            )}
+          </div>
+          {tocFormat === "prose" && (
+            <button
+              type="button"
+              onClick={() => setDescending((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-hairline px-2.5 py-1 text-xs text-muted transition-colors hover:text-ink cursor-pointer"
+            >
+              <ArrowUpDown className="h-3 w-3" />
+              <span>{descending ? "Mới → Cũ" : "Cũ → Mới"}</span>
+            </button>
+          )}
         </div>
 
+        {tocFormat === "manga" && mangaEpisodes.length > 0 ? (
+          <ul className="divide-y divide-hairline rounded-lg border border-hairline bg-elevated/50">
+            {mangaEpisodes.map((ep) => (
+              <li
+                key={ep.id}
+                className="flex items-center justify-between gap-2 px-4 py-3.5 transition-colors hover:bg-surface/70"
+              >
+                <Link
+                  href={`/truyen/${encodeURIComponent(novel.slug)}/manga/${ep.episodeNumber}`}
+                  className="flex min-w-0 flex-1 items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-serif text-sm font-medium text-ink">
+                      Tập {ep.episodeNumber}: {ep.title}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-muted">
+                      Chuyển thể Chương {ep.sourceChapterFrom}
+                      {ep.sourceChapterTo > ep.sourceChapterFrom
+                        ? `–${ep.sourceChapterTo}`
+                        : ""}
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded border border-hairline bg-page px-2.5 py-1 text-xs font-medium text-ink">
+                    Đọc Manga
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : (
         <ul className="divide-y divide-hairline rounded-lg border border-hairline bg-elevated/50">
           {sortedChapters.map((ch) => {
             const isCurrent = progress?.chapterNumber === ch.number;
@@ -510,6 +587,7 @@ export function NovelDetailClient({
             );
           })}
         </ul>
+        )}
       </section>
     </div>
   );

@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { connection } from "next/server";
 import { NOVELS } from "@/data/novels";
+import { listPublishedMangaEpisodesDb } from "@/lib/manga-repo";
 import { getNovelFromStore } from "@/lib/novel-repo";
 import { SiteHeader } from "@/components/SiteHeader";
 import { SiteFooter } from "@/components/SiteFooter";
@@ -22,12 +23,16 @@ export async function generateMetadata({
 
 async function NovelDetailContent({ slug }: { slug: string }) {
   await connection();
-  const { novel, dbConnected } = await getNovelFromStore(slug);
+  const [{ novel, dbConnected }, mangaEpisodes] = await Promise.all([
+    getNovelFromStore(slug),
+    listPublishedMangaEpisodesDb(slug).catch(() => []),
+  ]);
   return (
     <NovelDetailClient
       slug={slug}
       initialNovel={novel}
       dbConnected={dbConnected}
+      mangaEpisodes={mangaEpisodes}
     />
   );
 }

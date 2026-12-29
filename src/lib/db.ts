@@ -483,6 +483,80 @@ async function initSchemaAndSeed(): Promise<void> {
     console.warn("Factory Sprint 2 schema migration warning:", error instanceof Error ? error.message : "unknown migration error");
   });
 
+  await sql.begin(async (tx) => {
+    await tx`
+      CREATE TABLE IF NOT EXISTS manga_configs (
+        novel_slug TEXT PRIMARY KEY REFERENCES novels(slug) ON DELETE CASCADE,
+        enabled BOOLEAN NOT NULL DEFAULT true,
+        color_mode TEXT NOT NULL DEFAULT 'monochrome',
+        reading_format TEXT NOT NULL DEFAULT 'manga_page',
+        art_style_prompt TEXT NOT NULL DEFAULT 'monochrome japanese manga style, crisp black ink lineart, screentone halftone shading, high contrast black and white, dramatic lighting',
+        image_provider TEXT NOT NULL DEFAULT 'gemini-image',
+        storage_provider TEXT NOT NULL DEFAULT 'auto',
+        default_panels_per_episode INTEGER NOT NULL DEFAULT 16,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS manga_character_sheets (
+        id SERIAL PRIMARY KEY,
+        novel_slug TEXT NOT NULL REFERENCES novels(slug) ON DELETE CASCADE,
+        entity_id TEXT NOT NULL,
+        character_name TEXT NOT NULL,
+        appearance_prompt TEXT NOT NULL DEFAULT '',
+        outfit_prompt TEXT NOT NULL DEFAULT '',
+        reference_image_url TEXT NOT NULL DEFAULT '',
+        seed INTEGER,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (novel_slug, entity_id)
+      )
+    `;
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS manga_episodes (
+        id SERIAL PRIMARY KEY,
+        novel_slug TEXT NOT NULL REFERENCES novels(slug) ON DELETE CASCADE,
+        episode_number INTEGER NOT NULL,
+        source_chapter_from INTEGER NOT NULL,
+        source_chapter_to INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'storyboard_draft',
+        storyboard_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        publish_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (novel_slug, episode_number)
+      )
+    `;
+
+    await tx`
+      CREATE TABLE IF NOT EXISTS manga_panels (
+        id SERIAL PRIMARY KEY,
+        episode_id INTEGER NOT NULL REFERENCES manga_episodes(id) ON DELETE CASCADE,
+        panel_order INTEGER NOT NULL,
+        layout_type TEXT NOT NULL DEFAULT 'half',
+        camera_angle TEXT NOT NULL DEFAULT 'medium',
+        aspect_ratio TEXT NOT NULL DEFAULT '3:4',
+        visual_prompt TEXT NOT NULL DEFAULT '',
+        character_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+        image_url TEXT NOT NULL DEFAULT '',
+        storage_provider TEXT NOT NULL DEFAULT '',
+        image_status TEXT NOT NULL DEFAULT 'pending',
+        error_message TEXT NOT NULL DEFAULT '',
+        bubbles_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await tx`
+      CREATE INDEX IF NOT EXISTS manga_panels_episode_order_idx
+      ON manga_panels(episode_id, panel_order)
+    `;
+  }).catch((error) => {
+    console.warn("Manga Studio schema migration warning:", error instanceof Error ? error.message : "unknown migration error");
+  });
+
   const [{ genreCount }] = await sql<[{ genreCount: string }]>`
     SELECT COUNT(*)::text AS "genreCount" FROM genres
   `;
