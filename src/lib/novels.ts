@@ -357,3 +357,88 @@ export function mergeCatalog(
 
   return [...newCustomNovels, ...mergedBase];
 }
+
+export type PublicDownloadFormat = "txt" | "md";
+
+export function buildPublicNovelDownloadText(
+  novel: Novel,
+  format: PublicDownloadFormat = "txt",
+  nowMs = Date.now()
+): {
+  content: string;
+  filename: string;
+  chapterCount: number;
+} {
+  const visibleChapters = getVisibleChapters(novel.chapters, nowMs);
+  const safeSlug =
+    novel.slug
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "truyen";
+
+  if (format === "md") {
+    const lines: string[] = [
+      `# ${novel.title}`,
+      "",
+      `- Tác giả: ${novel.author}`,
+      `- Thể loại: ${novel.genre}`,
+      `- Trạng thái: ${novel.status}`,
+      `- Số chương công khai: ${visibleChapters.length}`,
+      "",
+      novel.synopsis.trim(),
+      "",
+      "---",
+      "",
+    ];
+
+    for (const ch of visibleChapters) {
+      lines.push(`## Chương ${ch.number}: ${ch.title}`);
+      lines.push("");
+      for (const para of ch.content) {
+        const trimmed = para.trim();
+        if (trimmed) {
+          lines.push(trimmed);
+          lines.push("");
+        }
+      }
+    }
+
+    return {
+      content: `${lines.join("\n").trim()}\n`,
+      filename: `${safeSlug}.md`,
+      chapterCount: visibleChapters.length,
+    };
+  }
+
+  const divider = "========================================";
+  const lines: string[] = [
+    novel.title.toUpperCase(),
+    `Tác giả: ${novel.author}`,
+    `Thể loại: ${novel.genre} | Trạng thái: ${novel.status}`,
+    `Số chương: ${visibleChapters.length}`,
+    divider,
+    novel.synopsis.trim(),
+    "",
+  ];
+
+  for (const ch of visibleChapters) {
+    lines.push("");
+    lines.push(divider);
+    lines.push(`Chương ${ch.number}: ${ch.title}`);
+    lines.push(divider);
+    lines.push("");
+    for (const para of ch.content) {
+      const trimmed = para.trim();
+      if (trimmed) {
+        lines.push(trimmed);
+        lines.push("");
+      }
+    }
+  }
+
+  return {
+    content: `${lines.join("\n").trim()}\n`,
+    filename: `${safeSlug}.txt`,
+    chapterCount: visibleChapters.length,
+  };
+}

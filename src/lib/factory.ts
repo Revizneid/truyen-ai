@@ -441,7 +441,7 @@ export function buildFactoryPrompt(options: {
   }
 
   sections.push(
-    `## Yêu cầu định dạng & liên tục mạch truyện\n- Giữ đúng giọng văn, cấu trúc chia cảnh, tên nhân vật, quy tắc thế giới và nối tiếp tự nhiên các tình tiết/lời thoại còn dang dở ở cuối chương trước.\n- Dòng đầu tiên BẮT BUỘC là: # Chương ${targetChapter}: <Tiêu đề chương> (KHÔNG đặt ## 1 lên trên tiêu đề chương; chỉ đặt ## 1 ở dòng ngay sau tiêu đề chương).\n- Chỉ trả về nội dung chương truyện hoàn chỉnh, không thêm lời chào hay giải thích thừa.`
+    `## Yêu cầu định dạng & liên tục mạch truyện\n- Giữ đúng giọng văn, cấu trúc chia cảnh, tên nhân vật, quy tắc thế giới và nối tiếp tự nhiên các tình tiết/lời thoại còn dang dở ở cuối chương trước.\n- Viết tiếng Việt thuần túy, súc tích; tránh từ ngữ quá hiện đại hoặc tiếng Anh (trừ thuật ngữ cố định trong Story Bible).\n- Ưu tiên câu văn ngắn gọn, dứt khoát; dùng dấu phẩy hoặc tách câu thay cho từ liên kết thừa ("rồi", "và", "sau đó") để tránh câu dài dòng.\n- Dòng đầu tiên BẮT BUỘC là: # Chương ${targetChapter}: <Tiêu đề chương> (KHÔNG đặt ## 1 lên trên tiêu đề chương; chỉ đặt ## 1 ở dòng ngay sau tiêu đề chương).\n- Chỉ trả về nội dung chương truyện hoàn chỉnh, không thêm lời chào hay giải thích thừa.`
   );
 
   return sections.join("\n\n");
@@ -532,7 +532,7 @@ export function buildDraftPolishPrompt(options: {
   const sections: string[] = [
     `Hãy biên tập và chỉnh sửa bản nháp Chương ${options.targetChapter} của truyện "${options.novelTitle}" theo ĐÚNG chỉ dẫn của biên tập viên dưới đây.`,
     `Yêu cầu chỉnh sửa từ biên tập viên:\n${options.instruction.trim()}`,
-    `Nguyên tắc biên tập bắt buộc:\n- Giữ nguyên những cảnh/chi tiết tốt không mâu thuẫn với yêu cầu.\n- Đảm bảo tính nhất quán về tên nhân vật, xưng hô, bối cảnh và mạch truyện.\n- Độ dài mục tiêu khoảng ${options.targetWords.toLocaleString("vi-VN")} chữ (nên nằm trong khoảng ${options.minWords.toLocaleString("vi-VN")}–${options.maxWords.toLocaleString("vi-VN")} chữ, trừ khi chỉ dẫn yêu cầu khác).\n- Dòng đầu tiên giữ định dạng: # Chương ${options.targetChapter}: <Tiêu đề chương>\n- Chỉ trả về toàn văn chương đã biên tập hoàn chỉnh, không giải thích hay thêm lời chào.`,
+    `Nguyên tắc biên tập bắt buộc:\n- Giữ nguyên những cảnh/chi tiết tốt không mâu thuẫn với yêu cầu.\n- Đảm bảo tính nhất quán về tên nhân vật, xưng hô, bối cảnh và mạch truyện.\n- Giữ câu văn ngắn gọn, súc tích; thay từ nối thừa ("rồi", "và", "sau đó") bằng dấu phẩy hoặc tách câu; tránh từ hiện đại hay tiếng Anh lạc quẻ.\n- Độ dài mục tiêu khoảng ${options.targetWords.toLocaleString("vi-VN")} chữ (nên nằm trong khoảng ${options.minWords.toLocaleString("vi-VN")}–${options.maxWords.toLocaleString("vi-VN")} chữ, trừ khi chỉ dẫn yêu cầu khác).\n- Dòng đầu tiên giữ định dạng: # Chương ${options.targetChapter}: <Tiêu đề chương>\n- Chỉ trả về toàn văn chương đã biên tập hoàn chỉnh, không giải thích hay thêm lời chào.`,
   ];
 
   if (options.bible) {
@@ -564,7 +564,7 @@ export function buildDraftPolishPrompt(options: {
 }
 
 export const FACTORY_WRITER_SYSTEM_INSTRUCTION =
-  "Bạn là tiểu thuyết gia tiếng Việt chuyên nghiệp đang viết tiếp một bộ truyện dài kỳ. Hãy tuân thủ chặt chẽ Story Bible, trí nhớ tóm tắt các chương trước và nối mạch trực tiếp từ đoạn kết chương liền trước. Không bịa mâu thuẫn với sự kiện đã xảy ra, không thêm lời chào, ghi chú hậu trường hay giải thích ngoài nội dung chương.";
+  "Bạn là tiểu thuyết gia tiếng Việt chuyên nghiệp đang viết tiếp một bộ truyện dài kỳ. Hãy tuân thủ chặt chẽ Story Bible, trí nhớ tóm tắt các chương trước và nối mạch trực tiếp từ đoạn kết chương liền trước. Viết bằng tiếng Việt thuần túy, súc tích, tránh từ ngữ quá hiện đại hoặc chêm tiếng Anh (trừ thuật ngữ riêng trong Story Bible); ưu tiên câu ngắn gọn, dùng dấu phẩy hoặc tách câu thay cho từ liên kết thừa như 'rồi', 'và'. Không bịa mâu thuẫn với sự kiện đã xảy ra, không thêm lời chào, ghi chú hậu trường hay giải thích ngoài nội dung chương.";
 
 export function normalizeFactoryChapterOutput(
   rawText: string,

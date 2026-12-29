@@ -56,7 +56,17 @@ export function StudioScheduleCard({
   const router = useRouter();
   const { showNotice } = useStudioToast();
   const [daysCount, setDaysCount] = useState<7 | 14>(14);
-  const [days, setDays] = useState<FactoryScheduleDay[]>(initialDays);
+  const [daysOverride, setDaysOverride] = useState<{
+    base: FactoryScheduleDay[];
+    days: FactoryScheduleDay[];
+  } | null>(null);
+  const days =
+    daysOverride && daysOverride.base === initialDays
+      ? daysOverride.days
+      : initialDays;
+  const setDays = (nextDays: FactoryScheduleDay[]) => {
+    setDaysOverride({ base: initialDays, days: nextDays });
+  };
   const [loading, setLoading] = useState(false);
   const [updatingKey, setUpdatingKey] = useState<string | null>(null);
   const [draftAt, setDraftAt] = useState<Record<string, string>>({});
@@ -68,7 +78,8 @@ export function StudioScheduleCard({
     setLoading(true);
     try {
       const data = await apiFetch<{ days?: FactoryScheduleDay[] }>(
-        `/api/admin/factory/schedule?novelSlug=${encodeURIComponent(novelSlug)}&days=${targetDays}`
+        `/api/admin/factory/schedule?novelSlug=${encodeURIComponent(novelSlug)}&days=${targetDays}`,
+        { cache: "no-store" }
       );
       setDays(data.days ?? []);
     } catch (error) {

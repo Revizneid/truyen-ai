@@ -338,6 +338,106 @@ function checkAiCliches(
   return issues;
 }
 
+const FOREIGN_OR_MODERN_LOANWORDS = new Set([
+  "ok", "okay", "bye", "hello", "sorry", "please", "thanks",
+  "boss", "skill", "level", "game", "system", "status", "buff", "nerf",
+  "team", "solo", "combo", "check", "focus", "stress", "drama", "chill",
+  "vibe", "crush", "flex", "real", "fake", "cool", "nice", "wow", "omg",
+  "wtf", "bro", "sis", "girl", "boy", "power", "magic", "mana", "quest",
+  "item", "drop", "loot", "raid", "dungeon", "guild", "party", "npc",
+  "villain", "plot", "twist", "flashback", "spoiler", "review", "update",
+  "deadline", "meeting", "email", "phone", "internet", "online", "offline",
+  "wifi", "app", "smartphone", "laptop", "computer", "camera", "selfie",
+  "idol", "trend", "viral", "comment", "share", "message", "chat",
+  "style", "fashion", "brand", "luxury", "vip", "order", "shipper",
+  "perfect", "amazing", "awesome", "crazy", "stupid", "idiot", "monster",
+  "dragon", "demon", "angel", "knight", "master", "hero", "legend",
+  "epic", "super", "ultra", "mega", "hyper", "noob", "hack", "cheat",
+  "bug", "lag", "server", "client", "code", "data", "link", "click",
+]);
+const CONNECTOR_WORD_RE = /(?:^|[\s,;:"'“‘(])(?:rồi|và|sau đó)(?=$|[\s,;:.!?…"”’')])/giu;
+
+function buildAllowedForeignTokenSet(canonicalTerms: string[]): Set<string> {
+  const allowed = new Set<string>();
+  for (const term of canonicalTerms) {
+    const matches = normalizeNfc(term).match(/\p{L}+/gu) ?? [];
+    for (const m of matches) {
+      allowed.add(m.toLowerCase());
+    }
+  }
+  return allowed;
+}
+
+function checkForeignOrModernWords(
+  paragraphs: IndexedParagraph[],
+  canonicalTerms: string[]
+): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const allowedTokens = buildAllowedForeignTokenSet(canonicalTerms);
+
+  for (const para of paragraphs) {
+    const text = normalizeNfc(para.text);
+    const unicodeTokens = text.match(/\p{L}+/gu) ?? [];
+    const flagged: string[] = [];
+    for (const token of unicodeTokens) {
+      const lower = token.toLowerCase();
+      if (!FOREIGN_OR_MODERN_LOANWORDS.has(lower)) continue;
+      if (allowedTokens.has(lower)) continue;
+      if (!flagged.includes(token)) {
+        flagged.push(token);
+      }
+    }
+
+    if (flagged.length > 0) {
+      issues.push({
+        ruleId: "foreign-or-modern",
+        severity: "info",
+        paragraphIndex: para.index,
+        snippet: clipSnippet(text),
+        message: `Chứa từ tiếng Anh / hiện đại ngoài Glossary (${flagged.slice(0, 3).join(", ")}). Nên thay bằng từ thuần Việt/Hán Việt phù hợp bối cảnh.`,
+      });
+    }
+  }
+
+  return issues;
+}
+
+function checkLongConnectorSentences(
+  paragraphs: IndexedParagraph[]
+): LintIssue[] {
+  const issues: LintIssue[] = [];
+
+  for (const para of paragraphs) {
+    const text = normalizeNfc(para.text);
+    const sentences = text
+      .split(/(?<=[.!?…])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const sentence of sentences) {
+      const words = sentence.split(/\s+/).filter(Boolean);
+      const connectorMatches = sentence.match(CONNECTOR_WORD_RE) ?? [];
+      const connectorCount = connectorMatches.length;
+
+      if (words.length >= 45 || (words.length >= 24 && connectorCount >= 3)) {
+        issues.push({
+          ruleId: "long-connector-sentence",
+          severity: "info",
+          paragraphIndex: para.index,
+          snippet: clipSnippet(sentence),
+          message:
+            connectorCount >= 3
+              ? `Câu dài (${words.length} từ) và lặp ${connectorCount} từ nối ("rồi"/"và"/"sau đó"). Nên thay bằng dấu phẩy hoặc tách câu ngắn gọn hơn.`
+              : `Câu khá dài (${words.length} từ). Nên tách câu hoặc ngắt bằng dấu phẩy để nhịp văn súc tích hơn.`,
+        });
+        break;
+      }
+    }
+  }
+
+  return issues;
+}
+
 /**
  * Runs 0-token rule-based prose linting on Vietnamese chapter paragraphs.
  */
@@ -357,6 +457,14 @@ export function lintVietnameseProse(input: {
   if (indexedParagraphs.length === 0) return [];
 
   const issues: LintIssue[] = [];
+  const canonicalTerms =
+    !disabled.has("glossary-mismatch") || !disabled.has("foreign-or-modern")
+      ? extractCanonicalTerms({
+          loreGlossary: input.loreGlossary,
+          characters: input.characters,
+          structuredEntities: input.structuredEntities,
+        })
+      : [];
 
   if (!disabled.has("repeated-phrase")) {
     issues.push(...checkRepeatedPhrases(indexedParagraphs));
@@ -365,12 +473,7 @@ export function lintVietnameseProse(input: {
     issues.push(...checkRepeatedOpenings(indexedParagraphs));
   }
   if (!disabled.has("glossary-mismatch")) {
-    const terms = extractCanonicalTerms({
-      loreGlossary: input.loreGlossary,
-      characters: input.characters,
-      structuredEntities: input.structuredEntities,
-    });
-    issues.push(...checkGlossaryMismatches(indexedParagraphs, terms));
+    issues.push(...checkGlossaryMismatches(indexedParagraphs, canonicalTerms));
   }
   if (!disabled.has("ai-cliche")) {
     const mergedCliches = [
@@ -378,6 +481,12 @@ export function lintVietnameseProse(input: {
       ...(input.stylePack?.bannedPhrases ?? []),
     ];
     issues.push(...checkAiCliches(indexedParagraphs, mergedCliches));
+  }
+  if (!disabled.has("foreign-or-modern")) {
+    issues.push(...checkForeignOrModernWords(indexedParagraphs, canonicalTerms));
+  }
+  if (!disabled.has("long-connector-sentence")) {
+    issues.push(...checkLongConnectorSentences(indexedParagraphs));
   }
 
   return issues.sort((a, b) => a.paragraphIndex - b.paragraphIndex);

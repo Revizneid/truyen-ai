@@ -177,7 +177,9 @@ export type LintRuleId =
   | "repeated-phrase"
   | "repeated-opening"
   | "glossary-mismatch"
-  | "ai-cliche";
+  | "ai-cliche"
+  | "foreign-or-modern"
+  | "long-connector-sentence";
 
 export type LintSeverity = "info" | "warning";
 

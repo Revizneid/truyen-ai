@@ -125,6 +125,8 @@ export async function PATCH(
       revalidatePath("/tu-sach");
       revalidatePath(`/truyen/[slug]`, "page");
       revalidatePath(`/truyen/[slug]/[chapter]`, "page");
+      revalidatePath("/admin/studio", "layout");
+      revalidatePath("/admin/studio/[slug]/queue", "page");
       return NextResponse.json({ ok: true, ...result });
     }
 
@@ -134,6 +136,8 @@ export async function PATCH(
         body.note,
         Array.isArray(body.decisionReasons) ? body.decisionReasons : undefined
       );
+      revalidatePath("/admin/studio", "layout");
+      revalidatePath("/admin/studio/[slug]/queue", "page");
       return NextResponse.json({ ok: true });
     }
 
@@ -142,6 +146,8 @@ export async function PATCH(
       body.note,
       Array.isArray(body.decisionReasons) ? body.decisionReasons : undefined
     );
+    revalidatePath("/admin/studio", "layout");
+    revalidatePath("/admin/studio/[slug]/queue", "page");
     return NextResponse.json({ ok: true });
   } catch (error) {
     if (error instanceof FactoryJobConflictError) {

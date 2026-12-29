@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { NOVELS } from "../src/data/novels.ts";
 import {
   analyzeLibraryQuality,
+  buildPublicNovelDownloadText,
   countWords,
   estimateReadingMinutes,
   filterNovels,
@@ -243,6 +244,54 @@ describe("PostgreSQL URL normalization", () => {
     );
     assert.equal(normalized.includes("channel_binding"), false);
     assert.equal(normalized.includes("sslmode=require"), true);
+  });
+});
+
+describe("buildPublicNovelDownloadText", () => {
+  it("exports only visible published chapters in txt and md formats", () => {
+    const now = Date.parse("2026-12-01T12:00:00Z");
+    const sample = {
+      ...NOVELS[0],
+      slug: "truyen-thu-nghiem",
+      title: "Truyện Thử Nghiệm",
+      chapters: [
+        {
+          number: 1,
+          title: "Khởi đầu",
+          content: ["Đoạn một.", "Đoạn hai."],
+          updatedAt: "2026-11-30",
+          isPublished: true,
+        },
+        {
+          number: 2,
+          title: "Bản nháp ẩn",
+          content: ["Nội dung nháp không được lộ."],
+          updatedAt: "2026-11-30",
+          isPublished: false,
+        },
+        {
+          number: 3,
+          title: "Hẹn giờ tương lai",
+          content: ["Nội dung tương lai không được lộ."],
+          updatedAt: "2026-11-30",
+          isPublished: true,
+          publishAt: "2026-12-02T12:00:00Z",
+        },
+      ],
+    };
+
+    const txt = buildPublicNovelDownloadText(sample, "txt", now);
+    assert.equal(txt.filename, "truyen-thu-nghiem.txt");
+    assert.equal(txt.chapterCount, 1);
+    assert.equal(txt.content.includes("Chương 1: Khởi đầu"), true);
+    assert.equal(txt.content.includes("Bản nháp ẩn"), false);
+    assert.equal(txt.content.includes("Hẹn giờ tương lai"), false);
+
+    const md = buildPublicNovelDownloadText(sample, "md", now);
+    assert.equal(md.filename, "truyen-thu-nghiem.md");
+    assert.equal(md.chapterCount, 1);
+    assert.equal(md.content.includes("## Chương 1: Khởi đầu"), true);
+    assert.equal(md.content.includes("Nội dung nháp"), false);
   });
 });
 

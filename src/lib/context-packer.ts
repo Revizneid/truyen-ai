@@ -660,8 +660,9 @@ export function packStudioContext(input: PackStudioContextInput): PackedStudioCo
   const footer = [
     `## Yêu cầu định dạng & liên tục`,
     `- Dòng đầu tiên bắt buộc là tiêu đề: # Chương ${targetChapter}: <Tên chương hấp dẫn>`,
-    `- Viết hoàn toàn bằng tiếng Việt tự nhiên, mượt mà; giữ đúng xưng hô và tên riêng như trên.`,
-    `- Không lặp ý hay lặp đoạn từ chương trước; đi thẳng vào mạch truyện.`,
+    `- Viết hoàn toàn bằng tiếng Việt thuần túy, tự nhiên; không chêm từ tiếng Anh hay từ ngữ quá hiện đại lạc quẻ (trừ thuật ngữ cố định trong Lore Glossary).`,
+    `- Câu văn ngắn gọn, súc tích, dứt khoát; ưu tiên dấu phẩy hoặc tách câu thay cho từ liên kết thừa ("rồi", "và", "sau đó") để tránh câu dài dòng.`,
+    `- Giữ đúng xưng hô và tên riêng như trên; không lặp ý hay lặp đoạn từ chương trước; đi thẳng vào mạch truyện.`,
     `- Không viết lời chào, giải thích meta, hay lời bình cuối chương; chỉ xuất nội dung truyện.`,
   ].join("\n");
   sections.push(footer);

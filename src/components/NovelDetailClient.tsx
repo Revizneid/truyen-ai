@@ -9,12 +9,15 @@ import {
   BookmarkCheck,
   BookOpen,
   Clock,
+  Download,
 } from "lucide-react";
 import type { Novel } from "@/types/novel";
 import {
+  buildPublicNovelDownloadText,
   countWords,
   estimateReadingMinutes,
   getVisibleChapters,
+  type PublicDownloadFormat,
 } from "@/lib/novels";
 import { useReader } from "@/components/ThemeProvider";
 
@@ -88,6 +91,37 @@ export function NovelDetailClient({
 
   const firstChapter = sortedChapters[0]?.number ?? 1;
   const resumeChapter = progress?.chapterNumber ?? firstChapter;
+
+  const handleDownload = (format: PublicDownloadFormat) => {
+    if (dbConnected) {
+      const a = document.createElement("a");
+      a.href = `/api/novels/${encodeURIComponent(novel.slug)}/download?format=${format}`;
+      a.download = `${novel.slug}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    const { content, filename, chapterCount } = buildPublicNovelDownloadText(
+      novel,
+      format
+    );
+    if (chapterCount === 0) return;
+    const blob = new Blob([content], {
+      type:
+        format === "md"
+          ? "text/markdown;charset=utf-8"
+          : "text/plain;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6 sm:py-12">
@@ -165,6 +199,29 @@ export function NovelDetailClient({
                   </>
                 )}
               </button>
+
+              {sortedChapters.length > 0 && (
+                <div className="inline-flex items-center overflow-hidden rounded-md border border-hairline bg-elevated text-xs font-medium text-ink">
+                  <button
+                    type="button"
+                    onClick={() => handleDownload("txt")}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 transition-colors hover:bg-surface cursor-pointer"
+                    title="Tải trọn bộ các chương đã xuất bản dưới dạng .txt"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Tải .txt</span>
+                  </button>
+                  <span className="h-4 w-px bg-hairline" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={() => handleDownload("md")}
+                    className="px-2.5 py-2.5 text-muted transition-colors hover:bg-surface hover:text-ink cursor-pointer"
+                    title="Tải trọn bộ dưới dạng Markdown (.md)"
+                  >
+                    .md
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>

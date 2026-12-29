@@ -68,7 +68,23 @@ export function StudioQueueWorkspace({
   const searchParams = useSearchParams();
   const { showNotice } = useStudioToast();
 
-  const [jobs, setJobs] = useState<FactoryJob[]>(initialJobs);
+  const [jobsOverride, setJobsOverride] = useState<{
+    base: FactoryJob[];
+    jobs: FactoryJob[];
+  } | null>(null);
+  const jobs =
+    jobsOverride && jobsOverride.base === initialJobs
+      ? jobsOverride.jobs
+      : initialJobs;
+  const setJobs = (
+    updater: FactoryJob[] | ((prev: FactoryJob[]) => FactoryJob[])
+  ) => {
+    setJobsOverride((prev) => {
+      const current = prev && prev.base === initialJobs ? prev.jobs : initialJobs;
+      const next = typeof updater === "function" ? updater(current) : updater;
+      return { base: initialJobs, jobs: next };
+    });
+  };
   const [enqueueCount, setEnqueueCount] = useState(1);
   const [batchCount, setBatchCount] = useState(3);
   const [busy, setBusy] = useState(false);
@@ -108,7 +124,8 @@ export function StudioQueueWorkspace({
   const refreshQueue = async () => {
     try {
       const data = await apiFetch<{ jobs: FactoryJob[] }>(
-        `/api/admin/factory?novelSlug=${encodeURIComponent(novel.slug)}&limit=80`
+        `/api/admin/factory?novelSlug=${encodeURIComponent(novel.slug)}&limit=80`,
+        { cache: "no-store" }
       );
       setJobs(data.jobs);
       router.refresh();

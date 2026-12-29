@@ -154,5 +154,35 @@ describe("Vietnamese prose linter (0-token)", () => {
     assert.equal(issues.some((i) => i.ruleId === "glossary-mismatch"), true);
     assert.equal(issues.some((i) => i.ruleId === "ai-cliche" && i.severity === "warning"), true);
   });
+
+  it("flags foreign/modern loanwords outside Glossary without false positives on Vietnamese words", () => {
+    const issues = lintVietnameseProse({
+      paragraphs: [
+        "Anh bước ra khỏi phòng trong đêm khuya, không nói một lời nào.",
+        "Hắn bật mode chill rồi check lại skill mới nhận.",
+      ],
+      loreGlossary: "- Skill Tree: bảng kỹ năng giữ nguyên",
+      config: { disabledRules: ["repeated-phrase", "repeated-opening", "glossary-mismatch", "ai-cliche"] },
+    });
+
+    assert.equal(issues.some((i) => i.paragraphIndex === 0), false);
+    const foreignIssue = issues.find((i) => i.ruleId === "foreign-or-modern" && i.paragraphIndex === 1);
+    assert.ok(foreignIssue);
+    assert.equal(foreignIssue.message.includes("chill"), true);
+    assert.equal(foreignIssue.message.includes("skill"), false);
+  });
+
+  it("flags overly long sentences with repeated 'rồi' / 'và' connectors", () => {
+    const issues = lintVietnameseProse({
+      paragraphs: [
+        "Hắn bước vào sân rồi nhìn quanh một lượt rồi rút thanh kiếm sắt ra và khẽ gật đầu với người đứng cạnh và tiến thẳng lên bậc đá trước điện.",
+        "Gió thổi nhẹ. Trăng lên đỉnh núi.",
+      ],
+      config: { disabledRules: ["repeated-phrase", "repeated-opening", "glossary-mismatch", "ai-cliche", "foreign-or-modern"] },
+    });
+
+    assert.equal(issues.some((i) => i.ruleId === "long-connector-sentence" && i.paragraphIndex === 0), true);
+    assert.equal(issues.some((i) => i.paragraphIndex === 1), false);
+  });
 });
 

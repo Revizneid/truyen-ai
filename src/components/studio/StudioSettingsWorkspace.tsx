@@ -20,6 +20,8 @@ const LINT_RULE_LABELS: Array<{ id: LintRuleId; label: string }> = [
   { id: "repeated-opening", label: "Cảnh báo lặp từ mở đầu đoạn văn" },
   { id: "glossary-mismatch", label: "Cảnh báo sai dấu/hoa thường tên Glossary" },
   { id: "ai-cliche", label: "Cảnh báo sáo ngữ AI tiếng Việt" },
+  { id: "foreign-or-modern", label: "Cảnh báo từ tiếng Anh / từ hiện đại lạc quẻ" },
+  { id: "long-connector-sentence", label: "Cảnh báo câu dài dòng, lặp 'rồi' / 'và'" },
 ];
 
 export function StudioSettingsWorkspace({
