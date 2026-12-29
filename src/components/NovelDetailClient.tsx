@@ -10,6 +10,7 @@ import {
   BookOpen,
   Clock,
   Download,
+  SlidersHorizontal,
 } from "lucide-react";
 import type { Novel } from "@/types/novel";
 import {
@@ -18,6 +19,7 @@ import {
   estimateReadingMinutes,
   getVisibleChapters,
   type PublicDownloadFormat,
+  type PublicDownloadOptions,
 } from "@/lib/novels";
 import { useReader } from "@/components/ThemeProvider";
 
@@ -33,6 +35,12 @@ export function NovelDetailClient({
   dbConnected = false,
 }: NovelDetailClientProps) {
   const [descending, setDescending] = useState(false);
+  const [downloadPanelOpen, setDownloadPanelOpen] = useState(false);
+  const [downloadMode, setDownloadMode] = useState<"all" | "range" | "select">("all");
+  const [downloadFormat, setDownloadFormat] = useState<PublicDownloadFormat>("html");
+  const [fromChapterInput, setFromChapterInput] = useState<string>("");
+  const [toChapterInput, setToChapterInput] = useState<string>("");
+  const [selectedChapters, setSelectedChapters] = useState<number[]>([]);
   const { novels, bookmarks, toggleNovelBookmark, progressMap, hydrated } =
     useReader();
 
@@ -90,28 +98,67 @@ export function NovelDetailClient({
   }
 
   const firstChapter = sortedChapters[0]?.number ?? 1;
+  const lastChapter = sortedChapters[sortedChapters.length - 1]?.number ?? firstChapter;
   const resumeChapter = progress?.chapterNumber ?? firstChapter;
 
-  const handleDownload = (format: PublicDownloadFormat) => {
+  const parsedFrom = Number(fromChapterInput || firstChapter);
+  const parsedTo = Number(toChapterInput || lastChapter);
+
+  const toggleSelectedChapter = (chapterNum: number) => {
+    setSelectedChapters((prev) =>
+      prev.includes(chapterNum)
+        ? prev.filter((n) => n !== chapterNum)
+        : [...prev, chapterNum].sort((a, b) => a - b)
+    );
+  };
+
+  const handleDownload = (
+    format: PublicDownloadFormat,
+    overrideOptions?: Omit<PublicDownloadOptions, "format">
+  ) => {
+    const options: PublicDownloadOptions = {
+      format,
+      ...overrideOptions,
+    };
+
     if (dbConnected) {
+      const params = new URLSearchParams({ format });
+      if (options.chapterNumbers && options.chapterNumbers.length === 1) {
+        params.set("chapter", String(options.chapterNumbers[0]));
+      } else if (options.chapterNumbers && options.chapterNumbers.length > 1) {
+        params.set("chapters", options.chapterNumbers.join(","));
+      } else if (
+        options.fromChapter !== undefined ||
+        options.toChapter !== undefined
+      ) {
+        if (options.fromChapter !== undefined) {
+          params.set("from", String(options.fromChapter));
+        }
+        if (options.toChapter !== undefined) {
+          params.set("to", String(options.toChapter));
+        }
+      }
       const a = document.createElement("a");
-      a.href = `/api/novels/${encodeURIComponent(novel.slug)}/download?format=${format}`;
+      a.href = `/api/novels/${encodeURIComponent(novel.slug)}/download?${params.toString()}`;
       a.download = `${novel.slug}.${format}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       return;
     }
+
     const { content, filename, chapterCount } = buildPublicNovelDownloadText(
       novel,
-      format
+      options
     );
     if (chapterCount === 0) return;
     const blob = new Blob([content], {
       type:
-        format === "md"
-          ? "text/markdown;charset=utf-8"
-          : "text/plain;charset=utf-8",
+        format === "html"
+          ? "text/html;charset=utf-8"
+          : format === "md"
+            ? "text/markdown;charset=utf-8"
+            : "text/plain;charset=utf-8",
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -121,6 +168,30 @@ export function NovelDetailClient({
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  };
+
+  const getCustomDownloadCount = () => {
+    if (downloadMode === "all") return sortedChapters.length;
+    if (downloadMode === "select") return selectedChapters.length;
+    const low = Math.min(parsedFrom, parsedTo);
+    const high = Math.max(parsedFrom, parsedTo);
+    return sortedChapters.filter((ch) => ch.number >= low && ch.number <= high).length;
+  };
+
+  const handleCustomDownload = () => {
+    if (downloadMode === "all") {
+      handleDownload(downloadFormat);
+      return;
+    }
+    if (downloadMode === "select") {
+      if (selectedChapters.length === 0) return;
+      handleDownload(downloadFormat, { chapterNumbers: selectedChapters });
+      return;
+    }
+    handleDownload(downloadFormat, {
+      fromChapter: Number.isFinite(parsedFrom) ? parsedFrom : firstChapter,
+      toChapter: Number.isFinite(parsedTo) ? parsedTo : lastChapter,
+    });
   };
 
   return (
@@ -204,25 +275,158 @@ export function NovelDetailClient({
                 <div className="inline-flex items-center overflow-hidden rounded-md border border-hairline bg-elevated text-xs font-medium text-ink">
                   <button
                     type="button"
-                    onClick={() => handleDownload("txt")}
+                    onClick={() => handleDownload("html")}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2.5 transition-colors hover:bg-surface cursor-pointer"
-                    title="Tải trọn bộ các chương đã xuất bản dưới dạng .txt"
+                    title="Tải trọn bộ dạng HTML đọc offline đẹp mắt"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    <span>Tải .txt</span>
+                    <span>Tải .html</span>
+                  </button>
+                  <span className="h-4 w-px bg-hairline" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={() => handleDownload("txt")}
+                    className="px-2.5 py-2.5 text-muted transition-colors hover:bg-surface hover:text-ink cursor-pointer"
+                    title="Tải trọn bộ dạng văn bản thuần (.txt)"
+                  >
+                    .txt
                   </button>
                   <span className="h-4 w-px bg-hairline" aria-hidden="true" />
                   <button
                     type="button"
                     onClick={() => handleDownload("md")}
                     className="px-2.5 py-2.5 text-muted transition-colors hover:bg-surface hover:text-ink cursor-pointer"
-                    title="Tải trọn bộ dưới dạng Markdown (.md)"
+                    title="Tải trọn bộ dạng Markdown (.md)"
                   >
                     .md
+                  </button>
+                  <span className="h-4 w-px bg-hairline" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={() => setDownloadPanelOpen((prev) => !prev)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-2.5 transition-colors cursor-pointer ${
+                      downloadPanelOpen
+                        ? "bg-surface text-ink"
+                        : "text-muted hover:bg-surface hover:text-ink"
+                    }`}
+                    title="Tải theo khoảng hoặc chọn từng chương"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>Tùy chọn</span>
                   </button>
                 </div>
               )}
             </div>
+
+            {downloadPanelOpen && sortedChapters.length > 0 && (
+              <div className="mt-4 rounded-lg border border-hairline bg-elevated/70 p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: "all", label: "Toàn bộ" },
+                        { id: "range", label: "Theo khoảng" },
+                        { id: "select", label: "Chọn chương" },
+                      ] as const
+                    ).map((mode) => (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => setDownloadMode(mode.id)}
+                        className={`rounded-md border px-2.5 py-1.5 transition-colors cursor-pointer ${
+                          downloadMode === mode.id
+                            ? "border-accent bg-accent text-accent-contrast"
+                            : "border-hairline bg-page text-muted hover:text-ink"
+                        }`}
+                      >
+                        {mode.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-muted">Định dạng:</span>
+                    {(["html", "txt", "md"] as const).map((fmt) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => setDownloadFormat(fmt)}
+                        className={`rounded-md border px-2 py-1 uppercase transition-colors cursor-pointer ${
+                          downloadFormat === fmt
+                            ? "border-ink bg-surface text-ink font-medium"
+                            : "border-hairline text-muted hover:text-ink"
+                        }`}
+                      >
+                        .{fmt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {downloadMode === "range" && (
+                  <div className="mt-3 flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 text-muted">
+                      <span>Từ chương</span>
+                      <input
+                        type="number"
+                        min={firstChapter}
+                        max={lastChapter}
+                        value={fromChapterInput || firstChapter}
+                        onChange={(e) => setFromChapterInput(e.target.value)}
+                        className="w-20 rounded-md border border-hairline bg-page px-2 py-1 text-ink"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-muted">
+                      <span>Đến chương</span>
+                      <input
+                        type="number"
+                        min={firstChapter}
+                        max={lastChapter}
+                        value={toChapterInput || lastChapter}
+                        onChange={(e) => setToChapterInput(e.target.value)}
+                        className="w-20 rounded-md border border-hairline bg-page px-2 py-1 text-ink"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {downloadMode === "select" && (
+                  <div className="mt-3 flex flex-wrap items-center gap-3 text-muted">
+                    <span>Đã chọn {selectedChapters.length} chương trong mục lục bên dưới.</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedChapters(sortedChapters.map((ch) => ch.number))
+                      }
+                      className="underline hover:text-ink cursor-pointer"
+                    >
+                      Chọn tất cả
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedChapters([])}
+                      className="underline hover:text-ink cursor-pointer"
+                    >
+                      Bỏ chọn
+                    </button>
+                  </div>
+                )}
+
+                <div className="mt-3 flex items-center justify-end">
+                  <button
+                    type="button"
+                    disabled={getCustomDownloadCount() === 0}
+                    onClick={handleCustomDownload}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 font-medium text-accent-contrast transition-opacity hover:opacity-85 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>
+                      Tải {getCustomDownloadCount()} chương (.{downloadFormat})
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -256,13 +460,23 @@ export function NovelDetailClient({
           {sortedChapters.map((ch) => {
             const isCurrent = progress?.chapterNumber === ch.number;
             const words = countWords(ch.content);
+            const isChecked = selectedChapters.includes(ch.number);
             return (
-              <li key={ch.number}>
-                <Link
-                  href={`/truyen/${novel.slug}/${ch.number}`}
-                  className="flex items-center justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-surface/70"
-                >
-                  <div className="flex items-baseline gap-3 min-w-0">
+              <li key={ch.number} className="flex items-center justify-between gap-2 px-4 py-3.5 transition-colors hover:bg-surface/70">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  {downloadPanelOpen && downloadMode === "select" && (
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => toggleSelectedChapter(ch.number)}
+                      aria-label={`Chọn Chương ${ch.number}`}
+                      className="h-3.5 w-3.5 shrink-0 accent-ink cursor-pointer"
+                    />
+                  )}
+                  <Link
+                    href={`/truyen/${novel.slug}/${ch.number}`}
+                    className="flex items-baseline gap-3 min-w-0 flex-1"
+                  >
                     <span className="font-mono text-xs text-muted shrink-0">
                       Ch.{String(ch.number).padStart(2, "0")}
                     </span>
@@ -274,11 +488,24 @@ export function NovelDetailClient({
                         Đang đọc
                       </span>
                     )}
-                  </div>
-                  <span className="shrink-0 text-xs text-muted">
+                  </Link>
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                  <span className="text-xs text-muted">
                     {estimateReadingMinutes(words)} phút
                   </span>
-                </Link>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownload(downloadFormat, { chapterNumbers: [ch.number] })
+                    }
+                    title={`Tải Chương ${ch.number} (.${downloadFormat})`}
+                    aria-label={`Tải Chương ${ch.number}`}
+                    className="rounded p-1 text-muted transition-colors hover:bg-surface hover:text-ink cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </li>
             );
           })}

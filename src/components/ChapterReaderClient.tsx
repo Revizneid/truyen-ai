@@ -9,6 +9,7 @@ import {
   BookmarkCheck,
   ChevronLeft,
   ChevronRight,
+  Download,
   List,
   Maximize2,
   Minimize2,
@@ -17,11 +18,13 @@ import {
 } from "lucide-react";
 import type { ContentWidth, Novel, ThemeMode } from "@/types/novel";
 import {
+  buildPublicNovelDownloadText,
   countWords,
   estimateReadingMinutes,
   getAdjacentChapters,
   getChapter,
   getVisibleChapters,
+  type PublicDownloadFormat,
 } from "@/lib/novels";
 import { useReader } from "@/components/ThemeProvider";
 
@@ -172,6 +175,40 @@ export function ChapterReaderClient({
     );
   }
 
+  const handleDownloadCurrentChapter = (format: PublicDownloadFormat = "html") => {
+    if (!novel || !chapter) return;
+    if (dbConnected) {
+      const a = document.createElement("a");
+      a.href = `/api/novels/${encodeURIComponent(novel.slug)}/download?format=${format}&chapter=${chapter.number}`;
+      a.download = `${novel.slug}-chuong-${chapter.number}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    const { content, filename, chapterCount } = buildPublicNovelDownloadText(
+      novel,
+      { format, chapterNumbers: [chapter.number] }
+    );
+    if (chapterCount === 0) return;
+    const blob = new Blob([content], {
+      type:
+        format === "html"
+          ? "text/html;charset=utf-8"
+          : format === "md"
+            ? "text/markdown;charset=utf-8"
+            : "text/plain;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="min-h-screen bg-page text-ink">
       {/* Top 2px Reading Progress Bar */}
@@ -234,6 +271,16 @@ export function ChapterReaderClient({
                 ) : (
                   <Bookmark className="h-4 w-4" />
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleDownloadCurrentChapter("html")}
+                title="Tải chương này (.html)"
+                aria-label="Tải chương này dưới dạng HTML"
+                className="rounded-md p-2 text-muted transition-colors hover:bg-surface hover:text-ink cursor-pointer"
+              >
+                <Download className="h-4 w-4" />
               </button>
 
               <button

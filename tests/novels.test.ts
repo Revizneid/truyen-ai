@@ -293,5 +293,76 @@ describe("buildPublicNovelDownloadText", () => {
     assert.equal(md.content.includes("## Chương 1: Khởi đầu"), true);
     assert.equal(md.content.includes("Nội dung nháp"), false);
   });
+
+  it("supports single chapter, range, selected chapters, and escaped HTML output", () => {
+    const now = Date.parse("2026-12-01T12:00:00Z");
+    const sample = {
+      ...NOVELS[0],
+      slug: "truyen-html",
+      title: "Truyện <Kiểm> Thử",
+      chapters: [
+        {
+          number: 1,
+          title: "Chương Một",
+          content: ["Đoạn <script>alert(1)</script> an toàn."],
+          updatedAt: "2026-11-30",
+          isPublished: true,
+        },
+        {
+          number: 2,
+          title: "Chương Hai",
+          content: ["Nội dung chương hai."],
+          updatedAt: "2026-11-30",
+          isPublished: true,
+        },
+        {
+          number: 3,
+          title: "Chương Ba",
+          content: ["Nội dung chương ba."],
+          updatedAt: "2026-11-30",
+          isPublished: true,
+        },
+        {
+          number: 4,
+          title: "Nháp Bốn",
+          content: ["Không được lộ."],
+          updatedAt: "2026-11-30",
+          isPublished: false,
+        },
+      ],
+    };
+
+    const singleHtml = buildPublicNovelDownloadText(
+      sample,
+      { format: "html", chapterNumbers: [2] },
+      now
+    );
+    assert.equal(singleHtml.filename, "truyen-html-chuong-2.html");
+    assert.equal(singleHtml.chapterCount, 1);
+    assert.equal(singleHtml.content.includes("<!DOCTYPE html>"), true);
+    assert.equal(singleHtml.content.includes("Chương Hai"), true);
+    assert.equal(singleHtml.content.includes("Chương Một"), false);
+
+    const rangeHtml = buildPublicNovelDownloadText(
+      sample,
+      { format: "html", fromChapter: 1, toChapter: 4 },
+      now
+    );
+    assert.equal(rangeHtml.filename, "truyen-html.html");
+    assert.equal(rangeHtml.chapterCount, 3);
+    assert.equal(rangeHtml.content.includes("<nav class=\"toc\""), true);
+    assert.equal(rangeHtml.content.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), true);
+    assert.equal(rangeHtml.content.includes("<script>alert(1)</script>"), false);
+    assert.equal(rangeHtml.content.includes("Nháp Bốn"), false);
+
+    const selectedTxt = buildPublicNovelDownloadText(
+      sample,
+      { format: "txt", chapterNumbers: [1, 3] },
+      now
+    );
+    assert.equal(selectedTxt.filename, "truyen-html-chuong-1-3.txt");
+    assert.equal(selectedTxt.chapterCount, 2);
+    assert.equal(selectedTxt.content.includes("Chương Hai"), false);
+  });
 });
 

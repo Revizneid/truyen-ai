@@ -5,6 +5,19 @@ import {
   type PublicDownloadFormat,
 } from "@/lib/novels";
 
+function parseFormat(raw: string | null): PublicDownloadFormat {
+  const value = (raw || "txt").toLowerCase();
+  if (value === "md") return "md";
+  if (value === "html") return "html";
+  return "txt";
+}
+
+function parsePositiveInt(raw: string | null): number | undefined {
+  if (!raw) return undefined;
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
 export async function GET(
   request: Request,
   context: { params: Promise<{ slug: string }> }
@@ -12,8 +25,22 @@ export async function GET(
   try {
     const { slug } = await context.params;
     const { searchParams } = new URL(request.url);
-    const rawFormat = (searchParams.get("format") || "txt").toLowerCase();
-    const format: PublicDownloadFormat = rawFormat === "md" ? "md" : "txt";
+    const format = parseFormat(searchParams.get("format"));
+
+    const singleChapter = parsePositiveInt(searchParams.get("chapter"));
+    const fromChapter = parsePositiveInt(searchParams.get("from"));
+    const toChapter = parsePositiveInt(searchParams.get("to"));
+    const rawChapters = searchParams.get("chapters");
+
+    const chapterNumbers = singleChapter
+      ? [singleChapter]
+      : rawChapters
+        ? rawChapters
+            .split(",")
+            .slice(0, 5000)
+            .map((part) => Number(part.trim()))
+            .filter((n) => Number.isInteger(n) && n > 0)
+        : undefined;
 
     const { novel } = await getNovelFromStore(slug);
     if (!novel) {
@@ -25,19 +52,26 @@ export async function GET(
 
     const { content, filename, chapterCount } = buildPublicNovelDownloadText(
       novel,
-      format
+      {
+        format,
+        chapterNumbers,
+        fromChapter,
+        toChapter,
+      }
     );
     if (chapterCount === 0) {
       return NextResponse.json(
-        { error: "Truyện chưa có chương công khai để tải về" },
+        { error: "Không có chương công khai phù hợp để tải về" },
         { status: 404 }
       );
     }
 
     const contentType =
-      format === "md"
-        ? "text/markdown; charset=utf-8"
-        : "text/plain; charset=utf-8";
+      format === "html"
+        ? "text/html; charset=utf-8"
+        : format === "md"
+          ? "text/markdown; charset=utf-8"
+          : "text/plain; charset=utf-8";
 
     return new NextResponse(content, {
       status: 200,
@@ -55,4 +89,3 @@ export async function GET(
     );
   }
 }
-
