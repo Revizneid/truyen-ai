@@ -2,7 +2,11 @@ export type MangaColorMode = "monochrome" | "full_color";
 
 export type MangaReadingFormat = "manga_page" | "webtoon_scroll";
 
-export type MangaImageProvider = "gemini-image" | "comfyui-worker";
+export type MangaImageProvider =
+  | "gemini-image"
+  | "cloudflare-workers-ai"
+  | "pollinations"
+  | "comfyui-worker";
 
 export type MediaStorageBackend = "vercel-blob" | "cloudflare-r2";
 

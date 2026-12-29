@@ -28,7 +28,8 @@ export interface MangaImageGenerator {
 
 const DEFAULT_GEMINI_IMAGE_MODELS = [
   process.env.GEMINI_IMAGE_MODEL?.trim() || "gemini-2.5-flash-image",
-  "gemini-2.0-flash-exp-image-generation",
+  "gemini-3.1-flash-lite-image",
+  "gemini-3.1-flash-image",
 ];
 
 function geminiApiBaseUrl(): string {
@@ -247,13 +248,162 @@ export class GeminiMangaImageProvider implements MangaImageGenerator {
       }
     }
 
+    const allQuota429 =
+      errors.length > 0 && errors.every((e) => e.includes("429"));
+    if (allQuota429) {
+      throw new Error(
+        "Tất cả Gemini API key đều báo hết quota (429): Gemini Free Tier không cấp quota miễn phí cho model sinh ảnh. Hãy bật Billing (Pay-As-You-Go) trên Google AI Studio, hoặc chuyển Nguồn sinh ảnh sang Cloudflare Workers AI (Free) / Pollinations trong tab Manga Studio."
+      );
+    }
+
     throw new Error(
       errors.length > 0
-        ? `Không thể sinh ảnh Manga (${errors.join(" | ")})`
+        ? `Không thể sinh ảnh Manga (${errors.slice(0, 3).join(" | ")})`
         : "Chưa cấu hình GEMINI_API_KEY hoặc Key Pool cho sinh ảnh."
     );
   }
 }
 
+function dimensionsForAspectRatio(aspectRatio?: string): {
+  width: number;
+  height: number;
+} {
+  switch (aspectRatio) {
+    case "16:9":
+      return { width: 1024, height: 576 };
+    case "9:16":
+      return { width: 576, height: 1024 };
+    case "1:1":
+      return { width: 768, height: 768 };
+    case "3:4":
+    default:
+      return { width: 768, height: 1024 };
+  }
+}
+
+export class CloudflareWorkersAiImageProvider implements MangaImageGenerator {
+  async generatePanelImage(
+    input: MangaImageGenInput
+  ): Promise<MangaImageGenResult> {
+    const accountId = (
+      process.env.CLOUDFLARE_ACCOUNT_ID ??
+      process.env.R2_ACCOUNT_ID ??
+      ""
+    ).trim();
+    const apiToken = (process.env.CLOUDFLARE_API_TOKEN ?? "").trim();
+
+    if (!accountId || !apiToken) {
+      throw new Error(
+        "Chưa cấu hình CLOUDFLARE_ACCOUNT_ID hoặc CLOUDFLARE_API_TOKEN cho Cloudflare Workers AI."
+      );
+    }
+
+    const model =
+      process.env.CLOUDFLARE_IMAGE_MODEL?.trim() ||
+      "@cf/black-forest-labs/flux-1-schnell";
+    const { width, height } = dimensionsForAspectRatio(input.aspectRatio);
+
+    const res = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          prompt: input.prompt.slice(0, 2048),
+          num_steps: 4,
+          width,
+          height,
+        }),
+        signal: input.signal
+          ? AbortSignal.any([input.signal, AbortSignal.timeout(55_000)])
+          : AbortSignal.timeout(55_000),
+      }
+    );
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(
+        `Cloudflare Workers AI ${res.status}: ${errText.slice(0, 240)}`
+      );
+    }
+
+    const contentType = res.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      const payload = (await res.json()) as {
+        result?: { image?: string };
+        errors?: Array<{ message?: string }>;
+      };
+      const b64 = payload.result?.image;
+      if (!b64) {
+        throw new Error(
+          payload.errors?.[0]?.message ||
+            "Cloudflare Workers AI did not return image data"
+        );
+      }
+      return {
+        buffer: Buffer.from(b64, "base64"),
+        mimeType: "image/png",
+        model,
+        keyLabel: "cloudflare-workers-ai",
+      };
+    }
+
+    const buffer = Buffer.from(await res.arrayBuffer());
+    return {
+      buffer,
+      mimeType: contentType.startsWith("image/") ? contentType : "image/png",
+      model,
+      keyLabel: "cloudflare-workers-ai",
+    };
+  }
+}
+
+export class PollinationsImageProvider implements MangaImageGenerator {
+  async generatePanelImage(
+    input: MangaImageGenInput
+  ): Promise<MangaImageGenResult> {
+    const { width, height } = dimensionsForAspectRatio(input.aspectRatio);
+    const prompt = encodeURIComponent(input.prompt.slice(0, 1200));
+    const seed = Math.floor(Math.random() * 1_000_000);
+    const apiKey = process.env.POLLINATIONS_API_KEY?.trim();
+
+    const url = apiKey
+      ? `https://gen.pollinations.ai/image/${prompt}?model=flux&width=${width}&height=${height}&seed=${seed}&nologo=true`
+      : `https://image.pollinations.ai/prompt/${prompt}?model=flux&width=${width}&height=${height}&seed=${seed}&nologo=true`;
+
+    const res = await fetch(url, {
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
+      signal: input.signal
+        ? AbortSignal.any([input.signal, AbortSignal.timeout(55_000)])
+        : AbortSignal.timeout(55_000),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(
+        `Pollinations API ${res.status}: ${errText.slice(0, 200)}`
+      );
+    }
+
+    const mimeType = res.headers.get("content-type") || "image/jpeg";
+    if (!mimeType.startsWith("image/")) {
+      throw new Error("Pollinations did not return an image");
+    }
+
+    return {
+      buffer: Buffer.from(await res.arrayBuffer()),
+      mimeType,
+      model: "pollinations-flux",
+      keyLabel: apiKey ? "pollinations-key" : "pollinations-public",
+    };
+  }
+}
+
 export const geminiMangaImageProvider = new GeminiMangaImageProvider();
+export const cloudflareWorkersAiImageProvider =
+  new CloudflareWorkersAiImageProvider();
+export const pollinationsImageProvider = new PollinationsImageProvider();
 

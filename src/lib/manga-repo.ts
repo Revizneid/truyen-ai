@@ -62,6 +62,17 @@ function toIso(value: Date | string | null | undefined): string {
   return value instanceof Date ? value.toISOString() : String(value);
 }
 
+function normalizeImageProvider(raw?: string | null): MangaImageProvider {
+  if (
+    raw === "cloudflare-workers-ai" ||
+    raw === "pollinations" ||
+    raw === "comfyui-worker"
+  ) {
+    return raw;
+  }
+  return "gemini-image";
+}
+
 function mapConfigRow(row: MangaConfigRow): MangaConfig {
   return {
     novelSlug: row.novel_slug,
@@ -69,7 +80,7 @@ function mapConfigRow(row: MangaConfigRow): MangaConfig {
     colorMode: (row.color_mode === "full_color" ? "full_color" : "monochrome") as MangaColorMode,
     readingFormat: (row.reading_format === "webtoon_scroll" ? "webtoon_scroll" : "manga_page") as MangaReadingFormat,
     artStylePrompt: row.art_style_prompt || DEFAULT_MANGA_ART_STYLE_PROMPT,
-    imageProvider: (row.image_provider === "comfyui-worker" ? "comfyui-worker" : "gemini-image") as MangaImageProvider,
+    imageProvider: normalizeImageProvider(row.image_provider),
     storageProvider: (row.storage_provider === "vercel-blob" || row.storage_provider === "cloudflare-r2"
       ? row.storage_provider
       : "auto") as MediaStoragePreference,

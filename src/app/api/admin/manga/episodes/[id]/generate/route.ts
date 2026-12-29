@@ -5,7 +5,11 @@ import {
   buildMangaPanelImagePrompt,
   collectCharacterReferenceUrls,
 } from "@/lib/manga-context";
-import { geminiMangaImageProvider } from "@/lib/manga-image-provider";
+import {
+  cloudflareWorkersAiImageProvider,
+  geminiMangaImageProvider,
+  pollinationsImageProvider,
+} from "@/lib/manga-image-provider";
 import {
   buildDefaultMangaConfig,
   getMangaConfigDb,
@@ -120,7 +124,14 @@ export async function POST(
           characterSheets
         );
 
-        const generated = await geminiMangaImageProvider.generatePanelImage({
+        const provider =
+          config.imageProvider === "cloudflare-workers-ai"
+            ? cloudflareWorkersAiImageProvider
+            : config.imageProvider === "pollinations"
+              ? pollinationsImageProvider
+              : geminiMangaImageProvider;
+
+        const generated = await provider.generatePanelImage({
           prompt,
           aspectRatio: panel.aspectRatio,
           referenceImageUrls,

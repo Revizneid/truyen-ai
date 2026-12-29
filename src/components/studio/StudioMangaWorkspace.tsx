@@ -24,6 +24,7 @@ import {
   type MangaColorMode,
   type MangaConfig,
   type MangaEpisode,
+  type MangaImageProvider,
   type MangaReadingFormat,
   type MediaStorageHealth,
   type MediaStoragePreference,
@@ -485,6 +486,33 @@ export function StudioMangaWorkspace({
             >
               <option value="manga_page">Trang Manga (Theo trang)</option>
               <option value="webtoon_scroll">Cuộn dọc (Webtoon)</option>
+            </select>
+          </label>
+
+          <label className="block space-y-1 text-xs">
+            <span className="font-medium text-muted">Nguồn sinh ảnh AI</span>
+            <select
+              value={config.imageProvider}
+              onChange={(e) =>
+                setConfig((prev) => ({
+                  ...prev,
+                  imageProvider: e.target.value as MangaImageProvider,
+                }))
+              }
+              className="w-full rounded-md border border-hairline bg-page px-2.5 py-1.5 text-xs text-ink"
+            >
+              <option value="gemini-image">
+                Gemini Image (Cần Billing / Paid Key)
+              </option>
+              <option value="cloudflare-workers-ai">
+                Cloudflare Workers AI (Flux Free 10k/ngày)
+              </option>
+              <option value="pollinations">
+                Pollinations.ai (Thử nghiệm miễn phí)
+              </option>
+              <option value="comfyui-worker">
+                ComfyUI Worker (Local GPU - GĐ5)
+              </option>
             </select>
           </label>
 
