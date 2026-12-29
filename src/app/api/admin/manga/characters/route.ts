@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
+import { bootstrapStructuredBibleFromText } from "@/lib/context-packer";
 import { getFactoryOverviewFromStore } from "@/lib/factory-repo";
 import { resolveCloudProviderWithPool } from "@/lib/llm-provider";
 import {
   buildCharacterVisualExtractionPrompt,
   buildFallbackCharacterVisuals,
+  buildRawTextCharacterVisualExtractionPrompt,
   parseCharacterVisualExtractionOutput,
+  type ExtractedCharacterVisual,
 } from "@/lib/manga-characters";
 import {
   deleteMangaCharacterSheetDb,
@@ -77,23 +80,21 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: "Novel not found" }, { status: 404 });
       }
       const bible = overview.bibles.find((b) => b.novelSlug === novelSlug);
-      const entities = (bible?.structuredEntities ?? []).filter(
+      let entities = (bible?.structuredEntities ?? []).filter(
         (e) => e.status !== "deceased"
       );
 
-      if (entities.length === 0) {
-        return NextResponse.json(
-          {
-            error:
-              "Story Bible chưa có Nhân vật có cấu trúc (structuredEntities). Hãy tạo hoặc tách nhanh nhân vật ở tab Story Bible trước.",
-          },
-          { status: 400 }
+      if (entities.length === 0 && bible) {
+        const bootstrapped = bootstrapStructuredBibleFromText({ bible });
+        entities = bootstrapped.structuredEntities.filter(
+          (e) => e.role !== "Thuật ngữ / Địa danh"
         );
       }
 
       const artStylePrompt =
         mangaConfig?.artStylePrompt ?? DEFAULT_MANGA_ART_STYLE_PROMPT;
-      let extracted = buildFallbackCharacterVisuals(entities);
+      let extracted: ExtractedCharacterVisual[] =
+        entities.length > 0 ? buildFallbackCharacterVisuals(entities) : [];
       let extractionMode: "llm" | "fallback" = "fallback";
 
       if (body.useLlm !== false) {
@@ -110,12 +111,25 @@ export async function POST(req: Request) {
         );
 
         if (llm) {
-          const prompt = buildCharacterVisualExtractionPrompt({
-            novelTitle: novel.title,
-            genre: novel.genre,
-            artStylePrompt,
-            entities: entities.slice(0, 20),
-          });
+          const prompt =
+            entities.length > 0
+              ? buildCharacterVisualExtractionPrompt({
+                novelTitle: novel.title,
+                genre: novel.genre,
+                artStylePrompt,
+                entities: entities.slice(0, 20),
+              })
+              : buildRawTextCharacterVisualExtractionPrompt({
+                novelTitle: novel.title,
+                genre: novel.genre,
+                artStylePrompt,
+                charactersText: bible?.characters ?? "",
+                synopsis: novel.synopsis ?? "",
+                sampleChapterText: novel.chapters
+                  .slice(0, 2)
+                  .map((c) => `Chương ${c.number}: ${c.title}\n${c.content.join("\n")}`)
+                  .join("\n\n"),
+              });
           const controller = new AbortController();
           const rawText = await llm.generate(prompt, {
             signal: controller.signal,
@@ -131,6 +145,16 @@ export async function POST(req: Request) {
             extractionMode = "llm";
           }
         }
+      }
+
+      if (extracted.length === 0) {
+        return NextResponse.json(
+          {
+            error:
+              "Không tìm thấy dữ liệu nhân vật trong Story Bible hay nội dung chương. Hãy thêm nhân vật thủ công hoặc bổ sung Story Bible.",
+          },
+          { status: 400 }
+        );
       }
 
       const saved = [];

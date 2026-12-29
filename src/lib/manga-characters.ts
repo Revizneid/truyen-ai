@@ -37,9 +37,38 @@ export function buildCharacterVisualExtractionPrompt(params: {
   ].join("\n");
 }
 
+export function buildRawTextCharacterVisualExtractionPrompt(params: {
+  novelTitle: string;
+  genre: string;
+  artStylePrompt: string;
+  charactersText: string;
+  synopsis: string;
+  sampleChapterText: string;
+}): string {
+  return [
+    `Bạn là Art Director chuyển thể tiểu thuyết "${params.novelTitle}" (thể loại: ${params.genre}) sang Manga đen trắng.`,
+    `Phong cách nét vẽ chủ đạo: ${params.artStylePrompt}`,
+    ``,
+    `Truyện này chưa có danh sách nhân vật có cấu trúc. Hãy đọc thông tin bên dưới, tự xác định 3–10 nhân vật quan trọng nhất và tạo Character Visual Sheet bằng TIẾNG ANH súc tích cho từng nhân vật.`,
+    `Yêu cầu cho mỗi nhân vật:`,
+    `1. "entityId": slug không dấu viết thường dạng "ent-ten-nhan-vat" (ví dụ: "ent-tue-minh").`,
+    `2. "characterName": tên tiếng Việt của nhân vật.`,
+    `3. "appearancePrompt": mô tả độ tuổi, giới tính, kiểu tóc, màu tóc/sắc độ, đường nét khuôn mặt, ánh mắt, dấu ấn đặc trưng bằng TIẾNG ANH. KHÔNG đưa tên riêng tiếng Việt vào prompt.`,
+    `4. "outfitPrompt": trang phục mặc định phù hợp bối cảnh truyện bằng TIẾNG ANH.`,
+    ``,
+    params.charactersText ? `HỒ SƠ NHÂN VẬT CŨ:\n${params.charactersText.slice(0, 4000)}\n` : "",
+    params.synopsis ? `TÓM TẮT TRUYỆN:\n${params.synopsis.slice(0, 2000)}\n` : "",
+    params.sampleChapterText ? `TRÍCH ĐOẠN MỞ ĐẦU:\n${params.sampleChapterText.slice(0, 5000)}\n` : "",
+    `Trả về JSON array hợp lệ theo đúng cấu trúc sau (không thêm markdown fence hoặc giải thích):`,
+    `[{"entityId":"ent-...","characterName":"...","appearancePrompt":"...","outfitPrompt":"..."}]`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 export function parseCharacterVisualExtractionOutput(
   rawText: string,
-  fallbackEntities: StructuredEntity[]
+  fallbackEntities: StructuredEntity[] = []
 ): ExtractedCharacterVisual[] {
   const cleaned = rawText
     .trim()

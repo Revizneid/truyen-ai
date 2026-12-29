@@ -11,6 +11,7 @@ import {
 import {
   buildCharacterVisualExtractionPrompt,
   buildFallbackCharacterVisuals,
+  buildRawTextCharacterVisualExtractionPrompt,
   parseCharacterVisualExtractionOutput,
 } from "../src/lib/manga-characters.ts";
 import {
@@ -172,6 +173,19 @@ describe("manga character visual extraction", () => {
     const fallback = buildFallbackCharacterVisuals(entities);
     assert.equal(fallback.length, 1);
     assert.equal(fallback[0].entityId, "tue-minh");
+  });
+
+  it("builds raw-text extraction prompt for legacy novels without structuredEntities", () => {
+    const prompt = buildRawTextCharacterVisualExtractionPrompt({
+      novelTitle: "Truyện Cũ",
+      genre: "Tiên hiệp",
+      artStylePrompt: "monochrome manga",
+      charactersText: "Lâm Phong: thiếu niên áo xanh",
+      synopsis: "Hành trình tu tiên",
+      sampleChapterText: "Chương 1: Khởi đầu",
+    });
+    assert.ok(prompt.includes("Lâm Phong"));
+    assert.ok(prompt.includes("Hành trình tu tiên"));
   });
 });
 
