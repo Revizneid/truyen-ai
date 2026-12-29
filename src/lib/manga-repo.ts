@@ -231,6 +231,45 @@ export async function upsertMangaCharacterSheetDb(input: {
   }
   await ensureSchema();
   const sql = getSql();
+  const cleanName = input.characterName.trim();
+  const cleanEntityId = input.entityId.trim();
+
+  // Deduplicate by characterName (case-insensitive) to avoid duplicate sheets
+  // when Story Bible entity_id differs from extracted ent-* slug.
+  const existingByName = await sql<MangaCharacterSheetRow[]>`
+    SELECT id, novel_slug, entity_id, character_name, appearance_prompt,
+           outfit_prompt, reference_image_url, seed, updated_at
+    FROM manga_character_sheets
+    WHERE novel_slug = ${input.novelSlug}
+      AND LOWER(TRIM(character_name)) = LOWER(${cleanName})
+    ORDER BY id ASC
+    LIMIT 1
+  `;
+
+  if (existingByName[0] && existingByName[0].entity_id !== cleanEntityId) {
+    const updated = await sql<MangaCharacterSheetRow[]>`
+      UPDATE manga_character_sheets
+      SET appearance_prompt = CASE
+            WHEN ${input.appearancePrompt.trim()} <> '' THEN ${input.appearancePrompt.trim()}
+            ELSE appearance_prompt
+          END,
+          outfit_prompt = CASE
+            WHEN ${input.outfitPrompt.trim()} <> '' THEN ${input.outfitPrompt.trim()}
+            ELSE outfit_prompt
+          END,
+          reference_image_url = CASE
+            WHEN ${(input.referenceImageUrl ?? "").trim()} <> '' THEN ${(input.referenceImageUrl ?? "").trim()}
+            ELSE reference_image_url
+          END,
+          seed = COALESCE(${input.seed ?? null}, seed),
+          updated_at = NOW()
+      WHERE id = ${existingByName[0].id}
+      RETURNING id, novel_slug, entity_id, character_name, appearance_prompt,
+                outfit_prompt, reference_image_url, seed, updated_at
+    `;
+    return mapCharacterRow(updated[0]);
+  }
+
   const rows = await sql<MangaCharacterSheetRow[]>`
     INSERT INTO manga_character_sheets (
       novel_slug, entity_id, character_name, appearance_prompt,
@@ -238,8 +277,8 @@ export async function upsertMangaCharacterSheetDb(input: {
     )
     VALUES (
       ${input.novelSlug},
-      ${input.entityId.trim()},
-      ${input.characterName.trim()},
+      ${cleanEntityId},
+      ${cleanName},
       ${input.appearancePrompt.trim()},
       ${input.outfitPrompt.trim()},
       ${(input.referenceImageUrl ?? "").trim()},

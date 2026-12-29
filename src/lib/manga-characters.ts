@@ -95,6 +95,26 @@ const VIETNAMESE_STOP_WORDS = new Set([
   "Thầy",
   "Sư",
   "Lão",
+  "Gia",
+  "Long",
+  "Sài",
+  "Hà",
+  "Việt",
+  "Thiên",
+  "Công",
+  "Bệnh",
+  "Trường",
+  "Học",
+  "Tông",
+  "Đại",
+  "Tiểu",
+  "Quận",
+  "Thành",
+  "Phố",
+  "Đường",
+  "Làng",
+  "Xã",
+  "Tỉnh",
 ]);
 
 function slugifyEntityId(name: string): string {
@@ -175,7 +195,7 @@ export function buildCharacterSheetImagePrompt(params: {
 
   return [
     `${styleBase}, ${colorDirective}.`,
-    `Character design reference portrait, upper body and face clearly visible, front three-quarter view, neutral plain white background, consistent proportions.`,
+    `Character design reference portrait, head and shoulders clearly visible, front three-quarter view, fully clothed, neutral plain white background, consistent proportions.`,
     `Appearance: ${params.sheet.appearancePrompt.trim()}.`,
     `Outfit: ${params.sheet.outfitPrompt.trim()}.`,
     `STRICTLY clean artwork only: NO text, NO name labels, NO speech bubbles, NO watermarks.`,
@@ -229,8 +249,11 @@ export function buildRawTextCharacterVisualExtractionPrompt(params: {
     `Phong cách nét vẽ chủ đạo: ${params.artStylePrompt}`,
     ``,
     `Hãy quét TOÀN BỘ dữ liệu truyện bên dưới (hồ sơ nhân vật, tóm tắt các chương, danh sách tên riêng xuất hiện nhiều lần và trích đoạn) để xác định ĐẦY ĐỦ tất cả nhân vật có tên riêng xuất hiện trong truyện (tối đa 20 nhân vật quan trọng nhất) và tạo Character Visual Sheet bằng TIẾNG ANH súc tích cho từng nhân vật.`,
+    `QUY TẮC CHỐNG TRÙNG & LỌC TÊN RIÊNG:`,
+    `- CHỈ trích xuất NHÂN VẬT (con người / sinh vật có tên riêng), TUYỆT ĐỐI KHÔNG trích xuất địa danh (Gia Định, Long Địa, Sài Gòn...), tổ chức, gia tộc, hoặc thuật ngữ.`,
+    `- Mỗi nhân vật chỉ xuất hiện 1 LẦN duy nhất (không tách cùng 1 người thành 2 tên như "Minh" và "Tuệ Minh").`,
     params.existingNames && params.existingNames.length > 0
-      ? `Các nhân vật đã có (vẫn có thể bổ sung nếu thiếu, hoặc tập trung trích xuất các nhân vật CHƯA có): ${params.existingNames.join(", ")}`
+      ? `- Các nhân vật ĐÃ CÓ (KHÔNG tạo trùng lặp; giữ nguyên tên nếu cập nhật): ${params.existingNames.join(", ")}`
       : "",
     `Yêu cầu cho mỗi nhân vật:`,
     `1. "entityId": slug không dấu viết thường dạng "ent-ten-nhan-vat" (ví dụ: "ent-tue-minh").`,

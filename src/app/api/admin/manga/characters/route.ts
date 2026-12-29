@@ -219,24 +219,39 @@ export async function POST(req: Request) {
         );
       }
 
-      const saved = [];
+      const seenLower = new Set<string>();
+      const existingLower = existingSheets.map((s) =>
+        s.characterName.trim().toLowerCase()
+      );
+      const deduped: ExtractedCharacterVisual[] = [];
       for (const item of extracted) {
-        saved.push(
-          await upsertMangaCharacterSheetDb({
-            novelSlug,
-            entityId: item.entityId,
-            characterName: item.characterName,
-            appearancePrompt: item.appearancePrompt,
-            outfitPrompt: item.outfitPrompt,
-          })
+        const lower = item.characterName.trim().toLowerCase();
+        if (!lower || seenLower.has(lower)) continue;
+        // Skip if existing character already contains or matches this name (e.g. "Võ Tuệ Minh" vs "Tuệ Minh")
+        const overlapsExisting = existingLower.some(
+          (ex) => ex !== lower && (ex.endsWith(` ${lower}`) || lower.endsWith(` ${ex}`))
         );
+        if (overlapsExisting) continue;
+        seenLower.add(lower);
+        deduped.push(item);
       }
 
+      for (const item of deduped) {
+        await upsertMangaCharacterSheetDb({
+          novelSlug,
+          entityId: item.entityId,
+          characterName: item.characterName,
+          appearancePrompt: item.appearancePrompt,
+          outfitPrompt: item.outfitPrompt,
+        });
+      }
+
+      const allSheets = await listMangaCharacterSheetsDb(novelSlug);
       return NextResponse.json({
         ok: true,
         extractionMode,
-        count: saved.length,
-        sheets: saved,
+        count: deduped.length,
+        sheets: allSheets,
       });
     }
 

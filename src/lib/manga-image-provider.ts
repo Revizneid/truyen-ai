@@ -281,7 +281,88 @@ function dimensionsForAspectRatio(aspectRatio?: string): {
   }
 }
 
+const SAFETY_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/\b(nude|naked|undressed|bare\s+skin|topless|lingerie|underwear|swimsuit|bikini)\b/gi, "fully clothed"],
+  [/\b(sexy|seductive|sensual|provocative|revealing|cleavage|bust|chest)\b/gi, "composed"],
+  [/\b(blood|bloody|bleeding|gore|gory)\b/gi, "dramatic"],
+  [/\b(corpse|dead\s+body|murder|kill|killing|slaughter)\b/gi, "fallen"],
+  [/\b(young\s+girl|little\s+girl|schoolgirl|teen\s+girl|child|kid)\b/gi, "female character"],
+  [/\b(young\s+boy|little\s+boy|schoolboy|teen\s+boy)\b/gi, "male character"],
+  [/\b(thigh|thighs|hips|waist)\b/gi, "silhouette"],
+];
+
+export function sanitizePromptForFluxSafety(prompt: string): string {
+  let out = prompt;
+  for (const [pattern, replacement] of SAFETY_REPLACEMENTS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
 export class CloudflareWorkersAiImageProvider implements MangaImageGenerator {
+  private async invokeEndpoint(params: {
+    endpoint: string;
+    authToken: string;
+    useGateway: boolean;
+    model: string;
+    prompt: string;
+    signal?: AbortSignal;
+  }): Promise<MangaImageGenResult> {
+    const res = await fetch(params.endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.authToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        ...(params.useGateway ? { model: params.model } : {}),
+        prompt: params.prompt.slice(0, 2048),
+        steps: 4,
+      }),
+      signal: params.signal
+        ? AbortSignal.any([params.signal, AbortSignal.timeout(55_000)])
+        : AbortSignal.timeout(55_000),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      const err = new Error(
+        `Cloudflare Workers AI ${res.status}: ${errText.slice(0, 240)}`
+      ) as Error & { rawBody?: string };
+      err.rawBody = errText;
+      throw err;
+    }
+
+    const contentType = res.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      const payload = (await res.json()) as {
+        result?: { image?: string };
+        errors?: Array<{ message?: string }>;
+      };
+      const b64 = payload.result?.image;
+      if (!b64) {
+        throw new Error(
+          payload.errors?.[0]?.message ||
+            "Cloudflare Workers AI did not return image data"
+        );
+      }
+      return {
+        buffer: Buffer.from(b64, "base64"),
+        mimeType: "image/png",
+        model: params.model,
+        keyLabel: "cloudflare-workers-ai",
+      };
+    }
+
+    const buffer = Buffer.from(await res.arrayBuffer());
+    return {
+      buffer,
+      mimeType: contentType.startsWith("image/") ? contentType : "image/png",
+      model: params.model,
+      keyLabel: "cloudflare-workers-ai",
+    };
+  }
+
   async generatePanelImage(
     input: MangaImageGenInput
   ): Promise<MangaImageGenResult> {
@@ -310,57 +391,34 @@ export class CloudflareWorkersAiImageProvider implements MangaImageGenerator {
       : `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`;
     const authToken = useGateway ? gatewaySecret : apiToken;
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${authToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        ...(useGateway ? { model } : {}),
-        prompt: input.prompt.slice(0, 2048),
-        steps: 4,
-      }),
-      signal: input.signal
-        ? AbortSignal.any([input.signal, AbortSignal.timeout(55_000)])
-        : AbortSignal.timeout(55_000),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      throw new Error(
-        `Cloudflare Workers AI ${res.status}: ${errText.slice(0, 240)}`
-      );
-    }
-
-    const contentType = res.headers.get("content-type") || "";
-    if (contentType.includes("application/json")) {
-      const payload = (await res.json()) as {
-        result?: { image?: string };
-        errors?: Array<{ message?: string }>;
-      };
-      const b64 = payload.result?.image;
-      if (!b64) {
-        throw new Error(
-          payload.errors?.[0]?.message ||
-            "Cloudflare Workers AI did not return image data"
-        );
-      }
-      return {
-        buffer: Buffer.from(b64, "base64"),
-        mimeType: "image/png",
+    const sanitizedPrompt = sanitizePromptForFluxSafety(input.prompt);
+    try {
+      return await this.invokeEndpoint({
+        endpoint,
+        authToken,
+        useGateway,
         model,
-        keyLabel: "cloudflare-workers-ai",
-      };
+        prompt: sanitizedPrompt,
+        signal: input.signal,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("8007") || msg.toLowerCase().includes("nsfw")) {
+        const fallbackPrompt =
+          input.taskType === "manga_char_sheet"
+            ? "monochrome japanese manga character portrait, crisp black ink lineart, screentone shading, fully clothed in traditional coat, neutral plain white background, clean artwork, no text"
+            : "monochrome japanese manga panel, crisp black ink lineart, screentone shading, dramatic atmospheric scene, fully clothed characters, clean artwork, no text";
+        return await this.invokeEndpoint({
+          endpoint,
+          authToken,
+          useGateway,
+          model,
+          prompt: fallbackPrompt,
+          signal: input.signal,
+        });
+      }
+      throw err;
     }
-
-    const buffer = Buffer.from(await res.arrayBuffer());
-    return {
-      buffer,
-      mimeType: contentType.startsWith("image/") ? contentType : "image/png",
-      model,
-      keyLabel: "cloudflare-workers-ai",
-    };
   }
 }
 

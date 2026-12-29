@@ -35,6 +35,7 @@ import {
   computeCanvasDimensions,
   wrapVietnameseText,
 } from "../src/lib/manga-export.ts";
+import { sanitizePromptForFluxSafety } from "../src/lib/manga-image-provider.ts";
 import type { StructuredEntity } from "../src/types/novel.ts";
 
 function createMockDrivers(overrides?: Partial<MediaStorageDrivers>): {
@@ -424,6 +425,10 @@ describe("manga visual context packer", () => {
     });
     assert.ok(portraitPrompt.includes("Character design reference portrait"));
     assert.ok(portraitPrompt.includes("silver hair"));
+
+    const safe = sanitizePromptForFluxSafety("young girl with bloody robe");
+    assert.ok(!safe.includes("young girl"));
+    assert.ok(!safe.includes("bloody"));
   });
 });
 
