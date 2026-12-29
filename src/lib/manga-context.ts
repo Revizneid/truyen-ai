@@ -20,11 +20,46 @@ export function mapCameraAngleToPrompt(angle: MangaCameraAngle): string {
   return CAMERA_PROMPT_MAP[angle] ?? CAMERA_PROMPT_MAP.medium;
 }
 
+export function resolvePanelCharacters(
+  panel: Pick<MangaPanel, "characterIds" | "visualPrompt"> & {
+    bubblesJson?: MangaPanel["bubblesJson"];
+  },
+  characterSheets: MangaCharacterSheet[]
+): MangaCharacterSheet[] {
+  const byEntityId = new Map(
+    characterSheets.map((c) => [c.entityId, c])
+  );
+  const selected = new Map<string, MangaCharacterSheet>();
+
+  for (const id of panel.characterIds) {
+    const sheet = byEntityId.get(id);
+    if (sheet) selected.set(sheet.entityId, sheet);
+  }
+
+  // Auto-match characters mentioned in visualPrompt or dialogue bubbles if not tagged
+  const haystacks = [
+    panel.visualPrompt,
+    ...(panel.bubblesJson ?? []).flatMap((b) => [b.speaker ?? "", b.text]),
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  for (const sheet of characterSheets) {
+    if (selected.has(sheet.entityId)) continue;
+    const name = sheet.characterName.trim().toLowerCase();
+    if (name.length >= 2 && haystacks.includes(name)) {
+      selected.set(sheet.entityId, sheet);
+    }
+  }
+
+  return Array.from(selected.values());
+}
+
 export function buildMangaPanelImagePrompt(params: {
   panel: Pick<
     MangaPanel,
     "visualPrompt" | "cameraAngle" | "aspectRatio" | "characterIds"
-  >;
+  > & { bubblesJson?: MangaPanel["bubblesJson"] };
   config: Pick<MangaConfig, "artStylePrompt" | "colorMode">;
   characterSheets: MangaCharacterSheet[];
 }): string {
@@ -33,21 +68,22 @@ export function buildMangaPanelImagePrompt(params: {
 
   const colorDirective =
     params.config.colorMode === "monochrome"
-      ? "monochrome black and white manga panel, crisp black ink lineart, screentone halftone shading, NO color"
-      : "full color webtoon illustration, rich cel shading";
+      ? "monochrome black and white manga panel, crisp black ink lineart, screentone halftone shading, consistent ink weight, NO color"
+      : "full color webtoon illustration, rich cel shading, consistent palette";
 
   const cameraDirective = mapCameraAngleToPrompt(params.panel.cameraAngle);
-
-  const byEntityId = new Map(
-    params.characterSheets.map((c) => [c.entityId, c])
+  const activeCharacters = resolvePanelCharacters(
+    params.panel,
+    params.characterSheets
   );
-  const activeCharacters = params.panel.characterIds
-    .map((id) => byEntityId.get(id))
-    .filter((c): c is MangaCharacterSheet => Boolean(c));
+
+  const hasRefImages = activeCharacters.some((c) =>
+    Boolean(c.referenceImageUrl?.trim())
+  );
 
   const characterBlock =
     activeCharacters.length > 0
-      ? `Characters in scene: ${activeCharacters
+      ? `Characters (maintain exact face, hair, and outfit): ${activeCharacters
           .map(
             (c) =>
               `[${c.characterName}: ${c.appearancePrompt}; wearing ${c.outfitPrompt}]`
@@ -55,13 +91,18 @@ export function buildMangaPanelImagePrompt(params: {
           .join(" | ")}.`
       : "";
 
+  const refDirective = hasRefImages
+    ? "Strictly match the attached character reference sheet(s) for facial features, hairstyle, and clothing."
+    : "";
+
   const negativeGuard =
     "STRICTLY clean artwork only: NO speech bubbles, NO text, NO captions, NO sound effects, NO watermarks, NO borders.";
 
   return [
     `${styleBase}, ${colorDirective}.`,
-    `Framing: ${cameraDirective}, aspect ratio ${params.panel.aspectRatio || "3:4"}.`,
     characterBlock,
+    refDirective,
+    `Framing: ${cameraDirective}, aspect ratio ${params.panel.aspectRatio || "3:4"}.`,
     `Scene & Action: ${params.panel.visualPrompt.trim()}.`,
     negativeGuard,
   ]
@@ -70,15 +111,16 @@ export function buildMangaPanelImagePrompt(params: {
 }
 
 export function collectCharacterReferenceUrls(
-  panel: Pick<MangaPanel, "characterIds">,
+  panel: Pick<MangaPanel, "characterIds" | "visualPrompt"> & {
+    bubblesJson?: MangaPanel["bubblesJson"];
+  },
   characterSheets: MangaCharacterSheet[],
   maxRefs = 3
 ): string[] {
-  const byId = new Map(characterSheets.map((c) => [c.entityId, c]));
+  const active = resolvePanelCharacters(panel, characterSheets);
   const urls: string[] = [];
-  for (const id of panel.characterIds) {
-    const sheet = byId.get(id);
-    if (sheet?.referenceImageUrl?.trim()) {
+  for (const sheet of active) {
+    if (sheet.referenceImageUrl?.trim()) {
       urls.push(sheet.referenceImageUrl.trim());
       if (urls.length >= maxRefs) break;
     }

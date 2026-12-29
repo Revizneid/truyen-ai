@@ -9,6 +9,7 @@ import {
   buildFallbackCharacterVisuals,
   buildRawTextCharacterVisualExtractionPrompt,
   parseCharacterVisualExtractionOutput,
+  scanNovelCharacterCandidates,
   type ExtractedCharacterVisual,
 } from "@/lib/manga-characters";
 import {
@@ -69,10 +70,11 @@ export async function POST(req: Request) {
     }
 
     if (body.action === "extract") {
-      const [novelResult, overview, mangaConfig] = await Promise.all([
+      const [novelResult, overview, mangaConfig, existingSheets] = await Promise.all([
         getNovelFromStore(novelSlug),
         getFactoryOverviewFromStore({ novelSlug, jobLimit: 1 }),
         getMangaConfigDb(novelSlug),
+        listMangaCharacterSheetsDb(novelSlug),
       ]);
       const novel = novelResult.novel;
 
@@ -80,21 +82,51 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: "Novel not found" }, { status: 404 });
       }
       const bible = overview.bibles.find((b) => b.novelSlug === novelSlug);
-      let entities = (bible?.structuredEntities ?? []).filter(
+      const summaries = overview.summaries.filter((s) => s.novelSlug === novelSlug);
+
+      const entities = (bible?.structuredEntities ?? []).filter(
         (e) => e.status !== "deceased"
       );
 
-      if (entities.length === 0 && bible) {
-        const bootstrapped = bootstrapStructuredBibleFromText({ bible });
-        entities = bootstrapped.structuredEntities.filter(
-          (e) => e.role !== "Thuật ngữ / Địa danh"
-        );
+      if (bible) {
+        const bootstrapped = bootstrapStructuredBibleFromText({
+          bible,
+          summaries,
+        });
+        const seenNames = new Set(entities.map((e) => e.name.toLowerCase()));
+        for (const ent of bootstrapped.structuredEntities) {
+          if (
+            ent.role !== "Thuật ngữ / Địa danh" &&
+            !seenNames.has(ent.name.toLowerCase())
+          ) {
+            entities.push(ent);
+            seenNames.add(ent.name.toLowerCase());
+          }
+        }
       }
+
+      const scanned = scanNovelCharacterCandidates(
+        novel.chapters,
+        entities.map((e) => e.name)
+      );
 
       const artStylePrompt =
         mangaConfig?.artStylePrompt ?? DEFAULT_MANGA_ART_STYLE_PROMPT;
+      const mergedEntities = [
+        ...entities,
+        ...scanned.map((s) => ({
+          id: s.id,
+          name: s.name,
+          role: "Nhân vật phát hiện từ truyện",
+          currentState: s.sampleContext,
+          status: "active" as const,
+        })),
+      ];
+
       let extracted: ExtractedCharacterVisual[] =
-        entities.length > 0 ? buildFallbackCharacterVisuals(entities) : [];
+        mergedEntities.length > 0
+          ? buildFallbackCharacterVisuals(mergedEntities)
+          : [];
       let extractionMode: "llm" | "fallback" = "fallback";
 
       if (body.useLlm !== false) {
@@ -111,35 +143,65 @@ export async function POST(req: Request) {
         );
 
         if (llm) {
+          const summariesText = summaries
+            .map(
+              (s) =>
+                `Ch.${s.chapterNumber}: ${s.summary}${s.characterStates ? ` [NV: ${s.characterStates}]` : ""}`
+            )
+            .join("\n");
+          const scannedText = scanned
+            .map((s) => `- ${s.name} (${s.count} lần): ${s.sampleContext}`)
+            .join("\n");
+
+          const sampledChapters =
+            novel.chapters.length <= 4
+              ? novel.chapters
+              : [
+                  novel.chapters[0],
+                  novel.chapters[Math.floor(novel.chapters.length / 2)],
+                  novel.chapters[novel.chapters.length - 1],
+                ];
+
           const prompt =
-            entities.length > 0
+            mergedEntities.length > 0 && entities.length >= 4 && scanned.length === 0
               ? buildCharacterVisualExtractionPrompt({
-                novelTitle: novel.title,
-                genre: novel.genre,
-                artStylePrompt,
-                entities: entities.slice(0, 20),
-              })
+                  novelTitle: novel.title,
+                  genre: novel.genre,
+                  artStylePrompt,
+                  entities: mergedEntities.slice(0, 20),
+                })
               : buildRawTextCharacterVisualExtractionPrompt({
-                novelTitle: novel.title,
-                genre: novel.genre,
-                artStylePrompt,
-                charactersText: bible?.characters ?? "",
-                synopsis: novel.synopsis ?? "",
-                sampleChapterText: novel.chapters
-                  .slice(0, 2)
-                  .map((c) => `Chương ${c.number}: ${c.title}\n${c.content.join("\n")}`)
-                  .join("\n\n"),
-              });
+                  novelTitle: novel.title,
+                  genre: novel.genre,
+                  artStylePrompt,
+                  charactersText: [
+                    bible?.characters ?? "",
+                    ...entities.map((e) => `${e.name} (${e.role ?? ""}): ${e.currentState ?? ""}`),
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
+                  synopsis: novel.synopsis ?? "",
+                  plotOutline: bible?.plotOutline ?? "",
+                  summariesText,
+                  scannedCandidatesText: scannedText,
+                  sampleChapterText: sampledChapters
+                    .map((c) => `Chương ${c.number}: ${c.title}\n${c.content.slice(0, 6).join("\n")}`)
+                    .join("\n\n"),
+                  existingNames: existingSheets.map((s) => s.characterName),
+                });
           const controller = new AbortController();
           const rawText = await llm.generate(prompt, {
             signal: controller.signal,
-            timeoutMs: 35_000,
+            timeoutMs: 40_000,
             temperature: 0.4,
-            maxOutputTokens: 2048,
+            maxOutputTokens: 3072,
             responseMimeType: "application/json",
             taskType: "manga_char_sheet",
           });
-          const parsed = parseCharacterVisualExtractionOutput(rawText, entities);
+          const parsed = parseCharacterVisualExtractionOutput(
+            rawText,
+            mergedEntities
+          );
           if (parsed.length > 0) {
             extracted = parsed;
             extractionMode = "llm";

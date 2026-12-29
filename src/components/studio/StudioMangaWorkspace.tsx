@@ -72,6 +72,8 @@ export function StudioMangaWorkspace({
   const [savingConfig, setSavingConfig] = useState(false);
   const [testingStorage, setTestingStorage] = useState(false);
   const [extracting, setExtracting] = useState(false);
+  const [generatingCharId, setGeneratingCharId] = useState<number | null>(null);
+  const [generatingAllChars, setGeneratingAllChars] = useState(false);
   const [uploadingSheetId, setUploadingSheetId] = useState<number | null>(null);
   const [savingSheetId, setSavingSheetId] = useState<number | null>(null);
 
@@ -243,6 +245,54 @@ export function StudioMangaWorkspace({
       showNotice("Đã xóa Character Visual Sheet.");
     } catch (err) {
       showError(err instanceof Error ? err.message : "Lỗi xóa nhân vật");
+    }
+  }
+
+  async function handleGenerateCharacterPortrait(sheetId: number) {
+    setGeneratingCharId(sheetId);
+    try {
+      const data = await apiFetch<{
+        generated: boolean;
+        sheets: MangaCharacterSheet[];
+      }>("/api/admin/manga/characters/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ novelSlug, sheetId }),
+      });
+      setCharacters(data.sheets);
+      showNotice("Đã tạo ảnh tạo hình nhân vật để dùng nhất quán cho các tập Manga.");
+    } catch (err) {
+      showError(err instanceof Error ? err.message : "Tạo ảnh nhân vật lỗi");
+    } finally {
+      setGeneratingCharId(null);
+    }
+  }
+
+  async function handleGenerateAllMissingPortraits() {
+    setGeneratingAllChars(true);
+    try {
+      let remaining = characters.filter((c) => !c.referenceImageUrl).length;
+      let loops = 0;
+      while (remaining > 0 && loops < 25) {
+        loops++;
+        const data = await apiFetch<{
+          generated: boolean;
+          remainingWithoutImage: number;
+          sheets: MangaCharacterSheet[];
+        }>("/api/admin/manga/characters/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ novelSlug }),
+        });
+        setCharacters(data.sheets);
+        remaining = data.remainingWithoutImage;
+        if (!data.generated) break;
+      }
+      showNotice("Đã hoàn tất tạo ảnh tạo hình cho các nhân vật.");
+    } catch (err) {
+      showError(err instanceof Error ? err.message : "Tạo ảnh hàng loạt lỗi");
+    } finally {
+      setGeneratingAllChars(false);
     }
   }
 
@@ -608,11 +658,28 @@ export function StudioMangaWorkspace({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
+              onClick={handleGenerateAllMissingPortraits}
+              disabled={
+                generatingAllChars ||
+                characters.every((c) => Boolean(c.referenceImageUrl)) ||
+                !dbConnected
+              }
+              className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-page px-3 py-1.5 text-xs font-medium text-ink hover:bg-elevated disabled:opacity-50"
+            >
+              <ImageIcon className="h-3.5 w-3.5" />
+              <span>
+                {generatingAllChars
+                  ? "Đang vẽ tạo hình..."
+                  : `Tạo ảnh NV chưa có (${characters.filter((c) => !c.referenceImageUrl).length})`}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => handleExtractCharacters(false)}
               disabled={extracting || !dbConnected}
               className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-page px-3 py-1.5 text-xs font-medium text-ink hover:bg-elevated disabled:opacity-50"
             >
-              <span>Tạo nhanh (0-token)</span>
+              <span>Quét nhanh (0-token)</span>
             </button>
             <button
               type="button"
@@ -622,7 +689,7 @@ export function StudioMangaWorkspace({
             >
               <Sparkles className="h-3.5 w-3.5" />
               <span>
-                {extracting ? "Đang trích xuất..." : "Trích xuất từ Story Bible (AI)"}
+                {extracting ? "Đang quét toàn truyện..." : "Quét & Trích xuất toàn truyện (AI)"}
               </span>
             </button>
           </div>
@@ -710,24 +777,45 @@ export function StudioMangaWorkspace({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2 text-[11px]">
-                  <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-hairline bg-surface px-2 py-1 text-muted hover:text-ink">
-                    <Upload className="h-3 w-3" />
-                    <span>
-                      {uploadingSheetId === sheet.id
-                        ? "Đang tải lên..."
-                        : "Tải ảnh mẫu"}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      disabled={uploadingSheetId === sheet.id}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) void handleUploadReference(sheet, file);
-                      }}
-                    />
-                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleGenerateCharacterPortrait(sheet.id)}
+                      disabled={generatingCharId === sheet.id || generatingAllChars || !dbConnected}
+                      className="inline-flex items-center gap-1 rounded border border-hairline bg-surface px-2 py-1 font-medium text-ink hover:bg-elevated disabled:opacity-50"
+                    >
+                      <Sparkles
+                        className={`h-3 w-3 ${
+                          generatingCharId === sheet.id ? "animate-spin" : ""
+                        }`}
+                      />
+                      <span>
+                        {generatingCharId === sheet.id
+                          ? "Đang vẽ..."
+                          : sheet.referenceImageUrl
+                            ? "Vẽ lại tạo hình"
+                            : "Tạo ảnh tạo hình"}
+                      </span>
+                    </button>
+                    <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-hairline bg-surface px-2 py-1 text-muted hover:text-ink">
+                      <Upload className="h-3 w-3" />
+                      <span>
+                        {uploadingSheetId === sheet.id
+                          ? "Đang tải lên..."
+                          : "Tải ảnh mẫu"}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        disabled={uploadingSheetId === sheet.id}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) void handleUploadReference(sheet, file);
+                        }}
+                      />
+                    </label>
+                  </div>
 
                   <div className="flex items-center gap-1.5">
                     <button

@@ -9,10 +9,12 @@ import {
   type MediaStorageDrivers,
 } from "../src/lib/media-storage.ts";
 import {
+  buildCharacterSheetImagePrompt,
   buildCharacterVisualExtractionPrompt,
   buildFallbackCharacterVisuals,
   buildRawTextCharacterVisualExtractionPrompt,
   parseCharacterVisualExtractionOutput,
+  scanNovelCharacterCandidates,
 } from "../src/lib/manga-characters.ts";
 import {
   buildFallbackStoryboard,
@@ -23,6 +25,7 @@ import {
   buildMangaPanelImagePrompt,
   collectCharacterReferenceUrls,
   mapCameraAngleToPrompt,
+  resolvePanelCharacters,
 } from "../src/lib/manga-context.ts";
 import {
   getVisibleMangaEpisodes,
@@ -330,7 +333,7 @@ describe("manga visual context packer", () => {
 
   it("collects reference URLs only for characters in panel", () => {
     const urls = collectCharacterReferenceUrls(
-      { characterIds: ["tue-minh"] },
+      { characterIds: ["tue-minh"], visualPrompt: "scene" },
       [
         {
           id: 1,
@@ -347,6 +350,80 @@ describe("manga visual context packer", () => {
     );
     assert.deepEqual(urls, ["https://blob.vercel-storage.com/ref1.png"]);
     assert.ok(mapCameraAngleToPrompt("close_up").includes("close-up"));
+  });
+
+  it("auto-matches untagged characters from visualPrompt and bubbles", () => {
+    const sheets = [
+      {
+        id: 1,
+        novelSlug: "vox-famiglia",
+        entityId: "tue-minh",
+        characterName: "Tuệ Minh",
+        appearancePrompt: "black hair",
+        outfitPrompt: "coat",
+        referenceImageUrl: "https://blob.vercel-storage.com/ref1.png",
+        seed: null,
+        updatedAt: "2026-12-29T00:00:00Z",
+      },
+    ];
+    const matched = resolvePanelCharacters(
+      {
+        characterIds: [],
+        visualPrompt: "a tense confrontation",
+        bubblesJson: [
+          {
+            id: "b1",
+            type: "speech",
+            speaker: "Tuệ Minh",
+            text: "Dừng lại!",
+            x: 10,
+            y: 10,
+            w: 40,
+            h: 15,
+          },
+        ],
+      },
+      sheets
+    );
+    assert.equal(matched.length, 1);
+    assert.equal(matched[0].entityId, "tue-minh");
+  });
+
+  it("scans recurring Vietnamese character names across all chapters and builds portrait prompt", () => {
+    const candidates = scanNovelCharacterCandidates(
+      [
+        {
+          number: 1,
+          title: "Ch 1",
+          content: ["Hạo Nhiên bước vào sân.", "Bạch Vân đứng đợi sẵn."],
+          updatedAt: "2026-12-29T00:00:00Z",
+        },
+        {
+          number: 5,
+          title: "Ch 5",
+          content: ["Sau đó Bạch Vân quay lại nhìn Hạo Nhiên."],
+          updatedAt: "2026-12-29T00:00:00Z",
+        },
+      ],
+      ["Hạo Nhiên"]
+    );
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].name, "Bạch Vân");
+    assert.equal(candidates[0].count, 2);
+
+    const portraitPrompt = buildCharacterSheetImagePrompt({
+      sheet: {
+        characterName: "Bạch Vân",
+        appearancePrompt: "young woman, silver hair",
+        outfitPrompt: "white robe",
+      },
+      config: {
+        artStylePrompt: "monochrome seinen manga",
+        colorMode: "monochrome",
+      },
+    });
+    assert.ok(portraitPrompt.includes("Character design reference portrait"));
+    assert.ok(portraitPrompt.includes("silver hair"));
   });
 });
 

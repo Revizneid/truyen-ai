@@ -1,10 +1,185 @@
-import type { StructuredEntity } from "../types/novel.ts";
+import type { MangaCharacterSheet, MangaConfig } from "../types/manga.ts";
+import { DEFAULT_MANGA_ART_STYLE_PROMPT } from "../types/manga.ts";
+import type { Chapter, StructuredEntity } from "../types/novel.ts";
 
 export interface ExtractedCharacterVisual {
   entityId: string;
   characterName: string;
   appearancePrompt: string;
   outfitPrompt: string;
+}
+
+const VIETNAMESE_STOP_WORDS = new Set([
+  "Chương",
+  "Phần",
+  "Hồi",
+  "Quyển",
+  "Nhưng",
+  "Tuy",
+  "Nếu",
+  "Khi",
+  "Trong",
+  "Ngoài",
+  "Giữa",
+  "Dưới",
+  "Trên",
+  "Sau",
+  "Trước",
+  "Một",
+  "Hai",
+  "Ba",
+  "Bốn",
+  "Năm",
+  "Có",
+  "Không",
+  "Đó",
+  "Đây",
+  "Kia",
+  "Vậy",
+  "Rồi",
+  "Thế",
+  "Mà",
+  "Vì",
+  "Nên",
+  "Để",
+  "Cũng",
+  "Vẫn",
+  "Đã",
+  "Đang",
+  "Sẽ",
+  "Hãy",
+  "Đừng",
+  "Chẳng",
+  "Chưa",
+  "Thật",
+  "Quá",
+  "Rất",
+  "Hơn",
+  "Nhất",
+  "Mọi",
+  "Tất",
+  "Cả",
+  "Những",
+  "Các",
+  "Mỗi",
+  "Từng",
+  "Bỗng",
+  "Đột",
+  "Chợt",
+  "Vừa",
+  "Mới",
+  "Lúc",
+  "Ngày",
+  "Đêm",
+  "Sáng",
+  "Chiều",
+  "Tối",
+  "Giờ",
+  "Phút",
+  "Giây",
+  "Người",
+  "Kẻ",
+  "Tên",
+  "Gã",
+  "Hắn",
+  "Nàng",
+  "Chàng",
+  "Ông",
+  "Bà",
+  "Cô",
+  "Chú",
+  "Bác",
+  "Anh",
+  "Em",
+  "Chị",
+  "Thầy",
+  "Sư",
+  "Lão",
+]);
+
+function slugifyEntityId(name: string): string {
+  const ascii = name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `ent-${ascii || "char"}`;
+}
+
+/**
+ * 0-token scanner across ALL chapters to detect recurring Vietnamese proper names
+ * that may not yet be listed in Story Bible structuredEntities.
+ */
+export function scanNovelCharacterCandidates(
+  chapters: Chapter[],
+  excludeNames: string[] = []
+): Array<{ id: string; name: string; count: number; sampleContext: string }> {
+  const excluded = new Set(excludeNames.map((n) => n.trim().toLowerCase()));
+  const counts = new Map<string, { count: number; sampleContext: string }>();
+
+  // Match 2-3 consecutive capitalized Vietnamese words (not preceded by sentence start if possible, or recurring >= 2 times)
+  const nameRegex =
+    /\b([A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼỀỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴÝỶỸ][a-zàáâãèéêìíòóôõùúăđĩũơưạảấầẩẫậắằẳẵặẹẻẽềềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵýỷỹ]{1,14}(?:\s+[A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼỀỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴÝỶỸ][a-zàáâãèéêìíòóôõùúăđĩũơưạảấầẩẫậắằẳẵặẹẻẽềềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵýỷỹ]{1,14}){1,2})\b/g;
+
+  for (const ch of chapters) {
+    for (const para of ch.content) {
+      let match: RegExpExecArray | null;
+      nameRegex.lastIndex = 0;
+      while ((match = nameRegex.exec(para)) !== null) {
+        const candidate = match[1].trim();
+        const firstWord = candidate.split(/\s+/)[0];
+        if (VIETNAMESE_STOP_WORDS.has(firstWord)) continue;
+        if (excluded.has(candidate.toLowerCase())) continue;
+
+        const prev = counts.get(candidate);
+        if (prev) {
+          prev.count += 1;
+        } else {
+          counts.set(candidate, {
+            count: 1,
+            sampleContext: `Ch.${ch.number}: ${para.slice(0, 140)}`,
+          });
+        }
+      }
+    }
+  }
+
+  return Array.from(counts.entries())
+    .filter(([, info]) => info.count >= 2)
+    .sort((a, b) => b[1].count - a[1].count)
+    .slice(0, 20)
+    .map(([name, info]) => ({
+      id: slugifyEntityId(name),
+      name,
+      count: info.count,
+      sampleContext: info.sampleContext,
+    }));
+}
+
+export function buildCharacterSheetImagePrompt(params: {
+  sheet: Pick<
+    MangaCharacterSheet,
+    "characterName" | "appearancePrompt" | "outfitPrompt"
+  >;
+  config: Pick<MangaConfig, "artStylePrompt" | "colorMode">;
+}): string {
+  const styleBase =
+    params.config.artStylePrompt?.trim() || DEFAULT_MANGA_ART_STYLE_PROMPT;
+  const colorDirective =
+    params.config.colorMode === "monochrome"
+      ? "monochrome black and white manga character sheet, crisp black ink lineart, screentone shading, NO color"
+      : "full color webtoon character sheet, clean cel shading";
+
+  return [
+    `${styleBase}, ${colorDirective}.`,
+    `Character design reference portrait, upper body and face clearly visible, front three-quarter view, neutral plain white background, consistent proportions.`,
+    `Appearance: ${params.sheet.appearancePrompt.trim()}.`,
+    `Outfit: ${params.sheet.outfitPrompt.trim()}.`,
+    `STRICTLY clean artwork only: NO text, NO name labels, NO speech bubbles, NO watermarks.`,
+  ].join(" ");
 }
 
 export function buildCharacterVisualExtractionPrompt(params: {
@@ -43,22 +218,32 @@ export function buildRawTextCharacterVisualExtractionPrompt(params: {
   artStylePrompt: string;
   charactersText: string;
   synopsis: string;
+  plotOutline?: string;
+  summariesText?: string;
+  scannedCandidatesText?: string;
   sampleChapterText: string;
+  existingNames?: string[];
 }): string {
   return [
-    `Bạn là Art Director chuyển thể tiểu thuyết "${params.novelTitle}" (thể loại: ${params.genre}) sang Manga đen trắng.`,
+    `Bạn là Art Director chuyển thể tiểu thuyết "${params.novelTitle}" (thể loại: ${params.genre}) sang Manga.`,
     `Phong cách nét vẽ chủ đạo: ${params.artStylePrompt}`,
     ``,
-    `Truyện này chưa có danh sách nhân vật có cấu trúc. Hãy đọc thông tin bên dưới, tự xác định 3–10 nhân vật quan trọng nhất và tạo Character Visual Sheet bằng TIẾNG ANH súc tích cho từng nhân vật.`,
+    `Hãy quét TOÀN BỘ dữ liệu truyện bên dưới (hồ sơ nhân vật, tóm tắt các chương, danh sách tên riêng xuất hiện nhiều lần và trích đoạn) để xác định ĐẦY ĐỦ tất cả nhân vật có tên riêng xuất hiện trong truyện (tối đa 20 nhân vật quan trọng nhất) và tạo Character Visual Sheet bằng TIẾNG ANH súc tích cho từng nhân vật.`,
+    params.existingNames && params.existingNames.length > 0
+      ? `Các nhân vật đã có (vẫn có thể bổ sung nếu thiếu, hoặc tập trung trích xuất các nhân vật CHƯA có): ${params.existingNames.join(", ")}`
+      : "",
     `Yêu cầu cho mỗi nhân vật:`,
     `1. "entityId": slug không dấu viết thường dạng "ent-ten-nhan-vat" (ví dụ: "ent-tue-minh").`,
-    `2. "characterName": tên tiếng Việt của nhân vật.`,
-    `3. "appearancePrompt": mô tả độ tuổi, giới tính, kiểu tóc, màu tóc/sắc độ, đường nét khuôn mặt, ánh mắt, dấu ấn đặc trưng bằng TIẾNG ANH. KHÔNG đưa tên riêng tiếng Việt vào prompt.`,
+    `2. "characterName": tên tiếng Việt chính xác của nhân vật.`,
+    `3. "appearancePrompt": mô tả độ tuổi, giới tính, kiểu tóc, màu tóc/sắc độ, đường nét khuôn mặt, ánh mắt, dấu ấn đặc trưng (sẹo, kính, khuyên tai...) bằng TIẾNG ANH. KHÔNG đưa tên riêng tiếng Việt vào prompt.`,
     `4. "outfitPrompt": trang phục mặc định phù hợp bối cảnh truyện bằng TIẾNG ANH.`,
     ``,
-    params.charactersText ? `HỒ SƠ NHÂN VẬT CŨ:\n${params.charactersText.slice(0, 4000)}\n` : "",
-    params.synopsis ? `TÓM TẮT TRUYỆN:\n${params.synopsis.slice(0, 2000)}\n` : "",
-    params.sampleChapterText ? `TRÍCH ĐOẠN MỞ ĐẦU:\n${params.sampleChapterText.slice(0, 5000)}\n` : "",
+    params.charactersText ? `HỒ SƠ NHÂN VẬT:\n${params.charactersText.slice(0, 4000)}\n` : "",
+    params.synopsis ? `TÓM TẮT TRUYỆN:\n${params.synopsis.slice(0, 1500)}\n` : "",
+    params.plotOutline ? `ĐỀ CƯƠNG CỐT TRUYỆN:\n${params.plotOutline.slice(0, 2000)}\n` : "",
+    params.summariesText ? `TÓM TẮT CÁC CHƯƠNG:\n${params.summariesText.slice(0, 6000)}\n` : "",
+    params.scannedCandidatesText ? `TÊN RIÊNG QUÉT TỪ TOÀN BỘ CHƯƠNG:\n${params.scannedCandidatesText.slice(0, 3000)}\n` : "",
+    params.sampleChapterText ? `TRÍCH ĐOẠN CÁC CHƯƠNG:\n${params.sampleChapterText.slice(0, 5000)}\n` : "",
     `Trả về JSON array hợp lệ theo đúng cấu trúc sau (không thêm markdown fence hoặc giải thích):`,
     `[{"entityId":"ent-...","characterName":"...","appearancePrompt":"...","outfitPrompt":"..."}]`,
   ]
