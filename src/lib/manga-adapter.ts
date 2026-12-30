@@ -83,7 +83,7 @@ export function buildMangaStoryboardPrompt(params: {
       ? params.characterSheets
           .map(
             (c) =>
-              `- entityId: "${c.entityId}" | Tên: "${c.characterName}" | Tạo hình: ${c.appearancePrompt}`
+              `- entityId: "${c.entityId}" | Tên: "${c.characterName}" | Tạo hình: ${c.appearancePrompt} | Trang phục cố định: ${c.outfitPrompt}`
           )
           .join("\n")
       : "- (Chưa có Character Sheet — hãy mô tả nhân vật rõ ràng trong visualPrompt)";
@@ -116,7 +116,7 @@ export function buildMangaStoryboardPrompt(params: {
     ``,
     `QUY TẮC BẮT BUỘC:`,
     `1. Mỗi panel là 1 khung tranh Manga độc lập.`,
-    `2. "visualPrompt" viết bằng TIẾNG ANH chi tiết (bối cảnh, hành động, biểu cảm, ánh sáng, bố cục), TUYỆT ĐỐI KHÔNG chứa chữ, bong bóng thoại hay từ tượng thanh trong ảnh.`,
+    `2. "visualPrompt" viết bằng TIẾNG ANH chi tiết (bối cảnh, hành động, biểu cảm, ánh sáng, bố cục), TUYỆT ĐỐI KHÔNG chứa chữ, bong bóng thoại hay từ tượng thanh trong ảnh. Giữ nguyên kiểu tóc và trang phục cố định của nhân vật (không tự đổi quần áo trừ khi kịch bản chương có cảnh thay đồ).`,
     `3. "layoutType" chọn trong: "full" | "wide" | "half" | "tall" | "splash" (dùng "splash" hoặc "full" cho cảnh cao trào).`,
     `4. "cameraAngle" chọn trong: "wide_establishing" | "medium" | "close_up" | "over_the_shoulder" | "low_angle" | "high_angle" | "dutch_angle".`,
     `5. "bubbles" là mảng lời thoại/dẫn truyện/SFX bằng TIẾNG VIỆT súc tích (tối đa 1-3 bong bóng mỗi khung):`,

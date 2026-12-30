@@ -84,6 +84,9 @@ export function StudioMangaWorkspace({
 
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [previewSheet, setPreviewSheet] = useState<MangaCharacterSheet | null>(
+    null
+  );
 
   const showNotice = (msg: string) => {
     setError(null);
@@ -508,12 +511,29 @@ export function StudioMangaWorkspace({
             <span className="font-medium text-muted">Chế độ màu</span>
             <select
               value={config.colorMode}
-              onChange={(e) =>
-                setConfig((prev) => ({
-                  ...prev,
-                  colorMode: e.target.value as MangaColorMode,
-                }))
-              }
+              onChange={(e) => {
+                const nextMode = e.target.value as MangaColorMode;
+                setConfig((prev) => {
+                  const hasMonoTerms =
+                    /monochrome|black and white|screentone|halftone|sumi-e/i.test(
+                      prev.artStylePrompt
+                    );
+                  const hasColorTerms = /full[\s-]color|vibrant/i.test(
+                    prev.artStylePrompt
+                  );
+                  let nextStyle = prev.artStylePrompt;
+                  if (nextMode === "full_color" && hasMonoTerms) {
+                    nextStyle = FULL_COLOR_ART_STYLE_PRESETS[0].prompt;
+                  } else if (nextMode === "monochrome" && hasColorTerms) {
+                    nextStyle = MANGA_ART_STYLE_PRESETS[0].prompt;
+                  }
+                  return {
+                    ...prev,
+                    colorMode: nextMode,
+                    artStylePrompt: nextStyle,
+                  };
+                });
+              }}
               className="w-full rounded-md border border-hairline bg-page px-2.5 py-1.5 text-xs text-ink"
             >
               <option value="monochrome">Manga Đen Trắng (Monochrome)</option>
@@ -708,20 +728,31 @@ export function StudioMangaWorkspace({
                 key={sheet.id}
                 className="flex flex-col justify-between gap-3 rounded-md border border-hairline bg-page p-3"
               >
-                <div className="flex gap-3">
-                  <div className="flex h-24 w-20 shrink-0 flex-col items-center justify-center overflow-hidden rounded border border-hairline bg-surface text-[10px] text-muted">
-                    {sheet.referenceImageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
+                <div className="space-y-2.5">
+                  {sheet.referenceImageUrl ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewSheet(sheet)}
+                      title="Bấm để phóng to xem Character Reference Sheet"
+                      className="group relative block aspect-video w-full overflow-hidden rounded border border-hairline bg-surface cursor-zoom-in"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={sheet.referenceImageUrl}
                         alt={sheet.characterName}
-                        className="h-full w-full object-cover"
+                        className="h-full w-full object-cover transition-transform group-hover:scale-[1.02]"
                       />
-                    ) : (
-                      <span>Chưa có ảnh</span>
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-2 text-xs">
+                      <span className="absolute right-1.5 bottom-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white">
+                        Phóng to Sheet
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="flex aspect-video w-full items-center justify-center rounded border border-dashed border-hairline bg-surface text-[11px] text-muted">
+                      Chưa có ảnh Reference Sheet (16:9 Turnaround & Expressions)
+                    </div>
+                  )}
+
+                  <div className="min-w-0 space-y-2 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <input
                         type="text"
@@ -1027,6 +1058,38 @@ export function StudioMangaWorkspace({
           </div>
         )}
       </section>
+
+      {previewSheet && previewSheet.referenceImageUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setPreviewSheet(null)}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-5xl space-y-2 rounded-lg border border-hairline bg-page p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-ink">
+                Character Reference Sheet: {previewSheet.characterName} (
+                {previewSheet.entityId})
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewSheet(null)}
+                className="rounded border border-hairline px-2.5 py-1 text-muted hover:text-ink"
+              >
+                Đóng
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={previewSheet.referenceImageUrl}
+              alt={previewSheet.characterName}
+              className="max-h-[78vh] w-full rounded border border-hairline object-contain bg-surface"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -134,6 +134,7 @@ export async function POST(
         const generated = await provider.generatePanelImage({
           prompt,
           aspectRatio: panel.aspectRatio,
+          colorMode: config.colorMode,
           referenceImageUrls,
           novelSlug,
           taskType: "manga_panel",

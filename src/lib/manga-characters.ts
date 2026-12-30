@@ -1,5 +1,5 @@
 import type { MangaCharacterSheet, MangaConfig } from "../types/manga.ts";
-import { DEFAULT_MANGA_ART_STYLE_PROMPT } from "../types/manga.ts";
+import { resolveColorAndStylePrompt } from "./manga-context.ts";
 import type { Chapter, StructuredEntity } from "../types/novel.ts";
 
 export interface ExtractedCharacterVisual {
@@ -186,19 +186,20 @@ export function buildCharacterSheetImagePrompt(params: {
   >;
   config: Pick<MangaConfig, "artStylePrompt" | "colorMode">;
 }): string {
-  const styleBase =
-    params.config.artStylePrompt?.trim() || DEFAULT_MANGA_ART_STYLE_PROMPT;
-  const colorDirective =
-    params.config.colorMode === "monochrome"
-      ? "monochrome black and white manga character sheet, crisp black ink lineart, screentone shading, NO color"
-      : "full color webtoon character sheet, clean cel shading";
+  const styleAndColorLock = resolveColorAndStylePrompt(
+    params.config.artStylePrompt,
+    params.config.colorMode
+  );
 
   return [
-    `${styleBase}, ${colorDirective}.`,
-    `Character design reference portrait, head and shoulders clearly visible, front three-quarter view, fully clothed, neutral plain white background, consistent proportions.`,
-    `Appearance: ${params.sheet.appearancePrompt.trim()}.`,
-    `Outfit: ${params.sheet.outfitPrompt.trim()}.`,
-    `STRICTLY clean artwork only: NO text, NO name labels, NO speech bubbles, NO watermarks.`,
+    `${styleAndColorLock}.`,
+    `Master character design reference sheet on a clean solid light-neutral background, organized into three horizontal rows:`,
+    `Top row (Turnaround): 4 full-body views side by side at equal height (front view, left three-quarter view, side profile, back view), fully clothed in neutral standing pose.`,
+    `Middle row (Face Studies & Expressions): close-up front face and 3/4 face portrait on the left, beside a clean grid of 6 distinct facial expressions (neutral, smiling, angry, surprised, sad, focused).`,
+    `Bottom row (Wardrobe & Accessories): isolated main outfit pieces and signature accessories arranged neatly.`,
+    `Character Appearance: ${params.sheet.appearancePrompt.trim()}.`,
+    `Default Outfit & Accessories: ${params.sheet.outfitPrompt.trim()}.`,
+    `STRICTLY clean concept art only: NO text, NO name labels, NO titles, NO speech bubbles, NO watermarks.`,
   ].join(" ");
 }
 
@@ -221,8 +222,8 @@ export function buildCharacterVisualExtractionPrompt(params: {
     ``,
     `Hãy chuyển đổi danh sách nhân vật sau thành mô tả tạo hình (Visual Sheet) bằng TIẾNG ANH súc tích để dùng làm prompt vẽ Manga nhất quán.`,
     `Yêu cầu cho mỗi nhân vật:`,
-    `1. "appearancePrompt": mô tả độ tuổi, giới tính, kiểu tóc, màu tóc/sắc độ (black hair, silver hair...), đường nét khuôn mặt, ánh mắt, dấu ấn đặc trưng (sẹo, kính, khuyên tai...). KHÔNG đưa tên riêng tiếng Việt vào prompt.`,
-    `2. "outfitPrompt": trang phục mặc định phù hợp bối cảnh truyện (ví dụ: dark scholar robe, tailored black coat, tattered tunic...).`,
+    `1. "appearancePrompt": mô tả khóa cứng 25–45 từ TIẾNG ANH gồm: độ tuổi ước lượng, vóc dáng, cấu trúc mặt, màu mắt, kiểu & màu tóc, dấu ấn đặc trưng (sẹo, nốt ruồi, kính, khuyên tai...). KHÔNG đưa tên riêng tiếng Việt vào prompt.`,
+    `2. "outfitPrompt": trang phục mặc định + phụ kiện đặc trưng (chất liệu, màu sắc cụ thể: ví dụ "dark navy high-collared coat, beige knit shirt, cargo pants, brown boots, leather sling bag").`,
     ``,
     `Danh sách nhân vật:`,
     entityLines,
@@ -258,8 +259,8 @@ export function buildRawTextCharacterVisualExtractionPrompt(params: {
     `Yêu cầu cho mỗi nhân vật:`,
     `1. "entityId": slug không dấu viết thường dạng "ent-ten-nhan-vat" (ví dụ: "ent-tue-minh").`,
     `2. "characterName": tên tiếng Việt chính xác của nhân vật.`,
-    `3. "appearancePrompt": mô tả độ tuổi, giới tính, kiểu tóc, màu tóc/sắc độ, đường nét khuôn mặt, ánh mắt, dấu ấn đặc trưng (sẹo, kính, khuyên tai...) bằng TIẾNG ANH. KHÔNG đưa tên riêng tiếng Việt vào prompt.`,
-    `4. "outfitPrompt": trang phục mặc định phù hợp bối cảnh truyện bằng TIẾNG ANH.`,
+    `3. "appearancePrompt": mô tả khóa cứng 25–45 từ TIẾNG ANH gồm: độ tuổi ước lượng, vóc dáng, cấu trúc mặt, màu mắt, kiểu & màu tóc, dấu ấn đặc trưng (sẹo, kính, khuyên tai...). KHÔNG đưa tên riêng tiếng Việt vào prompt.`,
+    `4. "outfitPrompt": trang phục mặc định + phụ kiện đặc trưng (màu sắc & chất liệu cụ thể) bằng TIẾNG ANH.`,
     ``,
     params.charactersText ? `HỒ SƠ NHÂN VẬT:\n${params.charactersText.slice(0, 4000)}\n` : "",
     params.synopsis ? `TÓM TẮT TRUYỆN:\n${params.synopsis.slice(0, 1500)}\n` : "",

@@ -25,6 +25,7 @@ import {
   buildMangaPanelImagePrompt,
   collectCharacterReferenceUrls,
   mapCameraAngleToPrompt,
+  resolveColorAndStylePrompt,
   resolvePanelCharacters,
 } from "../src/lib/manga-context.ts";
 import {
@@ -325,7 +326,7 @@ describe("manga visual context packer", () => {
       ],
     });
 
-    assert.ok(prompt.includes("monochrome black and white manga panel"));
+    assert.ok(prompt.includes("monochrome black and white manga"));
     assert.ok(prompt.includes("low-angle shot"));
     assert.ok(prompt.includes("Tuệ Minh: young woman, black hair"));
     assert.ok(!prompt.includes("old man"));
@@ -423,8 +424,19 @@ describe("manga visual context packer", () => {
         colorMode: "monochrome",
       },
     });
-    assert.ok(portraitPrompt.includes("Character design reference portrait"));
+    assert.ok(portraitPrompt.includes("Master character design reference sheet"));
+    assert.ok(portraitPrompt.includes("Top row (Turnaround)"));
+    assert.ok(portraitPrompt.includes("Middle row (Face Studies & Expressions)"));
+    assert.ok(portraitPrompt.includes("Bottom row (Wardrobe & Accessories)"));
     assert.ok(portraitPrompt.includes("silver hair"));
+
+    // Verify full_color strips conflicting monochrome keywords
+    const colorResolved = resolveColorAndStylePrompt(
+      "monochrome japanese manga style, crisp black ink lineart, screentone halftone shading",
+      "full_color"
+    );
+    assert.ok(colorResolved.startsWith("full-color vibrant digital webtoon"));
+    assert.ok(!/monochrome|screentone|halftone|no color/i.test(colorResolved));
 
     const safe = sanitizePromptForFluxSafety("young girl with bloody robe");
     assert.ok(!safe.includes("young girl"));
@@ -497,7 +509,7 @@ describe("manga stage 5 export & full-color", () => {
       },
       characterSheets: [],
     });
-    assert.ok(prompt.includes("full color webtoon illustration"));
+    assert.ok(prompt.includes("full-color vibrant digital webtoon illustration"));
     assert.ok(!prompt.includes("NO color"));
   });
 });

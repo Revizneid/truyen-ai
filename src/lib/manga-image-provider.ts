@@ -6,9 +6,12 @@ import {
   type PoolCandidateKey,
 } from "./key-pool-repo.ts";
 
+import type { MangaColorMode } from "../types/manga.ts";
+
 export interface MangaImageGenInput {
   prompt: string;
   aspectRatio?: string;
+  colorMode?: MangaColorMode;
   referenceImageUrls?: string[];
   novelSlug?: string;
   taskType?: string;
@@ -404,10 +407,14 @@ export class CloudflareWorkersAiImageProvider implements MangaImageGenerator {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("8007") || msg.toLowerCase().includes("nsfw")) {
+        const colorLead =
+          input.colorMode === "full_color"
+            ? "full-color vibrant digital webtoon illustration, rich colors, cel-shaded color palette"
+            : "monochrome black and white manga, crisp black ink lineart, screentone shading, no color";
         const fallbackPrompt =
           input.taskType === "manga_char_sheet"
-            ? "monochrome japanese manga character portrait, crisp black ink lineart, screentone shading, fully clothed in traditional coat, neutral plain white background, clean artwork, no text"
-            : "monochrome japanese manga panel, crisp black ink lineart, screentone shading, dramatic atmospheric scene, fully clothed characters, clean artwork, no text";
+            ? `${colorLead}, character design reference sheet with turnaround views and facial expressions, fully clothed in traditional coat, neutral plain white background, clean artwork, no text`
+            : `${colorLead}, dramatic atmospheric scene, fully clothed characters, clean artwork, no text`;
         return await this.invokeEndpoint({
           endpoint,
           authToken,
