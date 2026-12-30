@@ -127,10 +127,14 @@ export async function POST(req: Request) {
       sheets: refreshed,
     });
   } catch (err) {
+    const status = (err as { status?: number })?.status;
     const message =
       err instanceof Error ? err.message : "Tạo ảnh nhân vật thất bại";
     console.error("POST /api/admin/manga/characters/generate failed:", err);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: message },
+      { status: status === 429 ? 429 : 500 }
+    );
   }
 }
 

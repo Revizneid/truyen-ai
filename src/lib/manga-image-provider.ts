@@ -329,9 +329,18 @@ export class CloudflareWorkersAiImageProvider implements MangaImageGenerator {
 
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
+      if (errText.includes("4006") || errText.includes("10,000 neurons")) {
+        const err = new Error(
+          "Cloudflare Workers AI đã hết hạn mức 10.000 neurons miễn phí hôm nay (reset lúc 07:00 sáng giờ Việt Nam). Bạn có thể chuyển sang Pollinations.ai, Gemini Image (có Billing), hoặc dùng ComfyUI local."
+        ) as Error & { status?: number; rawBody?: string };
+        err.status = 429;
+        err.rawBody = errText;
+        throw err;
+      }
       const err = new Error(
         `Cloudflare Workers AI ${res.status}: ${errText.slice(0, 240)}`
-      ) as Error & { rawBody?: string };
+      ) as Error & { status?: number; rawBody?: string };
+      err.status = res.status;
       err.rawBody = errText;
       throw err;
     }
