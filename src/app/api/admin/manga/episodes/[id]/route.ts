@@ -73,6 +73,7 @@ export async function PATCH(
         layoutType: MangaPanelLayoutType;
         cameraAngle: MangaCameraAngle;
         aspectRatio: string;
+        storyBeat?: string;
         visualPrompt: string;
         characterIds: string[];
         bubblesJson: MangaBubble[];

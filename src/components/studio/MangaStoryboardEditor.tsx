@@ -104,6 +104,7 @@ export function MangaStoryboardEditor({
   const [saving, setSaving] = useState(false);
   const [generatingAll, setGeneratingAll] = useState(false);
   const [generatingPanelId, setGeneratingPanelId] = useState<number | null>(null);
+  const [repromptingIdx, setRepromptingIdx] = useState<number | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [exportingPng, setExportingPng] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -252,6 +253,7 @@ export function MangaStoryboardEditor({
             layoutType: p.layoutType,
             cameraAngle: p.cameraAngle,
             aspectRatio: p.aspectRatio,
+            storyBeat: p.storyBeat ?? "",
             visualPrompt: p.visualPrompt,
             characterIds: p.characterIds,
             bubblesJson: p.bubblesJson.filter((b) => b.text.trim().length > 0),
@@ -392,6 +394,44 @@ export function MangaStoryboardEditor({
       setError(err instanceof Error ? err.message : "Xuất PNG gộp lỗi");
     } finally {
       setExportingPng(false);
+    }
+  }
+
+  async function handleRepromptFromStoryBeat(index: number) {
+    const panel = panels[index];
+    if (!panel) return;
+    if (!panel.storyBeat?.trim()) {
+      setError("Hãy nhập nội dung Mạch truyện (Story Beat) trước khi tạo lại prompt.");
+      return;
+    }
+    setRepromptingIdx(index);
+    setError(null);
+    try {
+      const dialoguePreview = panel.bubblesJson
+        .map((b) => b.text)
+        .filter(Boolean)
+        .join(" / ");
+      const data = await apiFetch<{ visualPrompt: string }>(
+        `/api/admin/manga/episodes/${initialEpisode.id}/reprompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            novelSlug,
+            storyBeat: panel.storyBeat,
+            cameraAngle: panel.cameraAngle,
+            layoutType: panel.layoutType,
+            characterIds: panel.characterIds,
+            dialoguePreview,
+          }),
+        }
+      );
+      updatePanel(index, { visualPrompt: data.visualPrompt });
+      setNotice(`Đã tạo lại Visual Prompt cho Khung #${index + 1} từ Story Beat.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không thể tạo lại prompt");
+    } finally {
+      setRepromptingIdx(null);
     }
   }
 
@@ -834,9 +874,35 @@ export function MangaStoryboardEditor({
                       )}
 
                       <label className="block space-y-1 text-[11px]">
-                        <span className="text-muted">
-                          Sửa nhanh Visual Prompt trước khi vẽ lại
-                        </span>
+                        <span className="text-muted">Mạch truyện (Story Beat)</span>
+                        <input
+                          type="text"
+                          placeholder="Tóm tắt tình tiết cảnh này..."
+                          value={panel.storyBeat ?? ""}
+                          onChange={(e) =>
+                            updatePanel(idx, { storyBeat: e.target.value })
+                          }
+                          className="w-full rounded border border-hairline bg-page px-2 py-1 text-xs text-ink"
+                        />
+                      </label>
+
+                      <div className="space-y-1 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted">
+                            Sửa nhanh Visual Prompt trước khi vẽ lại
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRepromptFromStoryBeat(idx)}
+                            disabled={repromptingIdx === idx || !dbConnected}
+                            className="inline-flex items-center gap-1 rounded border border-hairline bg-surface px-2 py-0.5 text-[10px] font-medium text-ink hover:bg-elevated disabled:opacity-50"
+                          >
+                            <Sparkles className="h-2.5 w-2.5" />
+                            <span>
+                              {repromptingIdx === idx ? "Đang tạo..." : "Từ Story Beat"}
+                            </span>
+                          </button>
+                        </div>
                         <textarea
                           rows={3}
                           value={panel.visualPrompt}
@@ -845,11 +911,27 @@ export function MangaStoryboardEditor({
                           }
                           className="w-full rounded border border-hairline bg-page p-2 font-mono text-[11px] text-ink"
                         />
-                      </label>
+                      </div>
                     </div>
                   </div>
                 ) : (
                   <>
+                    {/* Story Beat */}
+                    <label className="block space-y-1 text-[11px]">
+                      <span className="text-muted">
+                        Mạch truyện (Story Beat — tình tiết gốc của chương đang chuyển thể)
+                      </span>
+                      <input
+                        type="text"
+                        placeholder="Ví dụ: Hoàng đế đứng bên cửa sổ nhìn mưa, tay nắm chặt ngọc bội..."
+                        value={panel.storyBeat ?? ""}
+                        onChange={(e) =>
+                          updatePanel(idx, { storyBeat: e.target.value })
+                        }
+                        className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-xs text-ink"
+                      />
+                    </label>
+
                     {/* Layout & Camera */}
                     <div className="grid gap-2 sm:grid-cols-3">
                       <label className="block space-y-1 text-[11px]">
@@ -904,11 +986,25 @@ export function MangaStoryboardEditor({
                     </div>
 
                     {/* Visual Prompt */}
-                    <label className="block space-y-1 text-[11px]">
-                      <span className="text-muted">
-                        Visual Prompt (tiếng Anh — chỉ mô tả hình ảnh sạch,
-                        không chữ)
-                      </span>
+                    <div className="space-y-1 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-muted">
+                          Visual Prompt (tiếng Anh — hành động & bối cảnh, không chữ)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRepromptFromStoryBeat(idx)}
+                          disabled={repromptingIdx === idx || !dbConnected}
+                          className="inline-flex items-center gap-1 rounded border border-hairline bg-page px-2 py-0.5 text-[11px] font-medium text-ink hover:bg-elevated disabled:opacity-50"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          <span>
+                            {repromptingIdx === idx
+                              ? "Đang tạo prompt..."
+                              : "Tạo lại Prompt từ Story Beat"}
+                          </span>
+                        </button>
+                      </div>
                       <textarea
                         rows={2}
                         value={panel.visualPrompt}
@@ -917,7 +1013,7 @@ export function MangaStoryboardEditor({
                         }
                         className="w-full rounded border border-hairline bg-page p-2 font-mono text-xs text-ink"
                       />
-                    </label>
+                    </div>
 
                     {/* Character Tagging */}
                     {characterSheets.length > 0 && (

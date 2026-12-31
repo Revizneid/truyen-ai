@@ -73,11 +73,18 @@ function dimensionsForAspect(aspectRatio) {
   }
 }
 
-function buildComfyWorkflow({ prompt, aspectRatio, seed }) {
+function buildComfyWorkflow({ prompt, negativePrompt, aspectRatio, seed }) {
   if (workflowPath && fs.existsSync(workflowPath)) {
     const raw = fs.readFileSync(workflowPath, "utf8");
     const replaced = raw
       .replaceAll("{{PROMPT}}", JSON.stringify(prompt).slice(1, -1))
+      .replaceAll(
+        "{{NEGATIVE_PROMPT}}",
+        JSON.stringify(
+          negativePrompt ||
+            "text, speech bubble, watermark, signature, blurry, lowres, deformed"
+        ).slice(1, -1)
+      )
       .replaceAll("{{SEED}}", String(seed));
     return JSON.parse(replaced);
   }
@@ -114,7 +121,9 @@ function buildComfyWorkflow({ prompt, aspectRatio, seed }) {
     "7": {
       class_type: "CLIPTextEncode",
       inputs: {
-        text: "text, speech bubble, watermark, signature, blurry, lowres, deformed",
+        text:
+          negativePrompt ||
+          "text, speech bubble, watermark, signature, blurry, lowres, deformed",
         clip: ["4", 1],
       },
     },
@@ -149,6 +158,7 @@ async function runComfyPrompt(job) {
   const seed = Math.floor(Math.random() * 1_000_000_000);
   const workflow = buildComfyWorkflow({
     prompt: job.prompt,
+    negativePrompt: job.negativePrompt,
     aspectRatio: job.aspectRatio,
     seed,
   });

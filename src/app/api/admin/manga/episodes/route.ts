@@ -6,7 +6,10 @@ import { resolveCloudProviderWithPool } from "@/lib/llm-provider";
 import {
   buildFallbackStoryboard,
   buildMangaStoryboardPrompt,
+  buildNarrativeBreakdownPrompt,
   parseMangaStoryboardOutput,
+  parseNarrativeBreakdownOutput,
+  type NarrativeBeat,
 } from "@/lib/manga-adapter";
 import {
   buildDefaultMangaConfig,
@@ -137,6 +140,31 @@ export async function POST(req: Request) {
       );
 
       if (llm) {
+        // Stage 1: Narrative Scene Breakdown (Story Beats)
+        let storyBeats: NarrativeBeat[] = [];
+        try {
+          const breakdownPrompt = buildNarrativeBreakdownPrompt({
+            novelTitle: novel.title,
+            genre: novel.genre,
+            targetPanels,
+            chapters: selectedChapters,
+            blueprints: relevantBlueprints,
+          });
+          const breakdownRaw = await llm.generate(breakdownPrompt, {
+            signal: new AbortController().signal,
+            timeoutMs: 35_000,
+            temperature: 0.4,
+            maxOutputTokens: 2048,
+            responseMimeType: "application/json",
+            taskType: "manga_storyboard",
+          });
+          storyBeats = parseNarrativeBreakdownOutput(breakdownRaw);
+        } catch {
+          // Non-fatal: Stage 2 can still run directly on chapter text if breakdown fails
+          storyBeats = [];
+        }
+
+        // Stage 2: Visual Director Storyboard + Shot-by-Shot Prompts
         const prompt = buildMangaStoryboardPrompt({
           novelTitle: novel.title,
           genre: novel.genre,
@@ -145,6 +173,7 @@ export async function POST(req: Request) {
           chapters: selectedChapters,
           characterSheets,
           blueprints: relevantBlueprints,
+          storyBeats,
         });
         const controller = new AbortController();
         const rawText = await llm.generate(prompt, {

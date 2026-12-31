@@ -115,11 +115,47 @@ export function resolvePanelCharacters(
   return Array.from(selected.values());
 }
 
+function compactCharacterDescriptor(sheet: MangaCharacterSheet): string {
+  // Keep only the most distinctive visual traits (up to 16 words) without Vietnamese proper names
+  const appearance = sheet.appearancePrompt
+    .replace(/\b\d+[- ]year[- ]old\b/gi, "")
+    .split(/[,;]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 3)
+    .join(", ");
+  const outfit = sheet.outfitPrompt
+    .split(/[,;]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(", ");
+  return [appearance, outfit ? `wearing ${outfit}` : ""]
+    .filter(Boolean)
+    .join(", ");
+}
+
+export function buildNegativePromptForPanel(
+  panel: Pick<MangaPanel, "cameraAngle" | "layoutType">
+): string {
+  const base =
+    "text, speech bubble, watermark, signature, blurry, lowres, deformed, bad anatomy";
+  if (
+    panel.cameraAngle === "wide_establishing" ||
+    panel.cameraAngle === "high_angle" ||
+    panel.layoutType === "wide" ||
+    panel.layoutType === "full"
+  ) {
+    return `${base}, close-up, headshot, portrait, cropped face`;
+  }
+  return base;
+}
+
 export function buildMangaPanelImagePrompt(params: {
   panel: Pick<
     MangaPanel,
     "visualPrompt" | "cameraAngle" | "aspectRatio" | "characterIds"
-  > & { bubblesJson?: MangaPanel["bubblesJson"] };
+  > & { bubblesJson?: MangaPanel["bubblesJson"]; layoutType?: MangaPanel["layoutType"] };
   config: Pick<MangaConfig, "artStylePrompt" | "colorMode">;
   characterSheets: MangaCharacterSheet[];
 }): string {
@@ -138,33 +174,45 @@ export function buildMangaPanelImagePrompt(params: {
     Boolean(c.referenceImageUrl?.trim())
   );
 
-  const characterBlock =
+  const characterCountTag =
+    activeCharacters.length === 1
+      ? "1person"
+      : activeCharacters.length >= 2
+        ? `${activeCharacters.length}people`
+        : "";
+
+  const compactChars =
     activeCharacters.length > 0
-      ? `Characters (maintain exact face, hair, and outfit): ${activeCharacters
-          .map(
-            (c) =>
-              `[${c.characterName}: ${c.appearancePrompt}; wearing ${c.outfitPrompt}]`
-          )
-          .join(" | ")}.`
+      ? activeCharacters
+          .slice(0, 2)
+          .map((c) => compactCharacterDescriptor(c))
+          .filter(Boolean)
+          .join("; ")
       : "";
 
   const refDirective = hasRefImages
-    ? "Strictly match the attached character reference sheet(s) for facial features, hairstyle, and clothing."
+    ? "matching reference sheet"
     : "";
 
-  const negativeGuard =
-    "STRICTLY clean artwork only: NO speech bubbles, NO text, NO captions, NO sound effects, NO watermarks, NO borders.";
-
-  return [
-    `${styleAndColorLock}.`,
-    characterBlock,
-    refDirective,
-    `Framing: ${cameraDirective}, aspect ratio ${params.panel.aspectRatio || "3:4"}.`,
-    `Scene & Action: ${params.panel.visualPrompt.trim()}.`,
-    negativeGuard,
+  // Composition-First order: [Framing + Scene & Action] BEFORE [Character] BEFORE [Style]
+  // Prevents SD1.5/CLIP 77-token truncation from dropping the story scene and defaulting to portraits.
+  const sceneLead = [
+    cameraDirective,
+    characterCountTag,
+    params.panel.visualPrompt.trim(),
   ]
     .filter(Boolean)
-    .join(" ");
+    .join(", ");
+
+  return [
+    sceneLead,
+    compactChars,
+    refDirective,
+    styleAndColorLock,
+    "clean artwork, no text, no speech bubbles",
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 export function collectCharacterReferenceUrls(

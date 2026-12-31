@@ -110,6 +110,7 @@ export interface MangaPanel {
   layoutType: MangaPanelLayoutType;
   cameraAngle: MangaCameraAngle;
   aspectRatio: string;
+  storyBeat?: string;
   visualPrompt: string;
   characterIds: string[];
   imageUrl: string;

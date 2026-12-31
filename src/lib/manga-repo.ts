@@ -393,6 +393,7 @@ interface MangaPanelRow {
   layout_type: string;
   camera_angle: string;
   aspect_ratio: string;
+  story_beat?: string;
   visual_prompt: string;
   character_ids: unknown;
   image_url: string;
@@ -411,6 +412,7 @@ function mapPanelRow(row: MangaPanelRow): MangaPanel {
     layoutType: (row.layout_type || "half") as MangaPanelLayoutType,
     cameraAngle: (row.camera_angle || "medium") as MangaCameraAngle,
     aspectRatio: row.aspect_ratio || "3:4",
+    storyBeat: row.story_beat || "",
     visualPrompt: row.visual_prompt || "",
     characterIds: Array.isArray(row.character_ids)
       ? row.character_ids.map((x) => String(x))
@@ -448,7 +450,7 @@ export async function getMangaEpisodeWithPanelsDb(
 
   const panelRows = await sql<MangaPanelRow[]>`
     SELECT id, episode_id, panel_order, layout_type, camera_angle, aspect_ratio,
-           visual_prompt, character_ids, image_url, storage_provider,
+           story_beat, visual_prompt, character_ids, image_url, storage_provider,
            image_status, error_message, bubbles_json, updated_at
     FROM manga_panels
     WHERE episode_id = ${episodeId}
@@ -513,7 +515,7 @@ export async function createMangaEpisodeWithPanelsDb(input: {
       const pRows = await tx<MangaPanelRow[]>`
         INSERT INTO manga_panels (
           episode_id, panel_order, layout_type, camera_angle, aspect_ratio,
-          visual_prompt, character_ids, bubbles_json, image_status, updated_at
+          story_beat, visual_prompt, character_ids, bubbles_json, image_status, updated_at
         )
         VALUES (
           ${episode.id},
@@ -521,6 +523,7 @@ export async function createMangaEpisodeWithPanelsDb(input: {
           ${p.layoutType},
           ${p.cameraAngle},
           ${p.aspectRatio},
+          ${p.storyBeat ?? ""},
           ${p.visualPrompt},
           ${JSON.stringify(p.characterIds)}::jsonb,
           ${JSON.stringify(p.bubblesJson)}::jsonb,
@@ -528,7 +531,7 @@ export async function createMangaEpisodeWithPanelsDb(input: {
           NOW()
         )
         RETURNING id, episode_id, panel_order, layout_type, camera_angle, aspect_ratio,
-                  visual_prompt, character_ids, image_url, storage_provider,
+                  story_beat, visual_prompt, character_ids, image_url, storage_provider,
                   image_status, error_message, bubbles_json, updated_at
       `;
       insertedPanels.push(mapPanelRow(pRows[0]));
@@ -548,6 +551,7 @@ export async function saveMangaStoryboardDb(input: {
     layoutType: MangaPanelLayoutType;
     cameraAngle: MangaCameraAngle;
     aspectRatio: string;
+    storyBeat?: string;
     visualPrompt: string;
     characterIds: string[];
     bubblesJson: MangaBubble[];
@@ -612,6 +616,7 @@ export async function saveMangaStoryboardDb(input: {
               layout_type = ${p.layoutType},
               camera_angle = ${p.cameraAngle},
               aspect_ratio = ${p.aspectRatio},
+              story_beat = ${p.storyBeat ?? ""},
               visual_prompt = ${p.visualPrompt},
               character_ids = ${JSON.stringify(p.characterIds)}::jsonb,
               bubbles_json = ${JSON.stringify(p.bubblesJson)}::jsonb,
@@ -630,7 +635,7 @@ export async function saveMangaStoryboardDb(input: {
       const inserted = await tx<MangaPanelRow[]>`
         INSERT INTO manga_panels (
           episode_id, panel_order, layout_type, camera_angle, aspect_ratio,
-          visual_prompt, character_ids, bubbles_json, image_url, storage_provider,
+          story_beat, visual_prompt, character_ids, bubbles_json, image_url, storage_provider,
           image_status, updated_at
         )
         VALUES (
@@ -639,6 +644,7 @@ export async function saveMangaStoryboardDb(input: {
           ${p.layoutType},
           ${p.cameraAngle},
           ${p.aspectRatio},
+          ${p.storyBeat ?? ""},
           ${p.visualPrompt},
           ${JSON.stringify(p.characterIds)}::jsonb,
           ${JSON.stringify(p.bubblesJson)}::jsonb,
@@ -648,7 +654,7 @@ export async function saveMangaStoryboardDb(input: {
           NOW()
         )
         RETURNING id, episode_id, panel_order, layout_type, camera_angle, aspect_ratio,
-                  visual_prompt, character_ids, image_url, storage_provider,
+                  story_beat, visual_prompt, character_ids, image_url, storage_provider,
                   image_status, error_message, bubbles_json, updated_at
       `;
       resultPanels.push(mapPanelRow(inserted[0]));
@@ -768,7 +774,7 @@ export async function getPublishedMangaEpisodeWithPanelsDb(
 
   const panelRows = await sql<MangaPanelRow[]>`
     SELECT id, episode_id, panel_order, layout_type, camera_angle, aspect_ratio,
-           visual_prompt, character_ids, image_url, storage_provider,
+           story_beat, visual_prompt, character_ids, image_url, storage_provider,
            image_status, error_message, bubbles_json, updated_at
     FROM manga_panels
     WHERE episode_id = ${episode.id}
@@ -799,7 +805,7 @@ export async function claimPendingMangaPanelDb(novelSlug?: string): Promise<{
     const candidateRows = novelSlug
       ? await tx<MangaPanelRow[]>`
           SELECT p.id, p.episode_id, p.panel_order, p.layout_type, p.camera_angle, p.aspect_ratio,
-                 p.visual_prompt, p.character_ids, p.image_url, p.storage_provider,
+                 p.story_beat, p.visual_prompt, p.character_ids, p.image_url, p.storage_provider,
                  p.image_status, p.error_message, p.bubbles_json, p.updated_at
           FROM manga_panels p
           JOIN manga_episodes e ON e.id = p.episode_id
@@ -811,7 +817,7 @@ export async function claimPendingMangaPanelDb(novelSlug?: string): Promise<{
         `
       : await tx<MangaPanelRow[]>`
           SELECT p.id, p.episode_id, p.panel_order, p.layout_type, p.camera_angle, p.aspect_ratio,
-                 p.visual_prompt, p.character_ids, p.image_url, p.storage_provider,
+                 p.story_beat, p.visual_prompt, p.character_ids, p.image_url, p.storage_provider,
                  p.image_status, p.error_message, p.bubbles_json, p.updated_at
           FROM manga_panels p
           JOIN manga_episodes e ON e.id = p.episode_id
@@ -877,7 +883,7 @@ export async function getMangaPanelWithEpisodeDb(panelId: number): Promise<{
   const sql = getSql();
   const panelRows = await sql<MangaPanelRow[]>`
     SELECT id, episode_id, panel_order, layout_type, camera_angle, aspect_ratio,
-           visual_prompt, character_ids, image_url, storage_provider,
+           story_beat, visual_prompt, character_ids, image_url, storage_provider,
            image_status, error_message, bubbles_json, updated_at
     FROM manga_panels
     WHERE id = ${panelId}

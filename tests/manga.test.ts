@@ -19,10 +19,13 @@ import {
 import {
   buildFallbackStoryboard,
   buildMangaStoryboardPrompt,
+  buildNarrativeBreakdownPrompt,
   parseMangaStoryboardOutput,
+  parseNarrativeBreakdownOutput,
 } from "../src/lib/manga-adapter.ts";
 import {
   buildMangaPanelImagePrompt,
+  buildNegativePromptForPanel,
   collectCharacterReferenceUrls,
   mapCameraAngleToPrompt,
   resolveColorAndStylePrompt,
@@ -328,9 +331,44 @@ describe("manga visual context packer", () => {
 
     assert.ok(prompt.includes("monochrome black and white manga"));
     assert.ok(prompt.includes("low-angle shot"));
-    assert.ok(prompt.includes("Tuệ Minh: young woman, black hair"));
+    assert.ok(prompt.includes("young woman, black hair, wearing dark coat"));
+    assert.ok(!prompt.includes("Tuệ Minh:"));
     assert.ok(!prompt.includes("old man"));
-    assert.ok(prompt.includes("NO speech bubbles"));
+    assert.ok(prompt.includes("no speech bubbles"));
+    // Composition-First: camera & scene action must precede character & style
+    assert.ok(
+      prompt.indexOf("standing under heavy rain") < prompt.indexOf("black hair")
+    );
+    assert.ok(
+      prompt.indexOf("black hair") < prompt.indexOf("monochrome black and white")
+    );
+
+    const wideNeg = buildNegativePromptForPanel({
+      cameraAngle: "wide_establishing",
+      layoutType: "wide",
+    });
+    assert.ok(wideNeg.includes("close-up"));
+    assert.ok(wideNeg.includes("portrait"));
+
+    const breakdownPrompt = buildNarrativeBreakdownPrompt({
+      novelTitle: "Huyền Sử Gia Tộc",
+      genre: "Huyền huyễn",
+      targetPanels: 8,
+      chapters: [
+        {
+          number: 1,
+          title: "Mưa đêm",
+          content: ["Tuệ Minh bước vào từ đường."],
+          updatedAt: "2026-12-31T00:00:00Z",
+        },
+      ],
+    });
+    assert.ok(breakdownPrompt.includes("8 nhịp cảnh"));
+    const beats = parseNarrativeBreakdownOutput(
+      '[{"beatIndex":1,"storyBeat":"Tuệ Minh bước vào từ đường","location":"Từ đường","characters":["Tuệ Minh"],"emotionalTone":"tense"}]'
+    );
+    assert.equal(beats.length, 1);
+    assert.equal(beats[0].storyBeat, "Tuệ Minh bước vào từ đường");
   });
 
   it("collects reference URLs only for characters in panel", () => {

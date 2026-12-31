@@ -13,9 +13,18 @@ export interface StoryboardPanelDraft {
   layoutType: MangaPanelLayoutType;
   cameraAngle: MangaCameraAngle;
   aspectRatio: string;
+  storyBeat?: string;
   visualPrompt: string;
   characterIds: string[];
   bubblesJson: MangaBubble[];
+}
+
+export interface NarrativeBeat {
+  beatIndex: number;
+  storyBeat: string;
+  location: string;
+  characters: string[];
+  emotionalTone: string;
 }
 
 const VALID_LAYOUTS = new Set<MangaPanelLayoutType>([
@@ -68,6 +77,84 @@ export function defaultAspectRatioForLayout(layout: MangaPanelLayoutType): strin
   }
 }
 
+export function buildNarrativeBreakdownPrompt(params: {
+  novelTitle: string;
+  genre: string;
+  targetPanels: number;
+  chapters: Chapter[];
+  blueprints?: ChapterBlueprint[];
+}): string {
+  const targetPanels = Math.max(4, Math.min(36, Math.floor(params.targetPanels) || 16));
+  const chapterText = params.chapters
+    .map(
+      (ch) =>
+        `=== CHƯƠNG ${ch.number}: ${ch.title} ===\n${ch.content.join("\n\n")}`
+    )
+    .join("\n\n");
+
+  const blueprintLines =
+    params.blueprints && params.blueprints.length > 0
+      ? params.blueprints
+          .map(
+            (bp) =>
+              `Chương ${bp.chapterNumber} [${bp.chapterRole ?? "setup"}, tension=${bp.tensionScore ?? 5}/10]: ${bp.sceneBeats}`
+          )
+          .join("\n")
+      : "";
+
+  return [
+    `Bạn là Biên kịch Chuyển thể Manga cho truyện "${params.novelTitle}" (${params.genre}).`,
+    `Hãy đọc toàn bộ chương truyện dưới đây và chia thành đúng ${targetPanels} nhịp cảnh (Story Beats) nối tiếp nhau theo đúng trình tự thời gian của chương — KHÔNG bỏ sót tình tiết giữa hay cuối chương.`,
+    blueprintLines ? `\nNHỊP & BEAT SHEET:\n${blueprintLines}` : "",
+    ``,
+    `Mỗi nhịp cảnh phải trả lời rõ: Ai đang làm hành động cụ thể gì? Ở bối cảnh không gian nào? Cảm xúc/bầu không khí ra sao?`,
+    `Tránh viết chung chung kiểu "A nói chuyện với B"; hãy mô tả hành động thị giác cụ thể (ví dụ: "Lâm Phong rút kiếm chém vỡ bình ngọc trên bàn", "Hoàng đế đứng quay lưng bên cửa sổ nhìn mưa").`,
+    ``,
+    `NỘI DUNG CHƯƠNG:`,
+    chapterText.slice(0, 22000),
+    ``,
+    `Trả về JSON array hợp lệ (không markdown fence):`,
+    `[{"beatIndex":1,"storyBeat":"Tóm tắt hành động & tình tiết cụ thể bằng tiếng Việt (1-2 câu)","location":"Địa điểm & ánh sáng (tiếng Việt)","characters":["Tên NV"],"emotionalTone":"tense|calm|dramatic|mystery|action"}]`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function parseNarrativeBreakdownOutput(rawText: string): NarrativeBeat[] {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```json\s*/i, "")
+    .replace(/^```\s*/i, "")
+    .replace(/```$/i, "")
+    .trim();
+  const jsonStart = cleaned.indexOf("[");
+  const jsonEnd = cleaned.lastIndexOf("]");
+  const slice =
+    jsonStart >= 0 && jsonEnd > jsonStart
+      ? cleaned.slice(jsonStart, jsonEnd + 1)
+      : cleaned;
+  const parsed = JSON.parse(slice) as unknown;
+  if (!Array.isArray(parsed)) return [];
+  const beats: NarrativeBeat[] = [];
+  for (let i = 0; i < parsed.length; i++) {
+    const item = parsed[i];
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const storyBeat = String(rec.storyBeat ?? "").trim();
+    if (!storyBeat) continue;
+    beats.push({
+      beatIndex: beats.length + 1,
+      storyBeat,
+      location: String(rec.location ?? "").trim(),
+      characters: Array.isArray(rec.characters)
+        ? rec.characters.map((c) => String(c).trim()).filter(Boolean)
+        : [],
+      emotionalTone: String(rec.emotionalTone ?? "dramatic").trim(),
+    });
+  }
+  return beats;
+}
+
 export function buildMangaStoryboardPrompt(params: {
   novelTitle: string;
   genre: string;
@@ -76,6 +163,7 @@ export function buildMangaStoryboardPrompt(params: {
   chapters: Chapter[];
   characterSheets: MangaCharacterSheet[];
   blueprints?: ChapterBlueprint[];
+  storyBeats?: NarrativeBeat[];
 }): string {
   const targetPanels = Math.max(4, Math.min(36, Math.floor(params.targetPanels) || 16));
   const charLines =
@@ -98,6 +186,16 @@ export function buildMangaStoryboardPrompt(params: {
           .join("\n")
       : "";
 
+  const beatLines =
+    params.storyBeats && params.storyBeats.length > 0
+      ? params.storyBeats
+          .map(
+            (b) =>
+              `Beat ${b.beatIndex} [${b.location || "scene"} | ${b.characters.join(", ")} | ${b.emotionalTone}]: ${b.storyBeat}`
+          )
+          .join("\n")
+      : "";
+
   const chapterText = params.chapters
     .map(
       (ch) =>
@@ -106,28 +204,53 @@ export function buildMangaStoryboardPrompt(params: {
     .join("\n\n");
 
   return [
-    `Bạn là Đạo diễn Storyboard Manga chuyên nghiệp, chuyển thể tiểu thuyết "${params.novelTitle}" (${params.genre}) sang kịch bản phân khung Manga đen trắng.`,
+    `Bạn là Đạo diễn Hình ảnh (Visual Director) chuyển thể tiểu thuyết "${params.novelTitle}" (${params.genre}) sang kịch bản phân khung Manga.`,
     `Phong cách nét vẽ: ${params.artStylePrompt}`,
-    `Số khung tranh (panels) mục tiêu: khoảng ${targetPanels} khung (trong khoảng ${Math.max(4, targetPanels - 3)} đến ${targetPanels + 4}).`,
+    `Số khung tranh (panels) mục tiêu: khoảng ${targetPanels} khung (bám sát từng nhịp truyện từ đầu đến cuối).`,
     ``,
     `DANH SÁCH NHÂN VẬT (dùng đúng entityId trong characterIds):`,
     charLines,
     blueprintLines ? `\nNHỊP & BEAT SHEET THAM KHẢO:\n${blueprintLines}` : "",
+    beatLines ? `\nMẠCH CẢNH ĐÃ CHIA (BẮT BUỘC CHUYỂN THỂ ĐỦ TỪNG BEAT):\n${beatLines}` : "",
     ``,
-    `QUY TẮC BẮT BUỘC:`,
-    `1. Mỗi panel là 1 khung tranh Manga độc lập.`,
-    `2. "visualPrompt" viết bằng TIẾNG ANH chi tiết (bối cảnh, hành động, biểu cảm, ánh sáng, bố cục), TUYỆT ĐỐI KHÔNG chứa chữ, bong bóng thoại hay từ tượng thanh trong ảnh. Giữ nguyên kiểu tóc và trang phục cố định của nhân vật (không tự đổi quần áo trừ khi kịch bản chương có cảnh thay đồ).`,
-    `3. "layoutType" chọn trong: "full" | "wide" | "half" | "tall" | "splash" (dùng "splash" hoặc "full" cho cảnh cao trào).`,
-    `4. "cameraAngle" chọn trong: "wide_establishing" | "medium" | "close_up" | "over_the_shoulder" | "low_angle" | "high_angle" | "dutch_angle".`,
-    `5. "bubbles" là mảng lời thoại/dẫn truyện/SFX bằng TIẾNG VIỆT súc tích (tối đa 1-3 bong bóng mỗi khung):`,
-    `   - type: "speech" | "thought" | "narration" | "sfx"`,
-    `   - x, y, w, h: tọa độ phần trăm (0..100) gợi ý đặt bong bóng trên khung.`,
+    `QUY TẮC ĐẠO DIỄN HÌNH ẢNH BẮT BUỘC:`,
+    `1. "storyBeat": tóm tắt tình tiết tiếng Việt của đúng khung này (1 câu ngắn) để biên tập viên đối chiếu với truyện chữ.`,
+    `2. "sceneAction" (TIẾNG ANH, 8–16 từ): mô tả HÀNH ĐỘNG ĐỘNG & TƯƠNG TÁC VẬT THỂ/KHÔNG GIAN (ví dụ: "slamming fist onto wooden table, tea cup spilling", "walking away down rainy stone corridor"). TUYỆT ĐỐI KHÔNG viết mỗi mô tả ngoại hình nhân vật đứng im.`,
+    `3. "environment" (TIẾNG ANH, 6–12 từ): bối cảnh & ánh sáng cụ thể (ví dụ: "dimly lit imperial study, lantern shadows, rain outside window").`,
+    `4. "visualPrompt" (TIẾNG ANH, 15–25 từ): ghép súc tích từ sceneAction + environment + tư thế nhân vật. KHÔNG đưa tên riêng tiếng Việt, KHÔNG chứa chữ/bong bóng thoại/SFX.`,
+    `5. ĐA DẠNG GÓC MÁY: Không dùng quá 2 khung liên tiếp cùng cameraAngle "medium". Bắt buộc xen kẽ "wide_establishing" (mở cảnh), "over_the_shoulder" (đối thoại), "close_up" (cảm xúc/chi tiết tay/vật chứng), "low_angle" / "dutch_angle" (cao trào).`,
+    `6. "layoutType": "full" | "wide" | "half" | "tall" | "splash".`,
+    `7. "bubbles": mảng lời thoại/dẫn truyện/SFX bằng TIẾNG VIỆT súc tích (1–3 bong bóng/khung, trích hoặc cô đọng từ lời thoại thật trong chương).`,
     ``,
     `NỘI DUNG CHƯƠNG TRUYỆN CHỮ CẦN CHUYỂN THỂ:`,
-    chapterText.slice(0, 24000),
+    chapterText.slice(0, beatLines ? 14000 : 24000),
     ``,
-    `Trả về JSON array hợp lệ theo đúng cấu trúc (không thêm markdown fence hoặc giải thích):`,
-    `[{"panelOrder":1,"layoutType":"wide","cameraAngle":"wide_establishing","aspectRatio":"16:9","visualPrompt":"...","characterIds":["..."],"bubbles":[{"id":"b1","type":"narration","text":"...","speaker":"","x":8,"y":8,"w":42,"h":18,"tailDirection":"none"}]}]`,
+    `Trả về JSON array hợp lệ theo đúng cấu trúc (không markdown fence):`,
+    `[{"panelOrder":1,"layoutType":"wide","cameraAngle":"wide_establishing","aspectRatio":"16:9","storyBeat":"...","sceneAction":"...","environment":"...","visualPrompt":"...","characterIds":["..."],"bubbles":[{"id":"b1","type":"narration","text":"...","speaker":"","x":8,"y":8,"w":42,"h":18,"tailDirection":"none"}]}]`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function buildPanelPromptFromStoryBeatPrompt(params: {
+  storyBeat: string;
+  cameraAngle: MangaCameraAngle;
+  layoutType: MangaPanelLayoutType;
+  characterNames: string[];
+  dialoguePreview?: string;
+}): string {
+  return [
+    `Bạn là Đạo diễn Hình ảnh Manga. Hãy chuyển tình tiết truyện sau thành 1 visualPrompt TIẾNG ANH ngắn gọn, giàu tính điện ảnh (15–25 từ) để đưa vào model vẽ Anime/Manga.`,
+    `Tình tiết (Story Beat): ${params.storyBeat}`,
+    params.dialoguePreview ? `Lời thoại trong khung: ${params.dialoguePreview}` : "",
+    `Góc máy: ${params.cameraAngle} | Bố cục: ${params.layoutType}`,
+    params.characterNames.length > 0
+      ? `Nhân vật tham gia: ${params.characterNames.join(", ")}`
+      : "",
+    `Yêu cầu:`,
+    `- Tập trung vào HÀNH ĐỘNG, TƯ THẾ, BIỂU CẢM và BỐI CẢNH KHÔNG GIAN + ÁNH SÁNG.`,
+    `- KHÔNG đưa tên riêng tiếng Việt, KHÔNG mô tả lặp lại kiểu tóc/quần áo (hệ thống sẽ tự gắn sau), KHÔNG chứa chữ hay bong bóng thoại.`,
+    `- Chỉ trả về đúng 1 câu tiếng Anh thuần (không JSON, không dấu ngoặc kép).`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -202,8 +325,13 @@ export function parseMangaStoryboardOutput(
     const item = parsed[i];
     if (!item || typeof item !== "object") continue;
     const rec = item as Record<string, unknown>;
-    const visualPrompt = String(rec.visualPrompt ?? "").trim();
+    const sceneAction = String(rec.sceneAction ?? "").trim();
+    const environment = String(rec.environment ?? "").trim();
+    const rawVisual = String(rec.visualPrompt ?? "").trim();
+    const visualPrompt =
+      rawVisual || [sceneAction, environment].filter(Boolean).join(", ");
     if (!visualPrompt) continue;
+    const storyBeat = String(rec.storyBeat ?? "").trim();
 
     const rawLayout = String(rec.layoutType ?? "half") as MangaPanelLayoutType;
     const layoutType: MangaPanelLayoutType = VALID_LAYOUTS.has(rawLayout)
@@ -229,6 +357,7 @@ export function parseMangaStoryboardOutput(
       layoutType,
       cameraAngle,
       aspectRatio,
+      storyBeat,
       visualPrompt,
       characterIds,
       bubblesJson: normalizeBubbles(rec.bubbles ?? rec.bubblesJson, i),
@@ -273,7 +402,8 @@ export function buildFallbackStoryboard(params: {
       layoutType,
       cameraAngle,
       aspectRatio: defaultAspectRatioForLayout(layoutType),
-      visualPrompt: `dramatic manga scene adaptation, panel ${i + 1}, expressive characters in atmospheric setting`,
+      storyBeat: textPreview,
+      visualPrompt: `dramatic manga scene, characters interacting in atmospheric setting, panel ${i + 1}`,
       characterIds: defaultCharIds,
       bubblesJson: textPreview
         ? [

@@ -553,6 +553,8 @@ async function initSchemaAndSeed(): Promise<void> {
       CREATE INDEX IF NOT EXISTS manga_panels_episode_order_idx
       ON manga_panels(episode_id, panel_order)
     `;
+
+    await tx`ALTER TABLE manga_panels ADD COLUMN IF NOT EXISTS story_beat TEXT NOT NULL DEFAULT ''`;
   }).catch((error) => {
     console.warn("Manga Studio schema migration warning:", error instanceof Error ? error.message : "unknown migration error");
   });

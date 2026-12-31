@@ -3,6 +3,7 @@ import { isWorkerAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
 import {
   buildMangaPanelImagePrompt,
+  buildNegativePromptForPanel,
   collectCharacterReferenceUrls,
 } from "@/lib/manga-context";
 import { claimPendingMangaPanelDb } from "@/lib/manga-repo";
@@ -43,6 +44,7 @@ export async function POST(req: Request) {
       config: claimed.config,
       characterSheets: claimed.characterSheets,
     });
+    const negativePrompt = buildNegativePromptForPanel(claimed.panel);
     const referenceImageUrls = collectCharacterReferenceUrls(
       claimed.panel,
       claimed.characterSheets
@@ -59,6 +61,7 @@ export async function POST(req: Request) {
         aspectRatio: claimed.panel.aspectRatio,
         colorMode: claimed.config.colorMode,
         prompt,
+        negativePrompt,
         referenceImageUrls,
       },
     });
