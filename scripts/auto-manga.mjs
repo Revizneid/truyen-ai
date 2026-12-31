@@ -15,6 +15,7 @@ import fs from "node:fs";
 
 const args = process.argv.slice(2);
 const watchMode = args.includes("--watch");
+const fastMode = args.includes("--fast");
 const novelArg = args.find((a) => a.startsWith("--novel="))?.split("=")[1] || "";
 const comfyUrl = (
   args.find((a) => a.startsWith("--comfy="))?.split("=")[1] ||
@@ -30,6 +31,10 @@ const checkpointName =
   args.find((a) => a.startsWith("--checkpoint="))?.split("=")[1] ||
   process.env.COMFYUI_CHECKPOINT ||
   "sd_xl_base_1.0.safetensors";
+const stepsArg = Number(
+  args.find((a) => a.startsWith("--steps="))?.split("=")[1] ||
+  (fastMode ? 10 : 24)
+);
 const workflowPath =
   args.find((a) => a.startsWith("--workflow="))?.split("=")[1] ||
   process.env.COMFYUI_WORKFLOW_PATH ||
@@ -42,6 +47,19 @@ if (!workerToken) {
 }
 
 function dimensionsForAspect(aspectRatio) {
+  if (fastMode) {
+    switch (aspectRatio) {
+      case "16:9":
+        return { width: 512, height: 288 };
+      case "9:16":
+        return { width: 288, height: 512 };
+      case "1:1":
+        return { width: 384, height: 384 };
+      case "3:4":
+      default:
+        return { width: 384, height: 512 };
+    }
+  }
   switch (aspectRatio) {
     case "16:9":
       return { width: 1024, height: 576 };
@@ -70,7 +88,7 @@ function buildComfyWorkflow({ prompt, aspectRatio, seed }) {
       class_type: "KSampler",
       inputs: {
         seed,
-        steps: 24,
+        steps: stepsArg,
         cfg: 7,
         sampler_name: "euler",
         scheduler: "normal",
@@ -145,12 +163,15 @@ async function runComfyPrompt(job) {
   }
   const { prompt_id: promptId } = await queueRes.json();
 
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 900; i++) {
     await new Promise((r) => setTimeout(r, 2000));
     const histRes = await fetch(`${comfyUrl}/history/${encodeURIComponent(promptId)}`);
     if (!histRes.ok) continue;
     const hist = await histRes.json();
     const entry = hist[promptId];
+    if (entry?.status?.status_str === "error") {
+      throw new Error(`ComfyUI execution error: ${JSON.stringify(entry.status.messages || []).slice(0, 240)}`);
+    }
     if (!entry?.outputs) continue;
 
     for (const nodeOut of Object.values(entry.outputs)) {
@@ -198,7 +219,7 @@ async function failPanelJob(panelId, errorMessage) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({ errorMessage }),
-  }).catch(() => {});
+  }).catch(() => { });
 }
 
 async function runOnce() {

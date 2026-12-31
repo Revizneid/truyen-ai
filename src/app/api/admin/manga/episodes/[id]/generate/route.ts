@@ -66,18 +66,40 @@ export async function POST(
     }
 
     const config = configRaw ?? buildDefaultMangaConfig(novelSlug);
-    if (config.imageProvider === "comfyui-worker") {
-      return NextResponse.json(
-        {
-          error:
-            "Truyện đang cấu hình imageProvider = comfyui-worker (chưa hỗ trợ chạy trực tiếp trên cloud; hãy đổi sang gemini-image ở tab Cấu hình hoặc chờ worker Giai đoạn 5).",
-        },
-        { status: 400 }
-      );
-    }
-
     const targetPanelId =
       body.panelId !== undefined ? Number(body.panelId) : null;
+
+    if (config.imageProvider === "comfyui-worker") {
+      const toQueue = targetPanelId
+        ? episodeData.panels.filter((p) => p.id === targetPanelId)
+        : episodeData.panels.filter(
+            (p) => p.imageStatus === "failed" || p.imageStatus === "generating"
+          );
+
+      for (const p of toQueue) {
+        await updateMangaPanelImageResultDb({
+          panelId: p.id,
+          episodeId,
+          imageStatus: "pending",
+          errorMessage: "",
+        });
+      }
+      const refreshed = await getMangaEpisodeWithPanelsDb(episodeId, novelSlug);
+      const updatedEpisode = await updateMangaEpisodeStatusDb({
+        episodeId,
+        novelSlug,
+        status: "generating",
+      });
+      return NextResponse.json({
+        ok: true,
+        queuedForWorker: toQueue.length,
+        generatedCount: 0,
+        remainingPending: 0,
+        episode: updatedEpisode ?? refreshed?.episode ?? episodeData.episode,
+        panels: refreshed?.panels ?? episodeData.panels,
+      });
+    }
+
     const batchSize = Math.max(1, Math.min(3, Number(body.batchSize) || 1));
 
     const targets: MangaPanel[] = targetPanelId
