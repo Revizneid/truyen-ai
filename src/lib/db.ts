@@ -555,6 +555,8 @@ async function initSchemaAndSeed(): Promise<void> {
     `;
 
     await tx`ALTER TABLE manga_panels ADD COLUMN IF NOT EXISTS story_beat TEXT NOT NULL DEFAULT ''`;
+    await tx`ALTER TABLE manga_panels ADD COLUMN IF NOT EXISTS transition_type TEXT NOT NULL DEFAULT 'action-to-action'`;
+    await tx`ALTER TABLE manga_panels ADD COLUMN IF NOT EXISTS scene_location TEXT NOT NULL DEFAULT ''`;
   }).catch((error) => {
     console.warn("Manga Studio schema migration warning:", error instanceof Error ? error.message : "unknown migration error");
   });

@@ -10,6 +10,7 @@ import type {
   MangaCameraAngle,
   MangaEpisodeStatus,
   MangaPanelLayoutType,
+  MangaPanelTransitionType,
 } from "@/types/manga";
 
 export async function GET(
@@ -74,6 +75,8 @@ export async function PATCH(
         cameraAngle: MangaCameraAngle;
         aspectRatio: string;
         storyBeat?: string;
+        transitionType?: MangaPanelTransitionType;
+        sceneLocation?: string;
         visualPrompt: string;
         characterIds: string[];
         bubblesJson: MangaBubble[];

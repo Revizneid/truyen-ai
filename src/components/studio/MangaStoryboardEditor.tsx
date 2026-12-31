@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowUp,
@@ -21,6 +22,7 @@ import {
 } from "lucide-react";
 import { apiFetch } from "@/lib/api-fetch";
 import { exportEpisodeAsStitchedPng } from "@/lib/manga-export";
+import { lintMangaStoryboard } from "@/lib/manga-linter";
 import { MangaBubbleOverlay } from "@/components/studio/MangaBubbleOverlay";
 import type {
   MangaBubble,
@@ -33,6 +35,7 @@ import type {
   MangaEpisodeStatus,
   MangaPanel,
   MangaPanelLayoutType,
+  MangaPanelTransitionType,
 } from "@/types/manga";
 import type { Chapter } from "@/types/novel";
 
@@ -71,6 +74,17 @@ const TAIL_OPTIONS: Array<{ value: MangaBubbleTailDirection; label: string }> = 
   { value: "right", label: "Phải" },
 ];
 
+const TRANSITION_OPTIONS: Array<{
+  value: MangaPanelTransitionType;
+  label: string;
+}> = [
+  { value: "action-to-action", label: "Tiếp diễn hành động (Action-to-Action)" },
+  { value: "subject-to-subject", label: "Đổi góc nhìn cùng cảnh (Subject-to-Subject)" },
+  { value: "moment-to-moment", label: "Khoảnh khắc chậm (Moment-to-Moment)" },
+  { value: "aspect-to-aspect", label: "Lia không khí cảnh (Aspect-to-Aspect)" },
+  { value: "scene-to-scene", label: "Chuyển cảnh / Thời gian mới (Scene-to-Scene)" },
+];
+
 export function MangaStoryboardEditor({
   novelSlug,
   novelTitle,
@@ -103,6 +117,7 @@ export function MangaStoryboardEditor({
   );
   const [saving, setSaving] = useState(false);
   const [generatingAll, setGeneratingAll] = useState(false);
+  const [generatingPrompts, setGeneratingPrompts] = useState(false);
   const [generatingPanelId, setGeneratingPanelId] = useState<number | null>(null);
   const [repromptingIdx, setRepromptingIdx] = useState<number | null>(null);
   const [publishing, setPublishing] = useState(false);
@@ -254,6 +269,8 @@ export function MangaStoryboardEditor({
             cameraAngle: p.cameraAngle,
             aspectRatio: p.aspectRatio,
             storyBeat: p.storyBeat ?? "",
+            transitionType: p.transitionType ?? "action-to-action",
+            sceneLocation: p.sceneLocation ?? "",
             visualPrompt: p.visualPrompt,
             characterIds: p.characterIds,
             bubblesJson: p.bubblesJson.filter((b) => b.text.trim().length > 0),
@@ -271,7 +288,43 @@ export function MangaStoryboardEditor({
     }
   }
 
+  async function handleGeneratePromptsFromBeats() {
+    setGeneratingPrompts(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await handleSaveStoryboard();
+      const data = await apiFetch<{
+        updatedCount: number;
+        episode: MangaEpisode;
+        panels: MangaPanel[];
+      }>(`/api/admin/manga/episodes/${initialEpisode.id}/generate-prompts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ novelSlug }),
+      });
+      setEpisodeStatus(data.episode.status);
+      setPanels(data.panels);
+      setNotice(
+        `Đã tạo xong Prompt liền mạch cho ${data.updatedCount}/${data.panels.length} khung tranh! Hãy rà soát trước khi bấm Sinh ảnh.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Lỗi tạo Prompt từ Mạch truyện"
+      );
+    } finally {
+      setGeneratingPrompts(false);
+    }
+  }
+
   async function handleGenerateAllPending() {
+    const missingPrompts = panels.filter((p) => !p.visualPrompt?.trim()).length;
+    if (missingPrompts > 0) {
+      setError(
+        `Còn ${missingPrompts} khung chưa có Visual Prompt. Hãy bấm "2. Tạo Prompt Khung ảnh" để duyệt trước khi sinh ảnh.`
+      );
+      return;
+    }
     setGeneratingAll(true);
     setError(null);
     setNotice(null);
@@ -436,6 +489,10 @@ export function MangaStoryboardEditor({
   }
 
   const doneCount = panels.filter((p) => p.imageStatus === "done").length;
+  const promptReadyCount = panels.filter(
+    (p) => Boolean(p.visualPrompt?.trim())
+  ).length;
+  const lintIssues = useMemo(() => lintMangaStoryboard(panels), [panels]);
 
   return (
     <div className="mx-auto w-full max-w-7xl space-y-4 px-4 py-5 sm:px-6">
@@ -497,8 +554,24 @@ export function MangaStoryboardEditor({
 
           <button
             type="button"
+            onClick={handleGeneratePromptsFromBeats}
+            disabled={generatingPrompts || generatingAll || !dbConnected}
+            className="inline-flex items-center gap-1.5 rounded border border-hairline bg-page px-3 py-1.5 text-xs font-medium text-ink hover:bg-elevated disabled:opacity-50"
+          >
+            <Sparkles
+              className={`h-3.5 w-3.5 ${generatingPrompts ? "animate-spin" : ""}`}
+            />
+            <span>
+              {generatingPrompts
+                ? "Đang tạo Prompt..."
+                : `2. Tạo Prompt (${promptReadyCount}/${panels.length})`}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleGenerateAllPending}
-            disabled={generatingAll || !dbConnected}
+            disabled={generatingAll || generatingPrompts || !dbConnected}
             className="inline-flex items-center gap-1.5 rounded border border-hairline bg-page px-3 py-1.5 text-xs font-medium text-ink hover:bg-elevated disabled:opacity-50"
           >
             <Sparkles
@@ -507,7 +580,7 @@ export function MangaStoryboardEditor({
             <span>
               {generatingAll
                 ? `Đang vẽ (${doneCount}/${panels.length})...`
-                : "Sinh ảnh Đen trắng"}
+                : `3. Sinh ảnh (${doneCount}/${panels.length})`}
             </span>
           </button>
 
@@ -548,6 +621,65 @@ export function MangaStoryboardEditor({
             </span>
           </button>
         </div>
+      </div>
+
+      {/* 3-Gate Workflow Progress & 0-Token Continuity Linter */}
+      <div className="rounded-lg border border-hairline bg-surface/60 p-3 space-y-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`rounded px-2 py-0.5 font-medium ${
+                episodeStatus === "beats_draft"
+                  ? "bg-accent text-accent-contrast"
+                  : "border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+              }`}
+            >
+              Cửa 1: Duyệt Mạch truyện ({panels.filter((p) => p.storyBeat?.trim()).length}/{panels.length})
+            </span>
+            <span className="text-muted">→</span>
+            <span
+              className={`rounded px-2 py-0.5 font-medium ${
+                episodeStatus === "storyboard_draft"
+                  ? "bg-accent text-accent-contrast"
+                  : promptReadyCount === panels.length
+                    ? "border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    : "border border-hairline bg-page text-muted"
+              }`}
+            >
+              Cửa 2: Duyệt Prompt ({promptReadyCount}/{panels.length})
+            </span>
+            <span className="text-muted">→</span>
+            <span
+              className={`rounded px-2 py-0.5 font-medium ${
+                doneCount === panels.length && panels.length > 0
+                  ? "border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border border-hairline bg-page text-muted"
+              }`}
+            >
+              Cửa 3: Sinh ảnh ({doneCount}/{panels.length})
+            </span>
+          </div>
+          <span className="font-mono text-[11px] text-muted">
+            Trạng thái: {episodeStatus}
+          </span>
+        </div>
+
+        {lintIssues.length > 0 && (
+          <div className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+            <div className="flex items-center gap-1.5 font-semibold">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              <span>Kiểm tra Liền mạch (0-token Linter): {lintIssues.length} lưu ý</span>
+            </div>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+              {lintIssues.slice(0, 5).map((issue, i) => (
+                <li key={i}>{issue.message}</li>
+              ))}
+              {lintIssues.length > 5 && (
+                <li>...và {lintIssues.length - 5} lưu ý khác.</li>
+              )}
+            </ul>
+          </div>
+        )}
       </div>
 
       {notice && (
@@ -916,21 +1048,56 @@ export function MangaStoryboardEditor({
                   </div>
                 ) : (
                   <>
-                    {/* Story Beat */}
-                    <label className="block space-y-1 text-[11px]">
-                      <span className="text-muted">
-                        Mạch truyện (Story Beat — tình tiết gốc của chương đang chuyển thể)
-                      </span>
-                      <input
-                        type="text"
-                        placeholder="Ví dụ: Hoàng đế đứng bên cửa sổ nhìn mưa, tay nắm chặt ngọc bội..."
-                        value={panel.storyBeat ?? ""}
-                        onChange={(e) =>
-                          updatePanel(idx, { storyBeat: e.target.value })
-                        }
-                        className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-xs text-ink"
-                      />
-                    </label>
+                    {/* Story Beat & Scene Continuity */}
+                    <div className="grid gap-2 sm:grid-cols-12">
+                      <label className="block space-y-1 text-[11px] sm:col-span-6">
+                        <span className="text-muted">
+                          Mạch truyện (Story Beat — tình tiết gốc của chương)
+                        </span>
+                        <input
+                          type="text"
+                          placeholder="Ví dụ: Hoàng đế đứng bên cửa sổ nhìn mưa, tay nắm chặt ngọc bội..."
+                          value={panel.storyBeat ?? ""}
+                          onChange={(e) =>
+                            updatePanel(idx, { storyBeat: e.target.value })
+                          }
+                          className="w-full rounded border border-hairline bg-page px-2.5 py-1.5 text-xs text-ink"
+                        />
+                      </label>
+
+                      <label className="block space-y-1 text-[11px] sm:col-span-3">
+                        <span className="text-muted">Chuyển cảnh (McCloud)</span>
+                        <select
+                          value={panel.transitionType ?? "action-to-action"}
+                          onChange={(e) =>
+                            updatePanel(idx, {
+                              transitionType: e.target
+                                .value as MangaPanelTransitionType,
+                            })
+                          }
+                          className="w-full rounded border border-hairline bg-page px-2 py-1.5 text-xs text-ink"
+                        >
+                          {TRANSITION_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="block space-y-1 text-[11px] sm:col-span-3">
+                        <span className="text-muted">Bối cảnh & Ánh sáng</span>
+                        <input
+                          type="text"
+                          placeholder="Thư phòng, ánh nến vàng..."
+                          value={panel.sceneLocation ?? ""}
+                          onChange={(e) =>
+                            updatePanel(idx, { sceneLocation: e.target.value })
+                          }
+                          className="w-full rounded border border-hairline bg-page px-2 py-1.5 text-xs text-ink"
+                        />
+                      </label>
+                    </div>
 
                     {/* Layout & Camera */}
                     <div className="grid gap-2 sm:grid-cols-3">

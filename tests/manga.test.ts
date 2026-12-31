@@ -17,12 +17,16 @@ import {
   scanNovelCharacterCandidates,
 } from "../src/lib/manga-characters.ts";
 import {
+  beatsToPanelDrafts,
+  buildBatchPromptsFromApprovedBeatsPrompt,
   buildFallbackStoryboard,
   buildMangaStoryboardPrompt,
   buildNarrativeBreakdownPrompt,
+  parseBatchPromptsOutput,
   parseMangaStoryboardOutput,
   parseNarrativeBreakdownOutput,
 } from "../src/lib/manga-adapter.ts";
+import { lintMangaStoryboard } from "../src/lib/manga-linter.ts";
 import {
   buildMangaPanelImagePrompt,
   buildNegativePromptForPanel,
@@ -363,7 +367,7 @@ describe("manga visual context packer", () => {
         },
       ],
     });
-    assert.ok(breakdownPrompt.includes("8 nhịp cảnh"));
+    assert.ok(breakdownPrompt.includes("8 nhịp khung"));
     const beats = parseNarrativeBreakdownOutput(
       '[{"beatIndex":1,"storyBeat":"Tuệ Minh bước vào từ đường","location":"Từ đường","characters":["Tuệ Minh"],"emotionalTone":"tense"}]'
     );
@@ -479,6 +483,56 @@ describe("manga visual context packer", () => {
     const safe = sanitizePromptForFluxSafety("young girl with bloody robe");
     assert.ok(!safe.includes("young girl"));
     assert.ok(!safe.includes("bloody"));
+  });
+
+  it("supports 3-gate beats-first workflow and 0-token storyboard continuity linter", () => {
+    const beats = parseNarrativeBreakdownOutput(
+      JSON.stringify([
+        {
+          beatIndex: 1,
+          storyBeat: "Tuệ Minh đứng trước cổng từ đường dưới mưa.",
+          location: "Cổng từ đường ban đêm",
+          transitionType: "scene-to-scene",
+          characters: ["tue-minh"],
+          layoutType: "wide",
+          cameraAngle: "wide_establishing",
+        },
+        {
+          beatIndex: 2,
+          storyBeat: "Cô bước qua ngưỡng cửa.",
+          location: "Phòng khách",
+          transitionType: "action-to-action",
+          characters: ["tue-minh"],
+          layoutType: "half",
+          cameraAngle: "medium",
+        },
+      ]),
+      ["tue-minh"]
+    );
+    assert.equal(beats.length, 2);
+    const drafts = beatsToPanelDrafts(beats);
+    assert.equal(drafts[0].visualPrompt, "");
+    assert.equal(drafts[0].sceneLocation, "Cổng từ đường ban đêm");
+
+    const issues = lintMangaStoryboard(drafts);
+    assert.ok(issues.some((i) => i.code === "missing_visual_prompt"));
+    assert.ok(issues.some((i) => i.code === "abrupt_location_change"));
+
+    const batchPrompt = buildBatchPromptsFromApprovedBeatsPrompt({
+      novelTitle: "Huyền Sử Gia Tộc",
+      genre: "Huyền huyễn",
+      artStylePrompt: "monochrome manga",
+      panels: drafts.map((d, idx) => ({ ...d, id: idx + 10 })),
+      characterSheets: [],
+    });
+    assert.ok(batchPrompt.includes("Panel #1"));
+    assert.ok(batchPrompt.includes("Cổng từ đường ban đêm"));
+
+    const parsedBatch = parseBatchPromptsOutput(
+      '[{"id":10,"cameraAngle":"wide_establishing","layoutType":"wide","visualPrompt":"standing at rainy temple gate at night"}]'
+    );
+    assert.equal(parsedBatch.length, 1);
+    assert.equal(parsedBatch[0].id, 10);
   });
 });
 

@@ -13,11 +13,19 @@ export type MediaStorageBackend = "vercel-blob" | "cloudflare-r2";
 export type MediaStoragePreference = "auto" | MediaStorageBackend;
 
 export type MangaEpisodeStatus =
+  | "beats_draft"
   | "storyboard_draft"
   | "generating"
   | "qa_review"
   | "published"
   | "failed";
+
+export type MangaPanelTransitionType =
+  | "scene-to-scene"
+  | "action-to-action"
+  | "subject-to-subject"
+  | "moment-to-moment"
+  | "aspect-to-aspect";
 
 export type MangaPanelLayoutType =
   | "full"
@@ -111,6 +119,8 @@ export interface MangaPanel {
   cameraAngle: MangaCameraAngle;
   aspectRatio: string;
   storyBeat?: string;
+  transitionType?: MangaPanelTransitionType;
+  sceneLocation?: string;
   visualPrompt: string;
   characterIds: string[];
   imageUrl: string;

@@ -4,6 +4,8 @@ import { isDatabaseConfigured } from "@/lib/db";
 import { getFactoryOverviewFromStore } from "@/lib/factory-repo";
 import { resolveCloudProviderWithPool } from "@/lib/llm-provider";
 import {
+  beatsToPanelDrafts,
+  buildFallbackBeatsOnly,
   buildFallbackStoryboard,
   buildMangaStoryboardPrompt,
   buildNarrativeBreakdownPrompt,
@@ -59,7 +61,10 @@ export async function POST(req: Request) {
       title?: string;
       targetPanels?: number;
       useLlm?: boolean;
+      stage?: "beats_only" | "full_storyboard";
     };
+
+    const stage = body.stage ?? "beats_only";
 
     const novelSlug = body.novelSlug?.trim();
     const chapterFrom = Number(body.chapterFrom);
@@ -119,11 +124,18 @@ export async function POST(req: Request) {
       (bp) => bp.chapterNumber >= chapterFrom && bp.chapterNumber <= chapterTo
     );
 
-    let panels = buildFallbackStoryboard({
-      chapters: selectedChapters,
-      characterSheets,
-      targetPanels,
-    });
+    let panels =
+      stage === "beats_only"
+        ? buildFallbackBeatsOnly({
+            chapters: selectedChapters,
+            characterSheets,
+            targetPanels,
+          })
+        : buildFallbackStoryboard({
+            chapters: selectedChapters,
+            characterSheets,
+            targetPanels,
+          });
     let generationMode: "llm" | "fallback" = "fallback";
 
     if (body.useLlm !== false) {
@@ -140,7 +152,8 @@ export async function POST(req: Request) {
       );
 
       if (llm) {
-        // Stage 1: Narrative Scene Breakdown (Story Beats)
+        const validIds = characterSheets.map((c) => c.entityId);
+        // Gate 1: Narrative Scene Breakdown (Story Beats)
         let storyBeats: NarrativeBeat[] = [];
         try {
           const breakdownPrompt = buildNarrativeBreakdownPrompt({
@@ -148,47 +161,49 @@ export async function POST(req: Request) {
             genre: novel.genre,
             targetPanels,
             chapters: selectedChapters,
+            characterSheets,
             blueprints: relevantBlueprints,
           });
           const breakdownRaw = await llm.generate(breakdownPrompt, {
             signal: new AbortController().signal,
-            timeoutMs: 35_000,
+            timeoutMs: 40_000,
             temperature: 0.4,
-            maxOutputTokens: 2048,
+            maxOutputTokens: 4096,
             responseMimeType: "application/json",
             taskType: "manga_storyboard",
           });
-          storyBeats = parseNarrativeBreakdownOutput(breakdownRaw);
+          storyBeats = parseNarrativeBreakdownOutput(breakdownRaw, validIds);
         } catch {
-          // Non-fatal: Stage 2 can still run directly on chapter text if breakdown fails
           storyBeats = [];
         }
 
-        // Stage 2: Visual Director Storyboard + Shot-by-Shot Prompts
-        const prompt = buildMangaStoryboardPrompt({
-          novelTitle: novel.title,
-          genre: novel.genre,
-          artStylePrompt: cfg.artStylePrompt,
-          targetPanels,
-          chapters: selectedChapters,
-          characterSheets,
-          blueprints: relevantBlueprints,
-          storyBeats,
-        });
-        const controller = new AbortController();
-        const rawText = await llm.generate(prompt, {
-          signal: controller.signal,
-          timeoutMs: 50_000,
-          temperature: 0.5,
-          maxOutputTokens: 4096,
-          responseMimeType: "application/json",
-          taskType: "manga_storyboard",
-        });
-        panels = parseMangaStoryboardOutput(
-          rawText,
-          characterSheets.map((c) => c.entityId)
-        );
-        generationMode = "llm";
+        if (stage === "beats_only" && storyBeats.length > 0) {
+          panels = beatsToPanelDrafts(storyBeats);
+          generationMode = "llm";
+        } else {
+          // Stage 2: Visual Director Storyboard + Shot-by-Shot Prompts
+          const prompt = buildMangaStoryboardPrompt({
+            novelTitle: novel.title,
+            genre: novel.genre,
+            artStylePrompt: cfg.artStylePrompt,
+            targetPanels,
+            chapters: selectedChapters,
+            characterSheets,
+            blueprints: relevantBlueprints,
+            storyBeats,
+          });
+          const controller = new AbortController();
+          const rawText = await llm.generate(prompt, {
+            signal: controller.signal,
+            timeoutMs: 50_000,
+            temperature: 0.5,
+            maxOutputTokens: 4096,
+            responseMimeType: "application/json",
+            taskType: "manga_storyboard",
+          });
+          panels = parseMangaStoryboardOutput(rawText, validIds);
+          generationMode = "llm";
+        }
       }
     }
 
@@ -203,6 +218,7 @@ export async function POST(req: Request) {
       sourceChapterFrom: chapterFrom,
       sourceChapterTo: chapterTo,
       title: defaultTitle,
+      status: stage === "beats_only" ? "beats_draft" : "storyboard_draft",
       panels,
     });
 

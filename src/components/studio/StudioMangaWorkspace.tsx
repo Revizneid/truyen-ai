@@ -360,8 +360,8 @@ export function StudioMangaWorkspace({
       setEpisodes((prev) => [...prev, data.episode]);
       showNotice(
         `Đã tạo Tập ${data.episode.episodeNumber}: "${data.episode.title}" (${
-          data.mode === "llm" ? "AI Storyboard" : "Nháp 0-token"
-        }).`
+          data.mode === "llm" ? "Mạch truyện AI — Cửa 1" : "Nháp 0-token"
+        }). Hãy mở Storyboard Editor để duyệt mạch truyện trước khi tạo prompt!`
       );
     } catch (err) {
       showError(err instanceof Error ? err.message : "Chuyển thể Storyboard lỗi");
