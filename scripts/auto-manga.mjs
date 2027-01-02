@@ -237,9 +237,61 @@ async function failPanelJob(panelId, errorMessage) {
   }).catch(() => { });
 }
 
+async function submitCharacterSheetImage(sheetId, buffer) {
+  const res = await fetch(
+    `${apiBaseUrl}/api/worker/manga/characters/${sheetId}/submit`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${workerToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        imageBase64: buffer.toString("base64"),
+        mimeType: "image/png",
+      }),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`Submit character HTTP ${res.status}: ${await res.text()}`);
+  }
+  return res.json();
+}
+
+async function failCharacterSheetJob(sheetId, errorMessage) {
+  await fetch(`${apiBaseUrl}/api/worker/manga/characters/${sheetId}/fail`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${workerToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ errorMessage }),
+  }).catch(() => {});
+}
+
 async function runOnce() {
   const job = await claimNextJob();
   if (!job) return false;
+
+  if (job.jobType === "character_sheet") {
+    console.log(
+      `[auto-manga] Claimed character sheet "${job.characterName}" (${job.novelSlug}, id=${job.sheetId})`
+    );
+    try {
+      const buffer = await runComfyPrompt(job);
+      const result = await submitCharacterSheetImage(job.sheetId, buffer);
+      console.log(
+        `[auto-manga] Uploaded character sheet "${job.characterName}" -> ${result.url}`
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(
+        `[auto-manga] Failed character sheet "${job.characterName}": ${message}`
+      );
+      await failCharacterSheetJob(job.sheetId, message);
+    }
+    return true;
+  }
 
   console.log(
     `[auto-manga] Claimed panel #${job.panelOrder} (ep ${job.episodeNumber}, ${job.novelSlug}, id=${job.panelId})`

@@ -41,6 +41,8 @@ interface MangaCharacterSheetRow {
   outfit_prompt: string;
   reference_image_url: string;
   seed: number | null;
+  generation_status?: string | null;
+  error_message?: string | null;
   updated_at: Date | string;
 }
 
@@ -91,6 +93,12 @@ function mapConfigRow(row: MangaConfigRow): MangaConfig {
 }
 
 function mapCharacterRow(row: MangaCharacterSheetRow): MangaCharacterSheet {
+  const status =
+    row.generation_status === "pending" ||
+      row.generation_status === "generating" ||
+      row.generation_status === "failed"
+      ? row.generation_status
+      : "idle";
   return {
     id: Number(row.id),
     novelSlug: row.novel_slug,
@@ -100,6 +108,8 @@ function mapCharacterRow(row: MangaCharacterSheetRow): MangaCharacterSheet {
     outfitPrompt: row.outfit_prompt,
     referenceImageUrl: row.reference_image_url,
     seed: row.seed === null || row.seed === undefined ? null : Number(row.seed),
+    generationStatus: status,
+    errorMessage: row.error_message || "",
     updatedAt: toIso(row.updated_at),
   };
 }
@@ -210,7 +220,7 @@ export async function listMangaCharacterSheetsDb(
   const sql = getSql();
   const rows = await sql<MangaCharacterSheetRow[]>`
     SELECT id, novel_slug, entity_id, character_name, appearance_prompt,
-           outfit_prompt, reference_image_url, seed, updated_at
+           outfit_prompt, reference_image_url, seed, generation_status, error_message, updated_at
     FROM manga_character_sheets
     WHERE novel_slug = ${novelSlug}
     ORDER BY id ASC
@@ -333,12 +343,144 @@ export async function updateMangaCharacterSheetByIdDb(input: {
         outfit_prompt = ${input.outfitPrompt !== undefined ? input.outfitPrompt.trim() : existing.outfit_prompt},
         reference_image_url = ${input.referenceImageUrl !== undefined ? input.referenceImageUrl.trim() : existing.reference_image_url},
         seed = ${input.seed !== undefined ? input.seed : existing.seed},
+        generation_status = ${input.referenceImageUrl !== undefined ? "idle" : (existing.generation_status || "idle")},
+        error_message = ${input.referenceImageUrl !== undefined ? "" : (existing.error_message || "")},
         updated_at = NOW()
     WHERE id = ${input.id} AND novel_slug = ${input.novelSlug}
     RETURNING id, novel_slug, entity_id, character_name, appearance_prompt,
-              outfit_prompt, reference_image_url, seed, updated_at
+              outfit_prompt, reference_image_url, seed, generation_status, error_message, updated_at
   `;
   return rows[0] ? mapCharacterRow(rows[0]) : null;
+}
+
+export async function getMangaCharacterSheetByIdDb(
+  id: number
+): Promise<MangaCharacterSheet | null> {
+  if (!isDatabaseConfigured()) return null;
+  await ensureSchema();
+  const sql = getSql();
+  const rows = await sql<MangaCharacterSheetRow[]>`
+    SELECT id, novel_slug, entity_id, character_name, appearance_prompt,
+           outfit_prompt, reference_image_url, seed, generation_status, error_message, updated_at
+    FROM manga_character_sheets
+    WHERE id = ${id}
+    LIMIT 1
+  `;
+  return rows[0] ? mapCharacterRow(rows[0]) : null;
+}
+
+export async function enqueueMangaCharacterSheetDb(input: {
+  id: number;
+  novelSlug: string;
+}): Promise<MangaCharacterSheet | null> {
+  if (!isDatabaseConfigured()) {
+    throw new Error("DATABASE_URL is not configured");
+  }
+  await ensureSchema();
+  const sql = getSql();
+  const rows = await sql<MangaCharacterSheetRow[]>`
+    UPDATE manga_character_sheets
+    SET generation_status = 'pending',
+        error_message = '',
+        updated_at = NOW()
+    WHERE id = ${input.id} AND novel_slug = ${input.novelSlug}
+    RETURNING id, novel_slug, entity_id, character_name, appearance_prompt,
+              outfit_prompt, reference_image_url, seed, generation_status, error_message, updated_at
+  `;
+  return rows[0] ? mapCharacterRow(rows[0]) : null;
+}
+
+export async function enqueueAllMissingCharacterSheetsDb(
+  novelSlug: string
+): Promise<number> {
+  if (!isDatabaseConfigured()) {
+    throw new Error("DATABASE_URL is not configured");
+  }
+  await ensureSchema();
+  const sql = getSql();
+  const rows = await sql<{ id: number }[]>`
+    UPDATE manga_character_sheets
+    SET generation_status = 'pending',
+        error_message = '',
+        updated_at = NOW()
+    WHERE novel_slug = ${novelSlug}
+      AND COALESCE(TRIM(reference_image_url), '') = ''
+      AND generation_status NOT IN ('pending', 'generating')
+    RETURNING id
+  `;
+  return rows.length;
+}
+
+export async function claimPendingMangaCharacterSheetDb(novelSlug?: string): Promise<{
+  sheet: MangaCharacterSheet;
+  config: MangaConfig;
+} | null> {
+  if (!isDatabaseConfigured()) {
+    throw new Error("DATABASE_URL is not configured");
+  }
+  await ensureSchema();
+  const sql = getSql();
+
+  const claimed = await sql.begin(async (tx) => {
+    const candidateRows = novelSlug
+      ? await tx<MangaCharacterSheetRow[]>`
+          SELECT s.id, s.novel_slug, s.entity_id, s.character_name, s.appearance_prompt,
+                 s.outfit_prompt, s.reference_image_url, s.seed, s.generation_status, s.error_message, s.updated_at
+          FROM manga_character_sheets s
+          WHERE s.generation_status = 'pending'
+            AND s.novel_slug = ${novelSlug}
+          ORDER BY s.id ASC
+          LIMIT 1
+          FOR UPDATE OF s SKIP LOCKED
+        `
+      : await tx<MangaCharacterSheetRow[]>`
+          SELECT s.id, s.novel_slug, s.entity_id, s.character_name, s.appearance_prompt,
+                 s.outfit_prompt, s.reference_image_url, s.seed, s.generation_status, s.error_message, s.updated_at
+          FROM manga_character_sheets s
+          JOIN manga_configs c ON c.novel_slug = s.novel_slug
+          WHERE s.generation_status = 'pending'
+            AND c.image_provider = 'comfyui-worker'
+          ORDER BY s.id ASC
+          LIMIT 1
+          FOR UPDATE OF s SKIP LOCKED
+        `;
+
+    const row = candidateRows[0];
+    if (!row) return null;
+
+    const updated = await tx<MangaCharacterSheetRow[]>`
+      UPDATE manga_character_sheets
+      SET generation_status = 'generating',
+          error_message = '',
+          updated_at = NOW()
+      WHERE id = ${row.id}
+      RETURNING id, novel_slug, entity_id, character_name, appearance_prompt,
+                outfit_prompt, reference_image_url, seed, generation_status, error_message, updated_at
+    `;
+    return mapCharacterRow(updated[0]);
+  });
+
+  if (!claimed) return null;
+  const config =
+    (await getMangaConfigDb(claimed.novelSlug)) ??
+    buildDefaultMangaConfig(claimed.novelSlug);
+  return { sheet: claimed, config };
+}
+
+export async function failMangaCharacterSheetDb(
+  id: number,
+  errorMessage: string
+): Promise<void> {
+  if (!isDatabaseConfigured()) return;
+  await ensureSchema();
+  const sql = getSql();
+  await sql`
+    UPDATE manga_character_sheets
+    SET generation_status = 'failed',
+        error_message = ${errorMessage.slice(0, 400)},
+        updated_at = NOW()
+    WHERE id = ${id}
+  `;
 }
 
 export async function deleteMangaCharacterSheetDb(
@@ -424,7 +566,7 @@ function mapPanelRow(row: MangaPanelRow): MangaPanel {
       : [],
     imageUrl: row.image_url || "",
     storageProvider: (row.storage_provider === "vercel-blob" ||
-    row.storage_provider === "cloudflare-r2"
+      row.storage_provider === "cloudflare-r2"
       ? row.storage_provider
       : "") as MediaStorageBackend | "",
     imageStatus: (row.image_status || "pending") as MangaPanelImageStatus,

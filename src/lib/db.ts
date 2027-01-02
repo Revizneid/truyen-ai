@@ -508,9 +508,20 @@ async function initSchemaAndSeed(): Promise<void> {
         outfit_prompt TEXT NOT NULL DEFAULT '',
         reference_image_url TEXT NOT NULL DEFAULT '',
         seed INTEGER,
+        generation_status TEXT NOT NULL DEFAULT 'idle',
+        error_message TEXT NOT NULL DEFAULT '',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (novel_slug, entity_id)
       )
+    `;
+
+    await tx`
+      ALTER TABLE manga_character_sheets
+      ADD COLUMN IF NOT EXISTS generation_status TEXT NOT NULL DEFAULT 'idle'
+    `;
+    await tx`
+      ALTER TABLE manga_character_sheets
+      ADD COLUMN IF NOT EXISTS error_message TEXT NOT NULL DEFAULT ''
     `;
 
     await tx`

@@ -94,6 +94,8 @@ export interface MangaCharacterSheet {
   outfitPrompt: string;
   referenceImageUrl: string;
   seed: number | null;
+  generationStatus?: "idle" | "pending" | "generating" | "failed";
+  errorMessage?: string;
   updatedAt: string;
 }
 

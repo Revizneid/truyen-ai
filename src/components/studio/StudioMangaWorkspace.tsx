@@ -256,6 +256,7 @@ export function StudioMangaWorkspace({
     try {
       const data = await apiFetch<{
         generated: boolean;
+        queued?: boolean;
         sheets: MangaCharacterSheet[];
       }>("/api/admin/manga/characters/generate", {
         method: "POST",
@@ -263,7 +264,11 @@ export function StudioMangaWorkspace({
         body: JSON.stringify({ novelSlug, sheetId }),
       });
       setCharacters(data.sheets);
-      showNotice("Đã tạo ảnh tạo hình nhân vật để dùng nhất quán cho các tập Manga.");
+      showNotice(
+        data.queued
+          ? "Đã đưa tạo hình nhân vật vào hàng đợi ComfyUI Worker! Hãy chạy npm run auto:manga -- --watch trên máy local."
+          : "Đã tạo ảnh tạo hình nhân vật để dùng nhất quán cho các tập Manga."
+      );
     } catch (err) {
       showError(err instanceof Error ? err.message : "Tạo ảnh nhân vật lỗi");
     } finally {
@@ -276,10 +281,12 @@ export function StudioMangaWorkspace({
     try {
       let remaining = characters.filter((c) => !c.referenceImageUrl).length;
       let loops = 0;
+      let wasQueued = false;
       while (remaining > 0 && loops < 25) {
         loops++;
         const data = await apiFetch<{
           generated: boolean;
+          queued?: boolean;
           remainingWithoutImage: number;
           sheets: MangaCharacterSheet[];
         }>("/api/admin/manga/characters/generate", {
@@ -289,9 +296,17 @@ export function StudioMangaWorkspace({
         });
         setCharacters(data.sheets);
         remaining = data.remainingWithoutImage;
+        if (data.queued) {
+          wasQueued = true;
+          break;
+        }
         if (!data.generated) break;
       }
-      showNotice("Đã hoàn tất tạo ảnh tạo hình cho các nhân vật.");
+      showNotice(
+        wasQueued
+          ? "Đã đưa các nhân vật thiếu ảnh vào hàng đợi ComfyUI Worker! Hãy chạy npm run auto:manga -- --watch trên máy local."
+          : "Đã hoàn tất tạo ảnh tạo hình cho các nhân vật."
+      );
     } catch (err) {
       showError(err instanceof Error ? err.message : "Tạo ảnh hàng loạt lỗi");
     } finally {
@@ -823,11 +838,23 @@ export function StudioMangaWorkspace({
                       <span>
                         {generatingCharId === sheet.id
                           ? "Đang vẽ..."
-                          : sheet.referenceImageUrl
-                            ? "Vẽ lại tạo hình"
-                            : "Tạo ảnh tạo hình"}
+                          : sheet.generationStatus === "pending"
+                            ? "Đang chờ ComfyUI..."
+                            : sheet.generationStatus === "generating"
+                              ? "ComfyUI đang vẽ..."
+                              : sheet.referenceImageUrl
+                                ? "Vẽ lại tạo hình"
+                                : "Tạo ảnh tạo hình"}
                       </span>
                     </button>
+                    {sheet.generationStatus === "failed" && sheet.errorMessage ? (
+                      <span
+                        title={sheet.errorMessage}
+                        className="rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] font-medium text-red-500"
+                      >
+                        Lỗi worker
+                      </span>
+                    ) : null}
                     <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-hairline bg-surface px-2 py-1 text-muted hover:text-ink">
                       <Upload className="h-3 w-3" />
                       <span>

@@ -9,6 +9,8 @@ import {
 } from "@/lib/manga-image-provider";
 import {
   buildDefaultMangaConfig,
+  enqueueAllMissingCharacterSheetsDb,
+  enqueueMangaCharacterSheetDb,
   getMangaConfigDb,
   listMangaCharacterSheetsDb,
   updateMangaCharacterSheetByIdDb,
@@ -45,13 +47,31 @@ export async function POST(req: Request) {
     const config = configRaw ?? buildDefaultMangaConfig(novelSlug);
 
     if (config.imageProvider === "comfyui-worker") {
-      return NextResponse.json(
-        {
-          error:
-            "Đang cấu hình comfyui-worker; hãy chọn Cloudflare Workers AI, Gemini Image hoặc Pollinations để tạo ảnh tạo hình trên cloud.",
-        },
-        { status: 400 }
-      );
+      if (body.sheetId) {
+        const target = sheets.find((s) => s.id === Number(body.sheetId));
+        if (!target) {
+          return NextResponse.json(
+            { error: "Không tìm thấy nhân vật" },
+            { status: 404 }
+          );
+        }
+        await enqueueMangaCharacterSheetDb({ id: target.id, novelSlug });
+      } else {
+        await enqueueAllMissingCharacterSheetsDb(novelSlug);
+      }
+
+      const refreshed = await listMangaCharacterSheetsDb(novelSlug);
+      const remainingWithoutImage = refreshed.filter(
+        (s) => !s.referenceImageUrl
+      ).length;
+
+      return NextResponse.json({
+        ok: true,
+        generated: false,
+        queued: true,
+        remainingWithoutImage,
+        sheets: refreshed,
+      });
     }
 
     const targetSheet = body.sheetId
