@@ -16,6 +16,10 @@ import fs from "node:fs";
 const args = process.argv.slice(2);
 const watchMode = args.includes("--watch");
 const fastMode = args.includes("--fast");
+const noIpAdapter = args.includes("--no-ipadapter");
+const ipAdapterWeight = Number(
+  args.find((a) => a.startsWith("--ipadapter-weight="))?.split("=")[1] || 0.65
+);
 const novelArg = args.find((a) => a.startsWith("--novel="))?.split("=")[1] || "";
 const comfyUrl = (
   args.find((a) => a.startsWith("--comfy="))?.split("=")[1] ||
@@ -73,7 +77,13 @@ function dimensionsForAspect(aspectRatio) {
   }
 }
 
-function buildComfyWorkflow({ prompt, negativePrompt, aspectRatio, seed }) {
+function buildComfyWorkflow({
+  prompt,
+  negativePrompt,
+  aspectRatio,
+  seed,
+  referenceFilenames = [],
+}) {
   const defaultNegative =
     "lowres, bad anatomy, bad hands, missing fingers, extra digit, fewer digits, worst quality, low quality, jpeg artifacts, deformed face, ugly, duplicate, text, speech bubble, dialogue box, watermark, signature, blurry";
 
@@ -90,7 +100,8 @@ function buildComfyWorkflow({ prompt, negativePrompt, aspectRatio, seed }) {
   }
 
   const { width, height } = dimensionsForAspect(aspectRatio);
-  return {
+  const useIpAdapter = referenceFilenames.length > 0 && !noIpAdapter;
+  const workflow = {
     "3": {
       class_type: "KSampler",
       inputs: {
@@ -100,7 +111,7 @@ function buildComfyWorkflow({ prompt, negativePrompt, aspectRatio, seed }) {
         sampler_name: "euler_ancestral",
         scheduler: "karras",
         denoise: 1,
-        model: ["4", 0],
+        model: useIpAdapter ? ["15", 0] : ["4", 0],
         positive: ["6", 0],
         negative: ["7", 0],
         latent_image: ["5", 0],
@@ -141,6 +152,88 @@ function buildComfyWorkflow({ prompt, negativePrompt, aspectRatio, seed }) {
       inputs: { filename_prefix: "mocvan_manga", images: ["8", 0] },
     },
   };
+
+  if (useIpAdapter) {
+    workflow["11"] = {
+      class_type: "IPAdapterUnifiedLoader",
+      inputs: {
+        model: ["4", 0],
+        preset: "PLUS (high strength)",
+      },
+    };
+    workflow["12"] = {
+      class_type: "LoadImage",
+      inputs: {
+        image: referenceFilenames[0],
+      },
+    };
+
+    let imageNodeRef = ["12", 0];
+    if (referenceFilenames.length >= 2) {
+      workflow["13"] = {
+        class_type: "LoadImage",
+        inputs: {
+          image: referenceFilenames[1],
+        },
+      };
+      workflow["14"] = {
+        class_type: "ImageBatch",
+        inputs: {
+          image1: ["12", 0],
+          image2: ["13", 0],
+        },
+      };
+      imageNodeRef = ["14", 0];
+    }
+
+    workflow["15"] = {
+      class_type: "IPAdapterAdvanced",
+      inputs: {
+        model: ["11", 0],
+        ipadapter: ["11", 1],
+        image: imageNodeRef,
+        weight: ipAdapterWeight,
+        weight_type: "linear",
+        combine_embeds: referenceFilenames.length >= 2 ? "average" : "concat",
+        start_at: 0.0,
+        end_at: 0.85,
+        embeds_scaling: "V only",
+      },
+    };
+  }
+
+  return workflow;
+}
+
+async function uploadReferenceImagesToComfy(urls) {
+  if (!Array.isArray(urls) || urls.length === 0 || noIpAdapter) return [];
+  const uploaded = [];
+  for (const url of urls.slice(0, 2)) {
+    try {
+      const imgRes = await fetch(url);
+      if (!imgRes.ok) continue;
+      const contentType = imgRes.headers.get("content-type") || "image/png";
+      const ext = contentType.includes("jpeg") || contentType.includes("jpg") ? "jpg" : "png";
+      const blob = new Blob([await imgRes.arrayBuffer()], { type: contentType });
+      const form = new FormData();
+      form.append("image", blob, `mocvan_ref_${Date.now()}_${uploaded.length}.${ext}`);
+      form.append("overwrite", "true");
+
+      const upRes = await fetch(`${comfyUrl}/upload/image`, {
+        method: "POST",
+        body: form,
+      });
+      if (!upRes.ok) continue;
+      const data = await upRes.json();
+      if (data?.name) uploaded.push(data.name);
+    } catch (err) {
+      console.warn(
+        `[auto-manga] Skip reference image upload (${url}):`,
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+  return uploaded;
 }
 
 async function claimNextJob() {
@@ -161,11 +254,21 @@ async function claimNextJob() {
 
 async function runComfyPrompt(job) {
   const seed = Math.floor(Math.random() * 1_000_000_000);
+  const referenceFilenames =
+    job.jobType === "character_sheet"
+      ? []
+      : await uploadReferenceImagesToComfy(job.referenceImageUrls || []);
+  if (referenceFilenames.length > 0) {
+    console.log(
+      `[auto-manga] Using IP-Adapter (${referenceFilenames.length} ref, weight=${ipAdapterWeight})`
+    );
+  }
   const workflow = buildComfyWorkflow({
     prompt: job.prompt,
     negativePrompt: job.negativePrompt,
     aspectRatio: job.aspectRatio,
     seed,
+    referenceFilenames,
   });
 
   const queueRes = await fetch(`${comfyUrl}/prompt`, {
