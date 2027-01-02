@@ -1,5 +1,4 @@
 import type { MangaCharacterSheet, MangaConfig } from "../types/manga.ts";
-import { resolveColorAndStylePrompt } from "./manga-context.ts";
 import type { Chapter, StructuredEntity } from "../types/novel.ts";
 
 export interface ExtractedCharacterVisual {
@@ -186,21 +185,66 @@ export function buildCharacterSheetImagePrompt(params: {
   >;
   config: Pick<MangaConfig, "artStylePrompt" | "colorMode">;
 }): string {
-  const styleAndColorLock = resolveColorAndStylePrompt(
-    params.config.artStylePrompt,
-    params.config.colorMode
-  );
+  const rawStyle = params.config.artStylePrompt?.trim();
+  const colorTags =
+    params.config.colorMode === "full_color"
+      ? "full color, cel shading, vibrant anime illustration"
+      : "monochrome, greyscale, black and white manga, crisp ink lineart, screentone";
+  const styleTags = rawStyle
+    ? `${colorTags}, ${rawStyle.replace(/\bNO color\b/gi, "").trim()}`
+    : colorTags;
 
+  const appearance = params.sheet.appearancePrompt.trim();
+  const outfit = params.sheet.outfitPrompt.trim();
+
+  // Keep total prompt <= ~70 tokens so SD1.5/AnythingV5 CLIP never truncates appearance/outfit.
   return [
-    `masterpiece, best quality, official character design reference sheet, ${styleAndColorLock}.`,
-    `Clean solid pure white background (#ffffff) with generous spacing, organized into 3 crisp, large, distortion-free views:`,
-    `Left & Center: 2 full-body turnaround views side by side at equal height (front view and three-quarter side view) in a neutral standing pose showing full silhouette and proportions.`,
-    `Right: 1 large close-up upper-body and face portrait study showing sharp facial features, clear eyes, hairstyle, and natural expression.`,
-    `Character Appearance: ${params.sheet.appearancePrompt.trim()}.`,
-    `Default Outfit & Accessories: ${params.sheet.outfitPrompt.trim()}.`,
-    `Consistent face, proportions, and outfit across all 3 views, crisp clean linework, sharp focus.`,
-    `STRICTLY clean concept art only: NO text, NO name labels, NO titles, NO grid lines, NO speech bubbles, NO watermarks.`,
-  ].join(" ");
+    "masterpiece, best quality, absurdres, character sheet, reference sheet, model sheet",
+    appearance,
+    outfit ? `wearing ${outfit}` : "",
+    "multiple views, turnaround, full body, front view, side view, upper body portrait, standing",
+    "simple background, plain white background, clean lineart, flat shading",
+    styleTags,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+export function buildCharacterSheetNegativePrompt(
+  colorMode: MangaConfig["colorMode"]
+): string {
+  const base = [
+    "lowres",
+    "bad anatomy",
+    "bad hands",
+    "missing fingers",
+    "extra digit",
+    "fewer digits",
+    "cropped",
+    "worst quality",
+    "low quality",
+    "normal quality",
+    "jpeg artifacts",
+    "signature",
+    "watermark",
+    "username",
+    "blurry",
+    "text",
+    "artist name",
+    "speech bubble",
+    "complex background",
+    "scenery",
+    "gradient background",
+    "shadow on background",
+    "multiple characters",
+    "3d",
+    "realistic",
+    "photorealistic",
+  ];
+  if (colorMode === "monochrome") {
+    base.push("color", "colorful", "chromatic");
+  }
+  return base.join(", ");
 }
 
 export function buildCharacterVisualExtractionPrompt(params: {
@@ -220,10 +264,10 @@ export function buildCharacterVisualExtractionPrompt(params: {
     `Bạn là Art Director chuyển thể tiểu thuyết "${params.novelTitle}" (thể loại: ${params.genre}) sang Manga đen trắng.`,
     `Phong cách nét vẽ chủ đạo: ${params.artStylePrompt}`,
     ``,
-    `Hãy chuyển đổi danh sách nhân vật sau thành mô tả tạo hình (Visual Sheet) bằng TIẾNG ANH súc tích để dùng làm prompt vẽ Manga nhất quán.`,
+    `Hãy chuyển đổi danh sách nhân vật sau thành mô tả tạo hình (Visual Sheet) bằng TIẾNG ANH dạng tag ngắn gọn (chuẩn Danbooru/SD1.5/Flux) để sinh ảnh nhất quán.`,
     `Yêu cầu cho mỗi nhân vật:`,
-    `1. "appearancePrompt": mô tả khóa cứng 25–45 từ TIẾNG ANH gồm: độ tuổi ước lượng, vóc dáng, cấu trúc mặt, màu mắt, kiểu & màu tóc, dấu ấn đặc trưng (sẹo, nốt ruồi, kính, khuyên tai...). KHÔNG đưa tên riêng tiếng Việt vào prompt.`,
-    `2. "outfitPrompt": trang phục mặc định + phụ kiện đặc trưng (chất liệu, màu sắc cụ thể: ví dụ "dark navy high-collared coat, beige knit shirt, cargo pants, brown boots, leather sling bag").`,
+    `1. "appearancePrompt": 12–22 từ TIẾNG ANH dạng tag phân tách bằng dấu phẩy, BẮT ĐẦU bằng "1girl, solo" hoặc "1boy, solo", tiếp theo là độ tuổi/vóc dáng, màu & kiểu tóc, màu mắt, dấu ấn đặc trưng (ví dụ: "1girl, solo, young woman, slender, long straight black hair, sharp dark eyes, beauty mark under eye"). KHÔNG viết câu văn dài, KHÔNG đưa tên riêng tiếng Việt.`,
+    `2. "outfitPrompt": 8–16 từ TIẾNG ANH dạng tag trang phục + phụ kiện cụ thể (ví dụ: "dark navy high-collared coat, beige knit shirt, cargo pants, brown boots").`,
     ``,
     `Danh sách nhân vật:`,
     entityLines,
@@ -259,8 +303,8 @@ export function buildRawTextCharacterVisualExtractionPrompt(params: {
     `Yêu cầu cho mỗi nhân vật:`,
     `1. "entityId": slug không dấu viết thường dạng "ent-ten-nhan-vat" (ví dụ: "ent-tue-minh").`,
     `2. "characterName": tên tiếng Việt chính xác của nhân vật.`,
-    `3. "appearancePrompt": mô tả khóa cứng 25–45 từ TIẾNG ANH gồm: độ tuổi ước lượng, vóc dáng, cấu trúc mặt, màu mắt, kiểu & màu tóc, dấu ấn đặc trưng (sẹo, kính, khuyên tai...). KHÔNG đưa tên riêng tiếng Việt vào prompt.`,
-    `4. "outfitPrompt": trang phục mặc định + phụ kiện đặc trưng (màu sắc & chất liệu cụ thể) bằng TIẾNG ANH.`,
+    `3. "appearancePrompt": 12–22 từ TIẾNG ANH dạng tag phân tách bằng dấu phẩy, BẮT ĐẦU bằng "1girl, solo" hoặc "1boy, solo", tiếp theo là độ tuổi/vóc dáng, kiểu & màu tóc, màu mắt, dấu ấn đặc trưng (sẹo, kính, khuyên tai...). KHÔNG viết câu văn dài, KHÔNG đưa tên riêng tiếng Việt.`,
+    `4. "outfitPrompt": 8–16 từ TIẾNG ANH dạng tag trang phục mặc định + phụ kiện đặc trưng (màu sắc & chất liệu cụ thể).`,
     ``,
     params.charactersText ? `HỒ SƠ NHÂN VẬT:\n${params.charactersText.slice(0, 4000)}\n` : "",
     params.synopsis ? `TÓM TẮT TRUYỆN:\n${params.synopsis.slice(0, 1500)}\n` : "",

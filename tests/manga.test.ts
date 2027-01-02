@@ -10,6 +10,7 @@ import {
 } from "../src/lib/media-storage.ts";
 import {
   buildCharacterSheetImagePrompt,
+  buildCharacterSheetNegativePrompt,
   buildCharacterVisualExtractionPrompt,
   buildFallbackCharacterVisuals,
   buildRawTextCharacterVisualExtractionPrompt,
@@ -460,7 +461,7 @@ describe("manga visual context packer", () => {
     const portraitPrompt = buildCharacterSheetImagePrompt({
       sheet: {
         characterName: "Bạch Vân",
-        appearancePrompt: "young woman, silver hair",
+        appearancePrompt: "1girl, solo, young woman, silver hair",
         outfitPrompt: "white robe",
       },
       config: {
@@ -468,11 +469,20 @@ describe("manga visual context packer", () => {
         colorMode: "monochrome",
       },
     });
-    assert.ok(portraitPrompt.includes("official character design reference sheet"));
-    assert.ok(portraitPrompt.includes("2 full-body turnaround views"));
-    assert.ok(portraitPrompt.includes("1 large close-up upper-body and face portrait study"));
-    assert.ok(portraitPrompt.includes("NO grid lines"));
+    assert.ok(portraitPrompt.includes("character sheet, reference sheet, model sheet"));
+    assert.ok(portraitPrompt.includes("multiple views, turnaround"));
+    assert.ok(portraitPrompt.includes("plain white background"));
     assert.ok(portraitPrompt.includes("silver hair"));
+    assert.ok(!portraitPrompt.includes("NO color"));
+    assert.ok(
+      portraitPrompt.indexOf("silver hair") <
+        portraitPrompt.indexOf("plain white background")
+    );
+
+    const monoCharNeg = buildCharacterSheetNegativePrompt("monochrome");
+    assert.ok(monoCharNeg.includes("complex background"));
+    assert.ok(monoCharNeg.includes("photorealistic"));
+    assert.ok(monoCharNeg.includes("color"));
 
     // Verify full_color strips conflicting monochrome keywords
     const colorResolved = resolveColorAndStylePrompt(

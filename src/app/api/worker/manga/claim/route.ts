@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { isWorkerAuthenticated } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/lib/db";
-import { buildCharacterSheetImagePrompt } from "@/lib/manga-characters";
+import {
+  buildCharacterSheetImagePrompt,
+  buildCharacterSheetNegativePrompt,
+} from "@/lib/manga-characters";
 import {
   buildMangaPanelImagePrompt,
   buildNegativePromptForPanel,
@@ -55,8 +58,9 @@ export async function POST(req: Request) {
           aspectRatio: "16:9",
           colorMode: claimedChar.config.colorMode,
           prompt,
-          negativePrompt:
-            "lowres, bad anatomy, bad hands, missing fingers, extra digit, fewer digits, worst quality, low quality, jpeg artifacts, deformed face, ugly, duplicate, text, name label, title, grid lines, speech bubble, watermark, signature, blurry",
+          negativePrompt: buildCharacterSheetNegativePrompt(
+            claimedChar.config.colorMode
+          ),
         },
       });
     }

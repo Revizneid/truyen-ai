@@ -50,7 +50,11 @@ if (!workerToken) {
   process.exit(1);
 }
 
-function dimensionsForAspect(aspectRatio) {
+function dimensionsForAspect(aspectRatio, jobType = "panel") {
+  if (jobType === "character_sheet") {
+    // Multi-view turnarounds need wider horizontal canvas so faces are not squished
+    return fastMode ? { width: 768, height: 512 } : { width: 960, height: 544 };
+  }
   if (fastMode) {
     switch (aspectRatio) {
       case "16:9":
@@ -83,6 +87,7 @@ function buildComfyWorkflow({
   aspectRatio,
   seed,
   referenceFilenames = [],
+  jobType = "panel",
 }) {
   const defaultNegative =
     "lowres, bad anatomy, bad hands, missing fingers, extra digit, fewer digits, worst quality, low quality, jpeg artifacts, deformed face, ugly, duplicate, text, speech bubble, dialogue box, watermark, signature, blurry";
@@ -99,7 +104,7 @@ function buildComfyWorkflow({
     return JSON.parse(replaced);
   }
 
-  const { width, height } = dimensionsForAspect(aspectRatio);
+  const { width, height } = dimensionsForAspect(aspectRatio, jobType);
   const useIpAdapter = referenceFilenames.length > 0 && !noIpAdapter;
   const workflow = {
     "3": {
@@ -269,6 +274,7 @@ async function runComfyPrompt(job) {
     aspectRatio: job.aspectRatio,
     seed,
     referenceFilenames,
+    jobType: job.jobType || "panel",
   });
 
   const queueRes = await fetch(`${comfyUrl}/prompt`, {
