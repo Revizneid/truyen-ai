@@ -23,6 +23,7 @@ import {
   buildFallbackStoryboard,
   buildMangaStoryboardPrompt,
   buildNarrativeBreakdownPrompt,
+  estimateRecommendedPanelRange,
   parseBatchPromptsOutput,
   parseMangaStoryboardOutput,
   parseNarrativeBreakdownOutput,
@@ -540,6 +541,32 @@ describe("manga visual context packer", () => {
     assert.ok(batchPrompt.includes("Panel #1"));
     assert.ok(batchPrompt.includes("Cổng từ đường ban đêm"));
     assert.ok(batchPrompt.includes("CONTINUITY ANCHOR"));
+
+    const range = estimateRecommendedPanelRange([
+      {
+        number: 1,
+        title: "Chương dài",
+        content: [Array(2200).fill("chữ").join(" ")],
+      },
+    ]);
+    assert.equal(range.wordCount, 2200);
+    assert.equal(range.recommended, 20);
+    assert.ok(range.min >= 12 && range.max >= 20);
+
+    const adaptiveBreakdown = buildNarrativeBreakdownPrompt({
+      novelTitle: "Huyền Sử Gia Tộc",
+      genre: "Huyền huyễn",
+      targetPanels: 0,
+      chapters: [
+        {
+          number: 1,
+          title: "Mưa đêm",
+          content: [Array(2200).fill("chữ").join(" ")],
+        },
+      ],
+    });
+    assert.ok(adaptiveBreakdown.includes("KHÔNG ép cứng một con số cố định"));
+    assert.ok(adaptiveBreakdown.includes("Thiết lập (Setup) → Hành động/Lời thoại (Action) → Phản ứng (Reaction)"));
 
     const parsedBatch = parseBatchPromptsOutput(
       '[{"id":10,"cameraAngle":"wide_establishing","layoutType":"wide","visualPrompt":"standing at rainy temple gate at night"}]'

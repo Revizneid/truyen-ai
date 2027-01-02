@@ -92,6 +92,26 @@ export function defaultAspectRatioForLayout(layout: MangaPanelLayoutType): strin
   }
 }
 
+export function estimateRecommendedPanelRange(chapters: Chapter[]): {
+  wordCount: number;
+  recommended: number;
+  min: number;
+  max: number;
+} {
+  const wordCount = chapters.reduce((sum, ch) => {
+    const text = ch.content.join(" ").trim();
+    if (!text) return sum;
+    return sum + text.split(/\s+/).length;
+  }, 0);
+  const recommended = Math.max(
+    12,
+    Math.min(48, Math.round(Math.max(1, wordCount) / 110))
+  );
+  const min = Math.max(8, Math.floor(recommended * 0.8));
+  const max = Math.min(48, Math.ceil(recommended * 1.25));
+  return { wordCount, recommended, min, max };
+}
+
 export function buildNarrativeBreakdownPrompt(params: {
   novelTitle: string;
   genre: string;
@@ -100,7 +120,11 @@ export function buildNarrativeBreakdownPrompt(params: {
   characterSheets?: MangaCharacterSheet[];
   blueprints?: ChapterBlueprint[];
 }): string {
-  const targetPanels = Math.max(4, Math.min(36, Math.floor(params.targetPanels) || 16));
+  const isAdaptive = !params.targetPanels || params.targetPanels <= 0;
+  const range = estimateRecommendedPanelRange(params.chapters);
+  const targetPanels = isAdaptive
+    ? range.recommended
+    : Math.max(4, Math.min(48, Math.floor(params.targetPanels)));
   const chapterText = params.chapters
     .map(
       (ch) =>
@@ -125,9 +149,13 @@ export function buildNarrativeBreakdownPrompt(params: {
           .join("\n")
       : "";
 
+  const countDirective = isAdaptive
+    ? `Hãy chuyển thể ĐẦY ĐỦ TOÀN BỘ nội dung chương truyện dưới đây thành chuỗi nhịp khung (Story Beats) nối tiếp nhau LIỀN MẠCH. KHÔNG ép cứng một con số cố định — hãy tự quyết định số khung phù hợp theo mật độ tình tiết (gợi ý khoảng ${range.min}–${range.max} khung cho ~${range.wordCount} chữ của chương, tuyệt đối KHÔNG cắt xén cảnh hay nhảy cóc làm mất nội dung truyện) theo cấu trúc Kishotenketsu (Ki: Mở cảnh → Sho: Phát triển → Ten: Bước ngoặt → Ketsu: Dư âm) và 5 kiểu chuyển khung của Scott McCloud:`
+    : `Hãy chuyển thể toàn bộ chương truyện dưới đây thành khoảng ${targetPanels} nhịp khung (Story Beats, có thể dao động ±20% nếu cần để không bỏ sót tình tiết) nối tiếp nhau LIỀN MẠCH theo cấu trúc Kishotenketsu (Ki: Mở cảnh → Sho: Phát triển → Ten: Bước ngoặt → Ketsu: Dư âm) và 5 kiểu chuyển khung của Scott McCloud:`;
+
   return [
     `Bạn là Biên kịch Storyboard Manga chuyên nghiệp cho truyện "${params.novelTitle}" (${params.genre}).`,
-    `Hãy chuyển thể toàn bộ chương truyện dưới đây thành đúng ${targetPanels} nhịp khung (Story Beats) nối tiếp nhau LIỀN MẠCH theo cấu trúc Kishotenketsu (Ki: Mở cảnh → Sho: Phát triển → Ten: Bước ngoặt → Ketsu: Dư âm) và 5 kiểu chuyển khung của Scott McCloud:`,
+    countDirective,
     `- "scene-to-scene": chuyển địa điểm hoặc thời gian mới.`,
     `- "action-to-action": tiếp diễn trực tiếp hành động của cùng nhân vật ở khung trước (GIỮ NGUYÊN location).`,
     `- "subject-to-subject": chuyển góc nhìn từ người nói sang người nghe/vật chứng trong CÙNG cảnh (GIỮ NGUYÊN location).`,
@@ -136,8 +164,8 @@ export function buildNarrativeBreakdownPrompt(params: {
     charLines ? `\nNHÂN VẬT ĐÃ CÓ (dùng đúng entityId):\n${charLines}` : "",
     blueprintLines ? `\nNHỊP & BEAT SHEET:\n${blueprintLines}` : "",
     ``,
-    `QUY TẮC MẠCH TRUYỆN:`,
-    `1. Mỗi nhịp phải nối tiếp tự nhiên từ nhịp trước, KHÔNG nhảy cóc tình tiết.`,
+    `QUY TẮC MẠCH TRUYỆN & PHỦ ĐỦ NỘI DUNG:`,
+    `1. Từng cảnh/lượt đối thoại/hành động quan trọng đều phải có đủ nhịp Thiết lập (Setup) → Hành động/Lời thoại (Action) → Phản ứng (Reaction), KHÔNG nhảy cóc tình tiết.`,
     `2. "location" phải nhất quán liên tục; chỉ đổi "location" khi "transitionType" là "scene-to-scene".`,
     `3. "storyBeat" (tiếng Việt, 1–2 câu): mô tả hành động thị giác cụ thể (ai làm gì, ở đâu, phản ứng gì).`,
     `4. "layoutType": "wide" | "half" | "tall" | "full" | "splash"; "cameraAngle": "wide_establishing" | "medium" | "close_up" | "over_the_shoulder" | "low_angle" | "high_angle" | "dutch_angle" (đa dạng góc máy, tránh lặp "medium" 3 lần liền).`,
@@ -380,7 +408,11 @@ export function buildMangaStoryboardPrompt(params: {
   blueprints?: ChapterBlueprint[];
   storyBeats?: NarrativeBeat[];
 }): string {
-  const targetPanels = Math.max(4, Math.min(36, Math.floor(params.targetPanels) || 16));
+  const isAdaptive = !params.targetPanels || params.targetPanels <= 0;
+  const range = estimateRecommendedPanelRange(params.chapters);
+  const targetPanels = isAdaptive
+    ? range.recommended
+    : Math.max(4, Math.min(48, Math.floor(params.targetPanels)));
   const charLines =
     params.characterSheets.length > 0
       ? params.characterSheets
@@ -594,9 +626,13 @@ export function buildFallbackStoryboard(params: {
   const paragraphs = params.chapters.flatMap((ch) =>
     ch.content.map((p) => p.trim()).filter(Boolean)
   );
+  const recommendedCount =
+    params.targetPanels && params.targetPanels > 0
+      ? params.targetPanels
+      : estimateRecommendedPanelRange(params.chapters).recommended;
   const count = Math.max(
     4,
-    Math.min(params.targetPanels || 12, Math.max(4, paragraphs.length))
+    Math.min(recommendedCount, Math.max(4, paragraphs.length))
   );
   const chunkSize = Math.max(1, Math.ceil(paragraphs.length / count));
   const defaultCharIds = params.characterSheets

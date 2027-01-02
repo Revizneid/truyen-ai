@@ -49,3 +49,4 @@ Giai đoạn 5 hoàn thiện 3 tính năng mở rộng cho sản xuất quy mô 
   - `npm.cmd run lint`: **0 lỗi, 0 cảnh báo**.
 - **Production Build & TypeScript:**
   - `npm.cmd run build`: Next.js 16.4.6 (Turbopack) biên dịch thành công, xác nhận 3 worker routes `/api/worker/manga/{claim,panels/[panelId]/submit,panels/[panelId]/fail}` hoạt động hợp lệ.
+

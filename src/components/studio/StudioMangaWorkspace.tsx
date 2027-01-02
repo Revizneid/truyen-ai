@@ -64,8 +64,9 @@ export function StudioMangaWorkspace({
     chapters[0]?.number ?? 1
   );
   const [chapterTo, setChapterTo] = useState<number>(chapters[0]?.number ?? 1);
+  const [panelCountMode, setPanelCountMode] = useState<"auto" | "fixed">("auto");
   const [targetPanels, setTargetPanels] = useState<number>(
-    initialConfig.defaultPanelsPerEpisode || 16
+    initialConfig.defaultPanelsPerEpisode || 24
   );
   const [generatingEp, setGeneratingEp] = useState(false);
 
@@ -368,7 +369,7 @@ export function StudioMangaWorkspace({
           novelSlug,
           chapterFrom,
           chapterTo: Math.max(chapterFrom, chapterTo),
-          targetPanels,
+          targetPanels: panelCountMode === "auto" ? 0 : targetPanels,
           useLlm,
         }),
       });
@@ -999,15 +1000,29 @@ export function StudioMangaWorkspace({
             </label>
 
             <label className="block space-y-1 text-[11px]">
-              <span className="text-muted">Số khung mục tiêu</span>
-              <input
-                type="number"
-                min={4}
-                max={36}
-                value={targetPanels}
-                onChange={(e) => setTargetPanels(Number(e.target.value) || 16)}
-                className="w-full rounded border border-hairline bg-surface px-2 py-1.5 text-xs text-ink"
-              />
+              <span className="text-muted">Số khung</span>
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={panelCountMode}
+                  onChange={(e) =>
+                    setPanelCountMode(e.target.value as "auto" | "fixed")
+                  }
+                  className="w-full rounded border border-hairline bg-surface px-2 py-1.5 text-xs text-ink"
+                >
+                  <option value="auto">AI tự đề xuất theo chương</option>
+                  <option value="fixed">Tự nhập số khung</option>
+                </select>
+                {panelCountMode === "fixed" ? (
+                  <input
+                    type="number"
+                    min={4}
+                    max={48}
+                    value={targetPanels}
+                    onChange={(e) => setTargetPanels(Number(e.target.value) || 24)}
+                    className="w-16 rounded border border-hairline bg-surface px-2 py-1.5 text-xs text-ink"
+                  />
+                ) : null}
+              </div>
             </label>
 
             <div className="flex items-end gap-2">

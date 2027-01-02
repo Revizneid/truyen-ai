@@ -137,6 +137,8 @@ export function MangaStoryboardEditor({
   }
 
   function addPanelAfter(index: number) {
+    const prev = panels[index];
+    const inGate1 = !prev?.visualPrompt?.trim();
     const newPanel: MangaPanel = {
       id: -Date.now() - Math.floor(Math.random() * 1000),
       episodeId: initialEpisode.id,
@@ -144,8 +146,11 @@ export function MangaStoryboardEditor({
       layoutType: "half",
       cameraAngle: "medium",
       aspectRatio: "3:4",
-      visualPrompt: "manga scene, character reaction, atmospheric lighting",
-      characterIds: [],
+      storyBeat: "",
+      transitionType: "action-to-action",
+      sceneLocation: prev?.sceneLocation ?? "",
+      visualPrompt: inGate1 ? "" : "manga scene, character reaction, atmospheric lighting",
+      characterIds: prev?.characterIds ? [...prev.characterIds] : [],
       imageUrl: "",
       storageProvider: "",
       imageStatus: "pending",
@@ -755,11 +760,26 @@ export function MangaStoryboardEditor({
                 ? panel.bubblesJson[selectedBubbleIdx]
                 : null;
 
+            const prevLocation = idx > 0 ? (panels[idx - 1]?.sceneLocation || "").trim() : "";
+            const currLocation = (panel.sceneLocation || "").trim();
+            const showSceneHeader =
+              currLocation && (idx === 0 || currLocation !== prevLocation);
+
             return (
-              <div
-                key={panel.id}
-                className="rounded-lg border border-hairline bg-surface/60 p-3.5 space-y-3"
-              >
+              <div key={panel.id} className="space-y-1.5">
+                {showSceneHeader ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-elevated/60 px-3 py-1.5 text-[11px]">
+                    <span className="font-medium text-ink">
+                      Cảnh: {currLocation}
+                    </span>
+                    {idx > 0 && panel.transitionType !== "scene-to-scene" ? (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        Đổi bối cảnh nhưng transition chưa phải scene-to-scene
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+                <div className="rounded-lg border border-hairline bg-surface/60 p-3.5 space-y-3">
                 {/* Panel Header */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-2">
                   <div className="flex items-center gap-2">
@@ -1274,6 +1294,7 @@ export function MangaStoryboardEditor({
                     </div>
                   </>
                 )}
+                </div>
               </div>
             );
           })}

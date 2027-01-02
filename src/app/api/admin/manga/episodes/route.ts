@@ -115,10 +115,11 @@ export async function POST(req: Request) {
     }
 
     const cfg = mangaConfig ?? buildDefaultMangaConfig(novelSlug);
-    const targetPanels = Math.max(
-      4,
-      Math.min(36, Number(body.targetPanels) || cfg.defaultPanelsPerEpisode)
-    );
+    const rawTarget = Number(body.targetPanels);
+    const targetPanels =
+      Number.isFinite(rawTarget) && rawTarget > 0
+        ? Math.max(4, Math.min(48, rawTarget))
+        : 0; // 0 = AI adaptive panel count based on chapter density
 
     const relevantBlueprints = plans.blueprints.filter(
       (bp) => bp.chapterNumber >= chapterFrom && bp.chapterNumber <= chapterTo
@@ -166,9 +167,9 @@ export async function POST(req: Request) {
           });
           const breakdownRaw = await llm.generate(breakdownPrompt, {
             signal: new AbortController().signal,
-            timeoutMs: 40_000,
+            timeoutMs: 50_000,
             temperature: 0.4,
-            maxOutputTokens: 4096,
+            maxOutputTokens: 8192,
             responseMimeType: "application/json",
             taskType: "manga_storyboard",
           });
@@ -195,9 +196,9 @@ export async function POST(req: Request) {
           const controller = new AbortController();
           const rawText = await llm.generate(prompt, {
             signal: controller.signal,
-            timeoutMs: 50_000,
+            timeoutMs: 55_000,
             temperature: 0.5,
-            maxOutputTokens: 4096,
+            maxOutputTokens: 8192,
             responseMimeType: "application/json",
             taskType: "manga_storyboard",
           });
