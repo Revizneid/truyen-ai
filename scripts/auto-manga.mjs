@@ -74,16 +74,16 @@ function dimensionsForAspect(aspectRatio) {
 }
 
 function buildComfyWorkflow({ prompt, negativePrompt, aspectRatio, seed }) {
+  const defaultNegative =
+    "lowres, bad anatomy, bad hands, missing fingers, extra digit, fewer digits, worst quality, low quality, jpeg artifacts, deformed face, ugly, duplicate, text, speech bubble, dialogue box, watermark, signature, blurry";
+
   if (workflowPath && fs.existsSync(workflowPath)) {
     const raw = fs.readFileSync(workflowPath, "utf8");
     const replaced = raw
       .replaceAll("{{PROMPT}}", JSON.stringify(prompt).slice(1, -1))
       .replaceAll(
         "{{NEGATIVE_PROMPT}}",
-        JSON.stringify(
-          negativePrompt ||
-            "text, speech bubble, watermark, signature, blurry, lowres, deformed"
-        ).slice(1, -1)
+        JSON.stringify(negativePrompt || defaultNegative).slice(1, -1)
       )
       .replaceAll("{{SEED}}", String(seed));
     return JSON.parse(replaced);
@@ -97,8 +97,8 @@ function buildComfyWorkflow({ prompt, negativePrompt, aspectRatio, seed }) {
         seed,
         steps: stepsArg,
         cfg: 7,
-        sampler_name: "euler",
-        scheduler: "normal",
+        sampler_name: "euler_ancestral",
+        scheduler: "karras",
         denoise: 1,
         model: ["4", 0],
         positive: ["6", 0],
@@ -110,21 +110,26 @@ function buildComfyWorkflow({ prompt, negativePrompt, aspectRatio, seed }) {
       class_type: "CheckpointLoaderSimple",
       inputs: { ckpt_name: checkpointName },
     },
+    "10": {
+      class_type: "CLIPSetLastLayer",
+      inputs: {
+        clip: ["4", 1],
+        stop_at_clip_layer: -2,
+      },
+    },
     "5": {
       class_type: "EmptyLatentImage",
       inputs: { width, height, batch_size: 1 },
     },
     "6": {
       class_type: "CLIPTextEncode",
-      inputs: { text: prompt, clip: ["4", 1] },
+      inputs: { text: prompt, clip: ["10", 0] },
     },
     "7": {
       class_type: "CLIPTextEncode",
       inputs: {
-        text:
-          negativePrompt ||
-          "text, speech bubble, watermark, signature, blurry, lowres, deformed",
-        clip: ["4", 1],
+        text: negativePrompt || defaultNegative,
+        clip: ["10", 0],
       },
     },
     "8": {

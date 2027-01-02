@@ -192,14 +192,14 @@ export function buildCharacterSheetImagePrompt(params: {
   );
 
   return [
-    `${styleAndColorLock}.`,
-    `Master character design reference sheet on a clean solid light-neutral background, organized into three horizontal rows:`,
-    `Top row (Turnaround): 4 full-body views side by side at equal height (front view, left three-quarter view, side profile, back view), fully clothed in neutral standing pose.`,
-    `Middle row (Face Studies & Expressions): close-up front face and 3/4 face portrait on the left, beside a clean grid of 6 distinct facial expressions (neutral, smiling, angry, surprised, sad, focused).`,
-    `Bottom row (Wardrobe & Accessories): isolated main outfit pieces and signature accessories arranged neatly.`,
+    `masterpiece, best quality, official character design reference sheet, ${styleAndColorLock}.`,
+    `Clean solid pure white background (#ffffff) with generous spacing, organized into 3 crisp, large, distortion-free views:`,
+    `Left & Center: 2 full-body turnaround views side by side at equal height (front view and three-quarter side view) in a neutral standing pose showing full silhouette and proportions.`,
+    `Right: 1 large close-up upper-body and face portrait study showing sharp facial features, clear eyes, hairstyle, and natural expression.`,
     `Character Appearance: ${params.sheet.appearancePrompt.trim()}.`,
     `Default Outfit & Accessories: ${params.sheet.outfitPrompt.trim()}.`,
-    `STRICTLY clean concept art only: NO text, NO name labels, NO titles, NO speech bubbles, NO watermarks.`,
+    `Consistent face, proportions, and outfit across all 3 views, crisp clean linework, sharp focus.`,
+    `STRICTLY clean concept art only: NO text, NO name labels, NO titles, NO grid lines, NO speech bubbles, NO watermarks.`,
   ].join(" ");
 }
 

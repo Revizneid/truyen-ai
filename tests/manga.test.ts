@@ -336,6 +336,7 @@ describe("manga visual context packer", () => {
     assert.ok(prompt.includes("monochrome black and white manga"));
     assert.ok(prompt.includes("low-angle shot"));
     assert.ok(prompt.includes("young woman, black hair, wearing dark coat"));
+    assert.ok(prompt.includes("masterpiece, best quality"));
     assert.ok(!prompt.includes("Tuệ Minh:"));
     assert.ok(!prompt.includes("old man"));
     assert.ok(prompt.includes("no speech bubbles"));
@@ -353,6 +354,7 @@ describe("manga visual context packer", () => {
     });
     assert.ok(wideNeg.includes("close-up"));
     assert.ok(wideNeg.includes("portrait"));
+    assert.ok(wideNeg.includes("bad hands"));
 
     const breakdownPrompt = buildNarrativeBreakdownPrompt({
       novelTitle: "Huyền Sử Gia Tộc",
@@ -466,10 +468,10 @@ describe("manga visual context packer", () => {
         colorMode: "monochrome",
       },
     });
-    assert.ok(portraitPrompt.includes("Master character design reference sheet"));
-    assert.ok(portraitPrompt.includes("Top row (Turnaround)"));
-    assert.ok(portraitPrompt.includes("Middle row (Face Studies & Expressions)"));
-    assert.ok(portraitPrompt.includes("Bottom row (Wardrobe & Accessories)"));
+    assert.ok(portraitPrompt.includes("official character design reference sheet"));
+    assert.ok(portraitPrompt.includes("2 full-body turnaround views"));
+    assert.ok(portraitPrompt.includes("1 large close-up upper-body and face portrait study"));
+    assert.ok(portraitPrompt.includes("NO grid lines"));
     assert.ok(portraitPrompt.includes("silver hair"));
 
     // Verify full_color strips conflicting monochrome keywords
@@ -527,6 +529,7 @@ describe("manga visual context packer", () => {
     });
     assert.ok(batchPrompt.includes("Panel #1"));
     assert.ok(batchPrompt.includes("Cổng từ đường ban đêm"));
+    assert.ok(batchPrompt.includes("CONTINUITY ANCHOR"));
 
     const parsedBatch = parseBatchPromptsOutput(
       '[{"id":10,"cameraAngle":"wide_establishing","layoutType":"wide","visualPrompt":"standing at rainy temple gate at night"}]'

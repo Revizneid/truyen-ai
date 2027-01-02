@@ -116,19 +116,19 @@ export function resolvePanelCharacters(
 }
 
 function compactCharacterDescriptor(sheet: MangaCharacterSheet): string {
-  // Keep only the most distinctive visual traits (up to 16 words) without Vietnamese proper names
+  // Keep locked visual traits (hair, eyes, build, signature outfit) without Vietnamese proper names
   const appearance = sheet.appearancePrompt
     .replace(/\b\d+[- ]year[- ]old\b/gi, "")
     .split(/[,;]/)
     .map((s) => s.trim())
     .filter(Boolean)
-    .slice(0, 3)
+    .slice(0, 4)
     .join(", ");
   const outfit = sheet.outfitPrompt
     .split(/[,;]/)
     .map((s) => s.trim())
     .filter(Boolean)
-    .slice(0, 2)
+    .slice(0, 3)
     .join(", ");
   return [appearance, outfit ? `wearing ${outfit}` : ""]
     .filter(Boolean)
@@ -139,7 +139,7 @@ export function buildNegativePromptForPanel(
   panel: Pick<MangaPanel, "cameraAngle" | "layoutType">
 ): string {
   const base =
-    "text, speech bubble, watermark, signature, blurry, lowres, deformed, bad anatomy";
+    "lowres, bad anatomy, bad hands, missing fingers, extra digit, fewer digits, worst quality, low quality, jpeg artifacts, deformed face, ugly, duplicate, text, speech bubble, dialogue box, english text, watermark, signature, logo, blurry";
   if (
     panel.cameraAngle === "wide_establishing" ||
     panel.cameraAngle === "high_angle" ||
@@ -209,6 +209,7 @@ export function buildMangaPanelImagePrompt(params: {
     compactChars,
     refDirective,
     styleAndColorLock,
+    "masterpiece, best quality, sharp focus, clean linework, consistent character design",
     "clean artwork, no text, no speech bubbles",
   ]
     .filter(Boolean)
