@@ -69,6 +69,26 @@ export async function POST(
     const targetPanelId =
       body.panelId !== undefined ? Number(body.panelId) : null;
 
+    // Gate 1 & Gate 2 guard: block image generation if any target panel has no visualPrompt
+    const candidatePanels = targetPanelId
+      ? episodeData.panels.filter((p) => p.id === targetPanelId)
+      : episodeData.panels.filter((p) => p.imageStatus !== "done");
+    const missingPromptPanels = candidatePanels.filter(
+      (p) => !p.visualPrompt || !p.visualPrompt.trim()
+    );
+    if (missingPromptPanels.length > 0) {
+      const sampleOrders = missingPromptPanels
+        .slice(0, 5)
+        .map((p) => `#${p.panelOrder}`)
+        .join(", ");
+      return NextResponse.json(
+        {
+          error: `Chưa có Visual Prompt ở khung ${sampleOrders}. Hãy hoàn tất Cửa 1 (Duyệt mạch truyện) và Cửa 2 (Sinh & sửa Visual Prompt) trước khi bấm sinh ảnh ở Cửa 3.`,
+        },
+        { status: 400 }
+      );
+    }
+
     if (config.imageProvider === "comfyui-worker") {
       const toQueue = targetPanelId
         ? episodeData.panels.filter((p) => p.id === targetPanelId)
@@ -90,11 +110,13 @@ export async function POST(
         novelSlug,
         status: "generating",
       });
+      const totalPending =
+        refreshed?.panels.filter((p) => p.imageStatus === "pending").length ?? 0;
       return NextResponse.json({
         ok: true,
-        queuedForWorker: toQueue.length,
+        queuedForWorker: totalPending,
         generatedCount: 0,
-        remainingPending: 0,
+        remainingPending: totalPending,
         episode: updatedEpisode ?? refreshed?.episode ?? episodeData.episode,
         panels: refreshed?.panels ?? episodeData.panels,
       });

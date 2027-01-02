@@ -966,6 +966,8 @@ export async function claimPendingMangaPanelDb(novelSlug?: string): Promise<{
           FROM manga_panels p
           JOIN manga_episodes e ON e.id = p.episode_id
           WHERE p.image_status = 'pending'
+            AND e.status = 'generating'
+            AND COALESCE(TRIM(p.visual_prompt), '') <> ''
             AND e.novel_slug = ${novelSlug}
           ORDER BY e.episode_number ASC, p.panel_order ASC
           LIMIT 1
@@ -979,6 +981,8 @@ export async function claimPendingMangaPanelDb(novelSlug?: string): Promise<{
           JOIN manga_episodes e ON e.id = p.episode_id
           JOIN manga_configs c ON c.novel_slug = e.novel_slug
           WHERE p.image_status = 'pending'
+            AND e.status = 'generating'
+            AND COALESCE(TRIM(p.visual_prompt), '') <> ''
             AND c.image_provider = 'comfyui-worker'
           ORDER BY e.episode_number ASC, p.panel_order ASC
           LIMIT 1
